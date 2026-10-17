@@ -226,8 +226,10 @@ After trimming and transcribing, read `my-video/work/transcript.md` and create
 
 Replace the example fingerprint with the value from the transcript's
 `Trim timeline:` header, and use titles and times from your transcript. Entries
-contain only `title` and `start` (seconds); the first starts at `0` and subsequent
-starts increase. Validate and display text (default) or YouTube chapters:
+contain only `title` and `start` (seconds or `HH:MM:SS.sss`); the first starts at
+`0` and subsequent starts increase. Each section ends at the next start, with the
+last ending at the trimmed video's end. Validate and display text (default) or
+YouTube chapters:
 
 ```bash
 uvx vided sections my-video --format text
@@ -236,7 +238,8 @@ uvx vided sections my-video --format youtube
 
 Command form: `vided sections PROJECT [--format text|youtube]`. Fix validation
 errors before proceeding. Review sections after re-trimming; the old fingerprint
-and start times may no longer apply.
+and start times may no longer apply. Short sections and starts away from
+transcript lines produce warnings. vided does not check YouTube's chapter rules.
 
 ## Advanced Flags
 

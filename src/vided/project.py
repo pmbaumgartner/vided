@@ -26,6 +26,10 @@ class ProjectPaths:
     trimmed: Path
     project_json: Path
     redactions_json: Path
+    sections_json: Path
+    transcript_json: Path
+    transcript_md: Path
+    transcribe_wav: Path
     frames_json: Path
     filtergraph: Path
 
@@ -54,6 +58,10 @@ def project_paths(
         trimmed=trimmed,
         project_json=project_root / PROJECT_FILE,
         redactions_json=project_root / REDACTIONS_FILE,
+        sections_json=project_root / "sections.json",
+        transcript_json=work_dir / "transcript.json",
+        transcript_md=work_dir / "transcript.md",
+        transcribe_wav=work_dir / "transcribe.wav",
         frames_json=project_root / FRAMES_FILE,
         filtergraph=work_dir / "filtergraph.txt",
     )

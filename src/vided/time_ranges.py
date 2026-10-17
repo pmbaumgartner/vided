@@ -2,8 +2,30 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from math import isfinite
+import re
 
 from .errors import ValidationError
+
+
+def parse_timestamp(value: object) -> float:
+    """Parse non-negative seconds or an HH:MM:SS(.sss) timestamp."""
+    if isinstance(value, bool):
+        raise ValidationError("time must be seconds or HH:MM:SS(.sss)")
+    if isinstance(value, (int, float)):
+        try:
+            seconds = float(value)
+        except OverflowError as exc:
+            raise ValidationError("time must be finite") from exc
+    elif isinstance(value, str) and re.fullmatch(r"\d{2,}:\d{2}:\d{2}(?:\.\d+)?", value):
+        hours, minutes, rest = value.split(":")
+        if int(minutes) >= 60 or float(rest) >= 60:
+            raise ValidationError("timestamp minutes and seconds must be less than 60")
+        seconds = int(hours) * 3600 + int(minutes) * 60 + float(rest)
+    else:
+        raise ValidationError("time must be seconds or HH:MM:SS(.sss)")
+    if not isfinite(seconds) or seconds < 0:
+        raise ValidationError("time must be finite and non-negative")
+    return seconds
 
 
 @dataclass(frozen=True)

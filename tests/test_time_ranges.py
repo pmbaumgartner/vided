@@ -8,9 +8,27 @@ from vided.time_ranges import (
     complement_ranges,
     drop_short_ranges,
     merge_close_ranges,
+    parse_timestamp,
     sort_and_clamp_ranges,
     union_ranges,
 )
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [(0, 0), (102.25, 102.25), ("00:01:42", 102), ("01:02:03.125", 3723.125)],
+)
+def test_parse_timestamp(value, expected) -> None:
+    assert parse_timestamp(value) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [-1, float("inf"), float("nan"), True, None, "12.5", "01:60:00", "00:00:60", "1:02", "bad"],
+)
+def test_parse_timestamp_rejects_invalid_times(value) -> None:
+    with pytest.raises(ValidationError):
+        parse_timestamp(value)
 
 
 def test_sort_and_clamp_ranges_drops_empty_and_out_of_bounds_ranges() -> None:
