@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import builtins
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -240,8 +239,7 @@ def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
     assert calls["run_kwargs"]["sample_output"] is None
 
 
-@pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
-def test_trim_refreshes_transcript_only_after_full_render(basic_project, monkeypatch, mode) -> None:
+def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch) -> None:
     project = basic_project.root
     paths = basic_project.paths
     segments = [
@@ -270,31 +268,24 @@ def test_trim_refreshes_transcript_only_after_full_render(basic_project, monkeyp
 
     monkeypatch.setattr(trimmer, "run_command", render)
     monkeypatch.setattr(transcribe, "recognize_chunks", lambda *a, **k: pytest.fail("ASR ran"))
-    real_import = builtins.__import__
+    writes = []
+    write_text = Path.write_text
 
-    def without_asr(name, *args, **kwargs):
-        if name in {"onnx_asr", "onnxruntime", "numpy"}:
-            pytest.fail(f"Refresh imported {name}")
-        return real_import(name, *args, **kwargs)
+    def record_write(path, *args, **kwargs):
+        if path == paths.transcript_md:
+            writes.append(path)
+        return write_text(path, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "__import__", without_asr)
-    args = ["trim", str(project)]
-    if mode == "dry-run":
-        args.append("--dry-run")
-    elif mode == "sample":
-        args.extend(["--sample-duration", "2"])
-    assert cli.main(args) == 0
+    monkeypatch.setattr(Path, "write_text", record_write)
+    assert cli.main(["trim", str(project)]) == 0
 
     markdown = paths.transcript_md.read_text(encoding="utf-8")
+    assert writes == [paths.transcript_md]
     assert paths.transcript_json.read_bytes() == original_json
-    if mode == "full":
-        new_timeline = load_project(project)["trim_timeline"]
-        assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
-        assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
-        assert "[00:00:03.0] Hello." in markdown
-        assert "[00:00:05.0] Hello." not in markdown
-    else:
-        assert markdown == old_markdown
+    new_timeline = load_project(project)["trim_timeline"]
+    assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
+    assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
+    assert "[00:00:03.0] Hello." in markdown
 
 
 def test_trim_can_publish_final_video(monkeypatch, capsys) -> None:

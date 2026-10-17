@@ -92,9 +92,9 @@ The first run downloads a model. Audio stays local. Read `work/transcript.md`,
 not `work/transcript.json` (which uses source times). Use `--overwrite` to
 regenerate; `--profile low-memory` selects 20-second rather than default
 60-second chunks. Timestamps are approximate (±0.2 s), without word end times.
-A successful full `vided trim` refreshes the Markdown from existing transcript
-JSON with the new timeline, without rerunning the model or needing the
-`transcribe` extra. Dry runs and samples do not refresh it.
+A successful full trim (`vided trim` or Python `run_trim_plan`) refreshes the
+Markdown from existing transcript JSON with the new timeline, without rerunning
+the model or needing the `transcribe` extra. Dry runs and samples do not refresh it.
 
 For a 10–30 minute video, propose 3–10 topic sections. Choose starts at transcript
 line timestamps, preferring a line after a pause. Use short titles drawn only

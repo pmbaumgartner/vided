@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 import struct
+import builtins
+from dataclasses import asdict
 
 from PIL import Image
 import pytest
@@ -16,9 +18,94 @@ from helpers import (
     write_basic_project,
 )
 from vided.errors import ValidationError
-from vided import trimmer
-from vided.project import default_project_config, read_json
-from vided.trim_timeline import parse_trim_timeline_segments
+from vided import transcribe, trimmer
+from vided.project import default_project_config, load_project, read_json, save_project, write_json
+from vided.trim_timeline import parse_trim_timeline_segments, timeline_fingerprint
+
+
+@pytest.mark.parametrize("mode", ["full", "dry-run", "sample", "failed", "no-transcript"])
+def test_run_trim_plan_refreshes_transcript_only_after_full_render(
+    basic_project, monkeypatch, mode
+) -> None:
+    project = basic_project.root
+    paths = basic_project.paths
+    segments = [
+        transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
+    ]
+    old_timeline = trimmer.build_trim_timeline([trimmer.TrimSegment(start=0.0, end=10.0)])
+    cfg = load_project(project)
+    cfg["trim_timeline"] = old_timeline
+    save_project(project, cfg)
+    write_json(
+        paths.transcript_json, {"source_duration": 10.0, "segments": [asdict(s) for s in segments]}
+    )
+    original_json = paths.transcript_json.read_bytes()
+    old_markdown = transcribe.transcript_markdown(
+        segments, source_duration=10.0, trim_timeline=old_timeline
+    )
+    paths.transcript_md.write_text(old_markdown, encoding="utf-8")
+
+    if mode == "no-transcript":
+        paths.transcript_json.unlink()
+        paths.transcript_md.unlink()
+
+    writes = []
+    write_text = Path.write_text
+
+    def record_write(path, *args, **kwargs):
+        if path == paths.transcript_md:
+            writes.append(path)
+        return write_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", record_write)
+    patch_probe_media(monkeypatch, trimmer)
+    stub_trim_segments(monkeypatch, trimmer.TrimSegment(start=2.0, end=10.0))
+    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
+
+    def render(cmd, **kwargs):
+        if mode == "failed":
+            raise RuntimeError("render failed")
+        if not kwargs.get("dry_run"):
+            Path(cmd[-1]).write_bytes(b"rendered")
+
+    monkeypatch.setattr(trimmer, "run_command", render)
+    monkeypatch.setattr(transcribe, "recognize_chunks", lambda *a, **k: pytest.fail("ASR ran"))
+    real_import = builtins.__import__
+
+    def without_asr(name, *args, **kwargs):
+        if name in {"onnx_asr", "onnxruntime", "numpy"}:
+            pytest.fail(f"Refresh imported {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_asr)
+    plan = trimmer.plan_trim(project)
+    if mode == "failed":
+        with pytest.raises(RuntimeError, match="render failed"):
+            trimmer.run_trim_plan(plan)
+    else:
+        trimmer.run_trim_plan(
+            plan,
+            dry_run=mode == "dry-run",
+            sample_duration=2.0 if mode == "sample" else None,
+        )
+
+    if mode == "no-transcript":
+        assert not paths.transcript_json.exists()
+        assert not paths.transcript_md.exists()
+        assert writes == []
+        return
+
+    markdown = paths.transcript_md.read_text(encoding="utf-8")
+    assert paths.transcript_json.read_bytes() == original_json
+    assert len(writes) == (1 if mode == "full" else 0)
+    if mode == "full":
+        new_timeline = load_project(project)["trim_timeline"]
+        assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
+        assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
+        assert "[00:00:03.0] Hello." in markdown
+        assert "[00:00:05.0] Hello." not in markdown
+    else:
+        assert markdown == old_markdown
 
 
 def test_default_project_config_uses_hybrid_trim_mode() -> None:

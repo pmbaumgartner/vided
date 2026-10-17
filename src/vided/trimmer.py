@@ -1003,6 +1003,10 @@ def run_trim_plan(
     if not dry_run and not is_sample:
         _write_trim_metadata(plan)
 
+        from .transcribe import refresh_transcript_markdown
+
+        refresh_transcript_markdown(plan.project_root)
+
     sample = None
     if is_sample:
         sample = build_sample_estimate(
