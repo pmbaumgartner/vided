@@ -222,9 +222,19 @@ Render a final-video contact sheet from a custom final video:
 uvx vided contact-sheet project-dir --source final --final-video output/custom-final.mp4 --overwrite
 ```
 
-Preview a small audio preset before rendering. Without `--start`, vided chooses the longest
-normal-speed unmuted segment from the trim timeline and previews up to 15 seconds. If timeline
-metadata is missing or stale, audio preview rebuilds it from the current trim plan:
+Preview a small audio preset before rendering. Previews read the existing trimmed video.
+Without `--start`, vided chooses the longest normal-speed unmuted timeline segment and previews
+up to 15 seconds by default. Missing or invalid metadata triggers in-memory reconstruction from
+the current source and trim settings; it neither re-trims nor saves repaired metadata. Parseable timelines
+are not checked for freshness. Reconstruction is best-effort, not proof of correspondence with
+the existing video: changed source/settings or previous command-line trim overrides can disagree.
+Re-run `vided trim project-dir --overwrite` to restore correspondence, or pass `--start` in trimmed
+video seconds to bypass timeline selection. If no eligible segment exists, vided warns and starts
+at zero.
+
+`audio-preview --dry-run` skips preview output but still probes media and may reconstruct the
+plan. The audio detector can decode the entire source; VAD only reuses an existing matching
+report and never runs detection here. Reconstruction failure may require re-trimming.
 
 ```bash
 uvx vided audio-preview project-dir --audio-preset voice-safe --overwrite
