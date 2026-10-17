@@ -349,13 +349,12 @@ async function loadProject() {
   const duration = state.video.duration ? fmtTime(state.video.duration) : "unknown duration";
   const size = state.video.width && state.video.height ? `${state.video.width}×${state.video.height}` : "unknown size";
   els.projectMeta.textContent = `${size}, ${duration}, ${state.frames.length} thumbnails`;
-  updateDraftStatus();
-
   renderFilmstrip();
   renderRedactionList();
   if (state.frames.length > 0) {
     await selectFrame(0);
   } else {
+    refreshEditor();
     els.draftStatus.textContent = "No thumbnails found. Restart `vided ui` to regenerate them.";
   }
 }
@@ -399,7 +398,6 @@ function renderFilmstrip() {
     item.addEventListener("click", () => selectFrame(frame.index));
     els.filmstrip.appendChild(item);
   }
-  updateFilmstripState();
   updateFilmstripScrollButtons();
 }
 
@@ -440,7 +438,6 @@ function updateFilmstripState() {
     els.currentFrameLabel.textContent = `Frame ${displayFrameNumber(current.index)}`;
     els.currentTimeLabel.textContent = fmtTime(current.time);
   }
-  updateDraftStatus();
 }
 
 async function selectFrame(index, options = {}) {
@@ -449,7 +446,7 @@ async function selectFrame(index, options = {}) {
   state.currentIndex = index;
   const requestedIndex = index;
   const frame = state.frames[requestedIndex];
-  updateFilmstripState();
+  refreshEditor();
   ensureActiveThumbVisible(scrollAlign);
 
   const image = new Image();
@@ -460,6 +457,7 @@ async function selectFrame(index, options = {}) {
     els.canvas.width = image.naturalWidth;
     els.canvas.height = image.naturalHeight;
     drawCanvas();
+    updateCanvasCursor();
   };
   image.src = `/${frame.image}`;
 }
@@ -550,8 +548,6 @@ function drawCanvas() {
     ctx.strokeRect(rect.x, rect.y, rect.w, rect.h);
     ctx.restore();
   }
-
-  updateDraftStatus();
 }
 
 function isFrameInRedaction(time, redaction) {
@@ -772,51 +768,51 @@ function selectedRedactionRow() {
   );
 }
 
-function selectRedaction(key, options = {}) {
-  state.selectedRedactionId = key;
-  if (state.editingRedactionId && state.editingRedactionId !== key) {
-    state.editingRedactionId = null;
-    state.redactionEdit = null;
+// One refresh boundary for editor state changes. Rendering never persists changes.
+function refreshEditor({ rebuildList = false } = {}) {
+  if (rebuildList) {
+    renderRedactionList();
   }
   updateRedactionSelectionState();
   updateFilmstripState();
   drawCanvas();
+  updateCanvasCursor();
   updateDraftStatus();
+  renderSelectionPanel();
+  updateSaveState();
+}
+
+function setRedactionSelection(key, editingKey = null) {
+  state.selectedRedactionId = key;
+  state.editingRedactionId = editingKey;
+  state.redactionEdit = null;
+}
+
+function selectRedaction(key, options = {}) {
+  if (state.selectedRedactionId !== key) {
+    setRedactionSelection(key);
+  }
+  refreshEditor();
   if (options.scrollRow) {
     selectedRedactionRow()?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }
 }
 
 function clearRedactionSelection() {
-  state.selectedRedactionId = null;
-  state.editingRedactionId = null;
-  state.redactionEdit = null;
-  updateCanvasCursor();
-  updateRedactionSelectionState();
-  updateFilmstripState();
-  drawCanvas();
-  updateDraftStatus();
+  setRedactionSelection(null);
+  refreshEditor();
 }
 
 function startEditRedaction(key) {
   const entry = findRedactionEntry(key);
   if (!entry) return;
-  state.selectedRedactionId = key;
-  state.editingRedactionId = key;
-  state.redactionEdit = null;
-  updateRedactionSelectionState();
-  jumpToTime(entry.redaction.selected_start_seconds ?? entry.redaction.effective_start_seconds, { key });
-  updateDraftStatus();
+  setRedactionSelection(key, key);
+  jumpToTime(entry.redaction.selected_start_seconds ?? entry.redaction.effective_start_seconds);
 }
 
 function stopEditRedaction() {
-  state.editingRedactionId = null;
-  state.redactionEdit = null;
-  updateCanvasCursor();
-  updateRedactionSelectionState();
-  updateFilmstripState();
-  drawCanvas();
-  updateDraftStatus();
+  setRedactionSelection(state.selectedRedactionId);
+  refreshEditor();
 }
 
 function displayRectFromEdit(point) {
@@ -865,8 +861,7 @@ function updateRedactionEdit(point) {
   const entry = findRedactionEntry(state.redactionEdit.key);
   if (!entry) return;
   entry.redaction.rect = displayRectToVideo(displayRectFromEdit(point));
-  drawCanvas();
-  updateFilmstripState();
+  refreshEditor();
 }
 
 function finishRedactionEdit() {
@@ -876,11 +871,7 @@ function finishRedactionEdit() {
     commitRedactionsChange();
   }
   state.redactionEdit = null;
-  updateCanvasCursor();
-  renderRedactionList();
-  updateFilmstripState();
-  drawCanvas();
-  updateDraftStatus();
+  refreshEditor({ rebuildList: true });
 }
 
 function setDraftStart() {
@@ -888,8 +879,7 @@ function setDraftStart() {
   const frame = currentFrame();
   if (!frame) return;
   state.draft.startSeconds = Number(frame.time);
-  updateDraftStatus();
-  updateFilmstripState();
+  refreshEditor();
 }
 
 function updateDraftStatus() {
@@ -917,8 +907,6 @@ function updateDraftStatus() {
     els.clearDraftButton.disabled = false;
     els.clearDraftButton.classList.remove("danger");
     setShortcutButton(els.clearDraftButton, "Done", "Enter", "Enter", "Done editing redaction");
-    renderSelectionPanel();
-    updateSaveState();
     return;
   }
 
@@ -942,18 +930,19 @@ function updateDraftStatus() {
   els.setStartButton.disabled = false;
   els.clearDraftButton.disabled = !active;
   els.saveDraftButton.disabled = !isDraftReady();
-  renderSelectionPanel();
-  updateSaveState();
 }
 
-function clearDraft() {
+function resetDraft() {
   state.draft = {
     startSeconds: null,
     rectDisplay: null,
     rectVideo: null,
   };
-  drawCanvas();
-  updateFilmstripState();
+}
+
+function clearDraft() {
+  resetDraft();
+  refreshEditor();
 }
 
 function saveDraftAsRedaction() {
@@ -1005,10 +994,8 @@ function saveDraftAsRedaction() {
   state.redactionsDoc.redactions.push(redaction);
   state.redactionsDoc.redactions.sort((a, b) => a.effective_start_seconds - b.effective_start_seconds);
   commitRedactionsChange();
-  clearDraft();
-  renderRedactionList();
-  renderFilmstrip();
-  updateDraftStatus();
+  resetDraft();
+  refreshEditor({ rebuildList: true });
 }
 
 function renderRedactionList() {
@@ -1075,8 +1062,7 @@ function renderRedactionList() {
     const jump = makeIconButton("jump", "Jump to redaction");
     jump.addEventListener("click", (event) => {
       event.stopPropagation();
-      selectRedaction(key);
-      jumpToTime(redaction.selected_start_seconds, { key });
+      jumpToTime(redaction.selected_start_seconds, key);
     });
 
     const remove = makeIconButton("trash", "Delete redaction", "danger");
@@ -1096,13 +1082,11 @@ function renderRedactionList() {
     row.appendChild(header);
     els.redactionList.appendChild(row);
   });
-  updateRedactionSelectionState();
 }
 
-function jumpToTime(seconds, options = {}) {
-  if (options.key) {
-    state.selectedRedactionId = options.key;
-    updateRedactionSelectionState();
+function jumpToTime(seconds, key = null) {
+  if (key !== null && state.selectedRedactionId !== key) {
+    setRedactionSelection(key);
   }
   const bestIndex = nearestFrameIndexForTime(seconds) ?? 0;
   selectFrame(bestIndex, { scrollAlign: "center" });
@@ -1111,16 +1095,11 @@ function jumpToTime(seconds, options = {}) {
 function deleteRedaction(index) {
   const deletedKey = redactionKey(state.redactionsDoc.redactions[index], index);
   state.redactionsDoc.redactions.splice(index, 1);
-  if (state.selectedRedactionId === deletedKey) state.selectedRedactionId = null;
-  if (state.editingRedactionId === deletedKey) {
-    state.editingRedactionId = null;
-    state.redactionEdit = null;
+  if (state.selectedRedactionId === deletedKey) {
+    setRedactionSelection(null);
   }
   commitRedactionsChange();
-  renderRedactionList();
-  renderFilmstrip();
-  drawCanvas();
-  updateDraftStatus();
+  refreshEditor({ rebuildList: true });
 }
 
 async function saveRedactions() {
@@ -1157,7 +1136,6 @@ async function saveRedactions() {
       state.saveState = "dirty";
       updateSaveState();
     }
-    updateDraftStatus();
     if (state.saveQueued || saveVersion !== state.saveVersion) {
       state.saveQueued = false;
       await saveRedactions();
@@ -1199,6 +1177,7 @@ els.canvas.addEventListener("mousedown", (event) => {
       startRectVideo: { ...editHit.entry.redaction.rect },
       startRectDisplay: videoRectToDisplay(editHit.entry.redaction.rect),
     };
+    refreshEditor();
     return;
   }
   if (state.editingRedactionId) return;
@@ -1209,13 +1188,11 @@ els.canvas.addEventListener("mousedown", (event) => {
     return;
   }
 
-  clearRedactionSelection();
   state.dragging = true;
   state.dragStart = point;
   state.draft.rectDisplay = { x: state.dragStart.x, y: state.dragStart.y, w: 1, h: 1 };
   state.draft.rectVideo = null;
-  drawCanvas();
-  updateFilmstripState();
+  clearRedactionSelection();
 });
 
 els.canvas.addEventListener("mousemove", (event) => {
@@ -1246,8 +1223,7 @@ window.addEventListener("mouseup", () => {
   if (state.draft.rectDisplay && state.draft.rectDisplay.w > 2 && state.draft.rectDisplay.h > 2) {
     state.draft.rectVideo = displayRectToVideo(state.draft.rectDisplay);
   }
-  drawCanvas();
-  updateFilmstripState();
+  refreshEditor();
 });
 
 els.setStartButton.addEventListener("click", setDraftStart);
