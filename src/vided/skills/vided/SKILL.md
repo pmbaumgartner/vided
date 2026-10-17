@@ -128,6 +128,16 @@ any re-trim, regenerate the Markdown transcript, review section boundaries and
 the fingerprint against the new timeline, and validate again; do not simply
 replace the fingerprint to bypass a stale-timeline error.
 
+After section approval, embed MP4 chapters when requested:
+
+```bash
+uvx vided render project-dir --chapters --overwrite
+```
+
+`--chapters` validates `sections.json` before rendering and writes
+`work/chapters.ffmeta`. It works with all full render paths and `--output`.
+`--dry-run` prints the remux command; `--sample-duration` renders omit chapters.
+
 After section approval, split the rendered final video when requested:
 
 ```bash

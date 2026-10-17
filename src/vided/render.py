@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .audio_presets import audio_filter_for_preset
+from .chapters import format_chapters, remux_chapters
 from .compression import (
     CompressionDecision,
     CompressionMode,
@@ -41,6 +42,7 @@ from .ffmpeg import (
 from .filtergraph import build_final_filtergraph, write_filtergraph
 from .project import load_project, project_paths
 from .redactions import Redaction, load_redactions, render_redactions
+from .sections import load_sections
 from .trim_timeline import parse_trim_timeline_segments, timeline_segments_to_trim_segments
 from .trimmer import TrimSegment, build_trim_filtergraph
 
@@ -96,6 +98,7 @@ def render_project(
     output: Path | None = None,
     audio_preset: str | None = None,
     render_source: RenderSource = "auto",
+    chapters: bool = False,
     compress: CompressionMode = "off",
     compression_priority: CompressionPriority = "compatibility",
     max_fps: float | None = None,
@@ -113,6 +116,8 @@ def render_project(
 
     cfg = load_project(project_root)
     p = project_paths(project_root, config=cfg)
+    chapter_sections = load_sections(project_root) if chapters and sample_duration is None else None
+    chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
     redaction_data = load_redactions(project_root)
     redactions = render_redactions(redaction_data)
 
@@ -141,6 +146,10 @@ def render_project(
         if output.resolve() == final_output.resolve():
             raise ValidationError("render sample output cannot be the final output path")
 
+    if chapter_metadata is not None and chapter_sections is not None and not dry_run:
+        chapter_metadata.parent.mkdir(parents=True, exist_ok=True)
+        chapter_metadata.write_text(format_chapters(chapter_sections), encoding="utf-8")
+
     if (
         render_source != "original"
         and not redactions
@@ -148,6 +157,13 @@ def render_project(
         and compress == "off"
         and sample_duration is None
     ):
+        if chapter_metadata is not None:
+            command = remux_chapters(
+                p.trimmed, output, chapter_metadata, overwrite=overwrite, dry_run=dry_run
+            )
+            return RenderResult(
+                path=output, command=command, dry_run=dry_run, wrote_files=not dry_run
+            )
         rendered = copy_trimmed_to_final(
             project_root,
             source=p.trimmed,
@@ -197,6 +213,8 @@ def render_project(
                 overwrite=overwrite,
                 dry_run=dry_run,
             )
+            if chapter_metadata is not None:
+                command = remux_chapters(rendered, rendered, chapter_metadata, dry_run=dry_run)
             return _render_result(
                 rendered,
                 command=command,
@@ -246,6 +264,8 @@ def render_project(
         overwrite=overwrite,
         dry_run=dry_run,
     )
+    if chapter_metadata is not None:
+        command = remux_chapters(rendered, rendered, chapter_metadata, dry_run=dry_run)
     return _render_result(
         rendered,
         command=command,

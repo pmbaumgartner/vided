@@ -350,6 +350,7 @@ def test_render_passes_audio_preset(monkeypatch) -> None:
     assert calls["kwargs"] == {
         "audio_preset": "voice-safe",
         "render_source": "auto",
+        "chapters": False,
         "compress": "off",
         "compression_priority": "compatibility",
         "max_fps": None,

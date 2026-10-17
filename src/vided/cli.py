@@ -343,6 +343,11 @@ def render(
     *,
     audio_preset: AudioPreset | None = None,
     render_source: RenderSource = "auto",
+    chapters: Annotated[
+        bool,
+        StoreTrue,
+        Parameter(help="Embed validated sections.json as MP4 chapters (full renders only)."),
+    ] = False,
     compress: CompressionMode = "off",
     compression_priority: Annotated[
         CompressionPriority,
@@ -374,6 +379,7 @@ def render(
         output=output,
         audio_preset=audio_preset,
         render_source=render_source,
+        chapters=chapters,
         compress=compress,
         compression_priority=compression_priority,
         max_fps=max_fps,

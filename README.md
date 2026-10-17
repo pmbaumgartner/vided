@@ -241,6 +241,11 @@ errors before proceeding. Review sections after re-trimming; the old fingerprint
 and start times may no longer apply. Short sections and starts away from
 transcript lines produce warnings. vided does not check YouTube's chapter rules.
 
+Embed approved sections as MP4 chapters with `vided render my-video --chapters`.
+This validates `sections.json` before rendering and writes `work/chapters.ffmeta`.
+Chapters work with every full render path and `--output`; `--dry-run` prints the
+remux command without writing files. Sample renders (`--sample-duration`) omit chapters.
+
 Split the final video into one file per section (including its blur redactions):
 
 ```bash
