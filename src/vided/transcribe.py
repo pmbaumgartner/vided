@@ -11,7 +11,7 @@ import time
 from typing import Any, Literal, Protocol
 
 from .errors import ProjectError
-from .project import load_project, project_paths, write_json
+from .project import load_project, project_paths, read_json, write_json
 from .time_ranges import TimeRange
 from .trim_timeline import (
     parse_trim_timeline_segments,
@@ -207,6 +207,31 @@ def transcript_markdown(
         "",
     ]
     return "\n".join(header + lines) + "\n"
+
+
+def refresh_transcript_markdown(project: Path) -> None:
+    """Re-project persisted source-time segments without loading or running ASR."""
+    p = project_paths(project)
+    if not p.transcript_json.exists():
+        return
+    data = read_json(p.transcript_json)
+    segments = [
+        Segment(
+            id=segment["id"],
+            chunk=segment["chunk"],
+            source_start=segment["source_start"],
+            text=segment["text"],
+            words=[Word(**word) for word in segment["words"]],
+        )
+        for segment in data["segments"]
+    ]
+    cfg = load_project(project)
+    markdown = transcript_markdown(
+        segments,
+        source_duration=data["source_duration"],
+        trim_timeline=cfg.get("trim_timeline"),
+    )
+    p.transcript_md.write_text(markdown, encoding="utf-8")
 
 
 def transcribe_project(

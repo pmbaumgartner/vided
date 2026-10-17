@@ -223,6 +223,11 @@ def trim(
         print(format_sample_estimate(result.sample))
         return 0
 
+    if not dry_run:
+        from .transcribe import refresh_transcript_markdown
+
+        refresh_transcript_markdown(project)
+
     compression = getattr(result, "compression", None)
     if compression is not None:
         print(format_compression_decision(compression))

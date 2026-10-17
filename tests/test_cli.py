@@ -1,9 +1,16 @@
 from __future__ import annotations
 
+import builtins
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
-from vided import cli
+import pytest
+
+from helpers import patch_probe_media, stub_trim_segments
+from vided import cli, transcribe, trimmer
+from vided.project import load_project, save_project, write_json
+from vided.trim_timeline import timeline_fingerprint
 from vided._version import get_version
 from vided.skill_installer import SkillInstallResult
 
@@ -231,6 +238,63 @@ def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
     assert calls["run_kwargs"]["allow_larger"] is False
     assert calls["run_kwargs"]["sample_duration"] is None
     assert calls["run_kwargs"]["sample_output"] is None
+
+
+@pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
+def test_trim_refreshes_transcript_only_after_full_render(basic_project, monkeypatch, mode) -> None:
+    project = basic_project.root
+    paths = basic_project.paths
+    segments = [
+        transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
+    ]
+    old_timeline = trimmer.build_trim_timeline([trimmer.TrimSegment(start=0.0, end=10.0)])
+    cfg = load_project(project)
+    cfg["trim_timeline"] = old_timeline
+    save_project(project, cfg)
+    write_json(
+        paths.transcript_json, {"source_duration": 10.0, "segments": [asdict(s) for s in segments]}
+    )
+    original_json = paths.transcript_json.read_bytes()
+    old_markdown = transcribe.transcript_markdown(
+        segments, source_duration=10.0, trim_timeline=old_timeline
+    )
+    paths.transcript_md.write_text(old_markdown, encoding="utf-8")
+
+    patch_probe_media(monkeypatch, trimmer)
+    stub_trim_segments(monkeypatch, trimmer.TrimSegment(start=2.0, end=10.0))
+    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
+
+    def render(cmd, **kwargs):
+        if not kwargs.get("dry_run"):
+            Path(cmd[-1]).write_bytes(b"rendered")
+
+    monkeypatch.setattr(trimmer, "run_command", render)
+    monkeypatch.setattr(transcribe, "recognize_chunks", lambda *a, **k: pytest.fail("ASR ran"))
+    real_import = builtins.__import__
+
+    def without_asr(name, *args, **kwargs):
+        if name in {"onnx_asr", "onnxruntime", "numpy"}:
+            pytest.fail(f"Refresh imported {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", without_asr)
+    args = ["trim", str(project)]
+    if mode == "dry-run":
+        args.append("--dry-run")
+    elif mode == "sample":
+        args.extend(["--sample-duration", "2"])
+    assert cli.main(args) == 0
+
+    markdown = paths.transcript_md.read_text(encoding="utf-8")
+    assert paths.transcript_json.read_bytes() == original_json
+    if mode == "full":
+        new_timeline = load_project(project)["trim_timeline"]
+        assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
+        assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
+        assert "[00:00:03.0] Hello." in markdown
+        assert "[00:00:05.0] Hello." not in markdown
+    else:
+        assert markdown == old_markdown
 
 
 def test_trim_can_publish_final_video(monkeypatch, capsys) -> None:
