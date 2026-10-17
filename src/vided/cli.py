@@ -274,6 +274,19 @@ def transcribe(
     return 0
 
 
+@app.command(help="Validate and print output-timeline sections.", sort_key=2)
+def sections(
+    project: Path,
+    /,
+    *,
+    format: Literal["text", "youtube"] = "text",
+) -> int:
+    from .sections import format_sections, load_sections
+
+    print(format_sections(load_sections(project), format=format))
+    return 0
+
+
 @app.command(help="Start the local annotation UI, generating frames if needed.", sort_key=3)
 def ui(
     project: Path,

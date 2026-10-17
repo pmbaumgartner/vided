@@ -207,6 +207,37 @@ Model: [NVIDIA parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-
 licensed under CC BY 4.0. It supports 25 European languages. Times are approximate
 (±0.2 s), and word end times are not provided.
 
+## Topic Sections
+
+After trimming and transcribing, read `my-video/work/transcript.md` and create
+`my-video/sections.json` with topic starts on the output timeline:
+
+```json
+{
+  "schema_version": 1,
+  "timeline": "output",
+  "trim_timeline": "0123456789ab",
+  "sections": [
+    {"title": "Introduction", "start": 0},
+    {"title": "Demo", "start": 125.4}
+  ]
+}
+```
+
+Replace the example fingerprint with the value from the transcript's
+`Trim timeline:` header, and use titles and times from your transcript. Entries
+contain only `title` and `start` (seconds); the first starts at `0` and subsequent
+starts increase. Validate and display text (default) or YouTube chapters:
+
+```bash
+uvx vided sections my-video --format text
+uvx vided sections my-video --format youtube
+```
+
+Command form: `vided sections PROJECT [--format text|youtube]`. Fix validation
+errors before proceeding. Review sections after re-trimming; the old fingerprint
+and start times may no longer apply.
+
 ## Advanced Flags
 
 Render from the original input and trim timeline instead of `work/trimmed.mp4`.

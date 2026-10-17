@@ -80,12 +80,53 @@ uvx vided render project-dir --compress smart --overwrite
 uvx vided contact-sheet project-dir --source final --overwrite
 ```
 
-Optional local transcription is available with
-`uvx --from 'vided[transcribe]' vided transcribe project-dir`.
-It downloads a model on first use and writes `work/transcript.json` in source time
-and `work/transcript.md` in output time. Use `--overwrite` to regenerate;
-`--profile low-memory` selects 20-second rather than default 60-second chunks.
-Audio stays local; timestamps are approximate (±0.2 s), without word end times.
+## Transcript and sections
+
+Transcribe after trimming so the reading copy uses the current output timeline:
+
+```bash
+uvx --from 'vided[transcribe]' vided transcribe project-dir
+```
+
+The first run downloads a model. Audio stays local. Read `work/transcript.md`,
+not `work/transcript.json` (which uses source times). Use `--overwrite` to
+regenerate; `--profile low-memory` selects 20-second rather than default
+60-second chunks. Timestamps are approximate (±0.2 s), without word end times.
+
+For a 10–30 minute video, propose 3–10 topic sections. Choose starts at transcript
+line timestamps, preferring a line after a pause. Use short titles drawn only
+from transcript content; do not invent topics. The first section must start at
+`0`, even if the first transcript line starts later.
+
+Write `sections.json` in the project root with this shape:
+
+```json
+{
+  "schema_version": 1,
+  "timeline": "output",
+  "trim_timeline": "0123456789ab",
+  "sections": [
+    {"title": "Introduction", "start": 0},
+    {"title": "Demo", "start": 125.4}
+  ]
+}
+```
+
+Replace the example fingerprint by copying the value of the `Trim timeline:`
+header in `work/transcript.md`. Use only `title` and `start` in each section,
+with starts in output seconds in increasing order. Replace the example titles
+and times with transcript-based proposals.
+
+```bash
+uvx vided sections project-dir --format text
+uvx vided sections project-dir --format youtube
+```
+
+Run `vided sections` and fix validation errors before proceeding. Present the
+proposed sections and get user approval before rendering or splitting. After
+any re-trim, regenerate the Markdown transcript, review section boundaries and
+the fingerprint against the new timeline, and validate again; do not simply
+replace the fingerprint to bypass a stale-timeline error.
 
 ## Useful Variations
 

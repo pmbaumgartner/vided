@@ -215,7 +215,7 @@ def transcribe_project(
     started = time.monotonic()
     cfg = load_project(project)
     p = project_paths(project, config=cfg)
-    json_path, md_path = p.work_dir / "transcript.json", p.work_dir / "transcript.md"
+    json_path, md_path = p.transcript_json, p.transcript_md
     if json_path.exists() and not overwrite:
         raise ProjectError(
             f"Transcript already exists: {json_path}. Use --overwrite to replace it."
@@ -224,7 +224,7 @@ def transcribe_project(
     import numpy as np
     import onnxruntime
 
-    audio = extract_vad_audio(p.original, p.work_dir / "transcribe.wav")
+    audio = extract_vad_audio(p.original, p.transcribe_wav)
     samples = read_wav_16k_mono_float32(audio, np_module=np)
     duration = len(samples) / VAD_SAMPLE_RATE
     vad = SileroOnnxVadModel(
