@@ -74,6 +74,38 @@ def test_doctor_checks_only_ffmpeg_and_ffprobe(monkeypatch, capsys) -> None:
     assert "auto-editor" not in capsys.readouterr().out
 
 
+def test_doctor_reports_optional_asr_without_affecting_status(monkeypatch, capsys) -> None:
+    import sys
+
+    monkeypatch.setattr(cli, "ensure_tool", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace())
+    monkeypatch.setattr(cli, "version", lambda name: "0.12.0")
+    assert cli.doctor() == 0
+    assert "onnx_asr 0.12.0" in capsys.readouterr().out
+    monkeypatch.setitem(sys.modules, "onnx_asr", None)
+    assert cli.doctor() == 0
+    assert "not installed (optional)" in capsys.readouterr().out
+
+
+def test_transcribe_command_profiles_and_summary(monkeypatch, capsys) -> None:
+    from vided import transcribe
+
+    calls = []
+
+    def run(project, **kwargs):
+        calls.append((project, kwargs))
+        return Path("transcript.json"), Path("transcript.md"), 100.0, 25.0
+
+    monkeypatch.setattr(transcribe, "transcribe_project", run)
+    assert cli.main(["transcribe", "project"]) == 0
+    assert calls[-1] == (Path("project"), {"profile": "fast", "overwrite": False})
+    assert cli.main(["transcribe", "project", "--profile", "low-memory", "--overwrite"]) == 0
+    assert calls[-1] == (Path("project"), {"profile": "low-memory", "overwrite": True})
+    output = capsys.readouterr().out
+    for text in ["transcript.json", "transcript.md", "100.0s", "25.0s", "4.00× real time"]:
+        assert text in output
+
+
 def test_top_level_help_lists_public_commands_and_version_flags() -> None:
     help_text = cli.help_text()
 

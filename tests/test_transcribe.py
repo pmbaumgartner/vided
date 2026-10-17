@@ -1,0 +1,178 @@
+from __future__ import annotations
+
+import builtins
+import json
+import math
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from vided import transcribe as t
+from vided.errors import ProjectError
+from vided.project import project_paths
+from vided.time_ranges import TimeRange
+
+
+class FakeModel:
+    def __init__(self) -> None:
+        self.lengths: list[int] = []
+
+    def recognize(self, waveform: Any, *, sample_rate: int = 16000) -> Any:
+        assert sample_rate == 16000
+        self.lengths.append(len(waveform))
+        return SimpleNamespace(
+            tokens=[" Hello", ",", " world", "!"], timestamps=[0.08, 0.16, 0.24, 0.32]
+        )
+
+
+def test_chunks_merge_pause_and_hard_split() -> None:
+    assert t.plan_chunks([TimeRange(0, 2), TimeRange(2.4, 4)], [], max_chunk_seconds=20) == [
+        t.AsrChunk("c0001", 0, 4, "none")
+    ]
+    assert (
+        len(t.plan_chunks([TimeRange(0, 15), TimeRange(15.2, 22)], [], max_chunk_seconds=20)) == 2
+    )
+    probabilities = [0.9] * 2000
+    probabilities[500] = 0.1  # 16 seconds: second half of a 20-second window
+    chunks = t.plan_chunks([TimeRange(0, 45)], probabilities, max_chunk_seconds=20)
+    assert chunks[0] == t.AsrChunk("c0001", 0, 16, "pause")
+    assert chunks[1] == t.AsrChunk("c0002", 16, 36, "hard")
+    assert chunks[-1].source_end == 45
+    assert all(c.source_end - c.source_start <= 20 for c in chunks)
+    # Speech padding can overlap adjacent ranges: do not transcribe audio twice.
+    overlapping = t.plan_chunks([TimeRange(0, 15), TimeRange(14.95, 40)], [], max_chunk_seconds=20)
+    assert [(c.source_start, c.source_end) for c in overlapping] == [(0, 20), (20, 40)]
+
+
+def test_tokens_words_and_segment_boundaries() -> None:
+    words = t.tokens_to_words([" Hel", "lo", " world", "."], [0, 0.08, 0.4, 0.48], 5)
+    assert words == [t.Word("Hello", 5), t.Word("world.", 5.4)]
+    assert t.tokens_to_words([" First", " ", "second"], [0, 0.4, 0.48], 0) == [
+        t.Word("First", 0),
+        t.Word("second", 0.4),
+    ]
+    words = [
+        t.Word("Hi.", 0),
+        t.Word("Yes?", 0.4),
+        t.Word("No!", 0.8),
+        t.Word("After", 1.2),
+        t.Word("gap", 3),
+    ]
+    assert [s.text for s in t.words_to_segments(words, "c0001")] == [
+        "Hi.",
+        "Yes?",
+        "No!",
+        "After",
+        "gap",
+    ]
+    continuous = [t.Word("word", i * 0.5) for i in range(62)]
+    segments = t.words_to_segments(continuous, "c0001")
+    assert [s.source_start for s in segments] == [0, 30]
+
+
+def test_fake_model_offsets_chunks_and_progress(capsys) -> None:
+    model = FakeModel()
+    chunks = [t.AsrChunk("c0001", 0, 1, "none"), t.AsrChunk("c0002", 2, 3, "none")]
+    segments = t.recognize_chunks(np.zeros(48000), chunks, model=model)
+    assert model.lengths == [16000, 16000]
+    assert [s.id for s in segments] == ["s0001", "s0002"]
+    assert [s.chunk for s in segments] == ["c0001", "c0002"]
+    assert [s.source_start for s in segments] == [0.08, 2.08]
+    assert [s.text for s in segments] == ["Hello, world!"] * 2
+    assert capsys.readouterr().err == "chunk 1/2\nchunk 2/2\n"
+
+
+def test_model_load_is_int8_and_uses_timestamps(monkeypatch, capsys) -> None:
+    import sys
+
+    model = FakeModel()
+    calls = []
+
+    def load(name, **kwargs):
+        calls.append((name, kwargs))
+        return SimpleNamespace(with_timestamps=lambda: model)
+
+    monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load))
+    t.recognize_chunks(np.zeros(16000), [t.AsrChunk("c0001", 0, 1, "none")])
+    assert calls == [
+        (t.MODEL_NAME, {"quantization": "int8", "providers": ["CPUExecutionProvider"]})
+    ]
+    assert "Downloading model" in capsys.readouterr().err
+    assert model.lengths == [16000]
+
+
+def test_missing_extra_has_install_command(monkeypatch) -> None:
+    real_import = builtins.__import__
+
+    def missing(name, *args, **kwargs):
+        if name == "onnx_asr":
+            raise ImportError("no extra")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", missing)
+    with pytest.raises(ProjectError, match=r"uvx --from 'vided\[transcribe\]'"):
+        t.recognize_chunks([], [])
+
+
+def test_markdown_golden_pause_cut_and_mute() -> None:
+    words = [t.Word("Hello.", 1), t.Word("Cut.", 3), t.Word("Muted.", 5), t.Word("Again!", 8)]
+    segments = [
+        t.Segment(f"s{i:04d}", "c0001", w.start, w.text, [w]) for i, w in enumerate(words, 1)
+    ]
+    timeline = {
+        "segments": [
+            {"source_start": 0, "source_end": 2, "output_start": 0, "output_end": 2},
+            {
+                "source_start": 4,
+                "source_end": 6,
+                "output_start": 2,
+                "output_end": 3,
+                "speed": 2,
+                "mute_audio": True,
+            },
+            {"source_start": 7, "source_end": 10, "output_start": 3, "output_end": 6},
+        ]
+    }
+    assert t.transcript_markdown(segments, source_duration=10, trim_timeline=timeline) == (
+        "# Transcript\n\nTimeline: trimmed output\nDuration: 6.0 s\n"
+        f"Trim timeline: {t.timeline_fingerprint(timeline)}\n"
+        f"Model: {t.MODEL_NAME} (int8)\nTimes are approximate (±0.2 s).\n"
+        "Left-out segments: 2\n\n[00:00:01.0] Hello.\n"
+        "(pause: 7 s in the source recording)\n[00:00:04.0] Again!\n"
+    )
+    identity = t.transcript_markdown(segments, source_duration=10, trim_timeline=None)
+    assert "Timeline: source (no trim)" in identity
+    assert "Trim timeline: none" in identity
+    assert "Left-out segments: 0" in identity
+
+
+@pytest.mark.parametrize("profile,cap", [("fast", 60), ("low-memory", 20)])
+def test_project_profiles_metadata_and_overwrite(basic_project, monkeypatch, profile, cap) -> None:
+    project = basic_project.root
+    p = project_paths(project)
+    monkeypatch.setattr(t, "extract_vad_audio", lambda source, output: output)
+    monkeypatch.setattr(t, "read_wav_16k_mono_float32", lambda *a, **k: np.zeros(65 * 16000))
+    monkeypatch.setattr(t, "SileroOnnxVadModel", lambda **k: None)
+    monkeypatch.setattr(t, "speech_probabilities", lambda *a: [0.9] * math.ceil(65 / 0.032))
+    monkeypatch.setattr(t, "ranges_from_speech_probabilities", lambda *a, **k: [TimeRange(0, 65)])
+    model = FakeModel()
+    infer = t.recognize_chunks
+    monkeypatch.setattr(
+        t, "recognize_chunks", lambda samples, chunks: infer(samples, chunks, model=model)
+    )
+    monkeypatch.setattr(t, "version", lambda name: "0.12.0")
+    kwargs = {} if profile == "fast" else {"profile": profile}
+    json_path, md_path, duration, elapsed = t.transcribe_project(project, **kwargs)
+    data = json.loads(json_path.read_text())
+    assert data["quantization"] == "int8"
+    assert data["chunking"] == {"profile": profile, "max_chunk_seconds": cap}
+    assert max(model.lengths) <= cap * 16000
+    assert data["segments"]
+    assert duration == 65 and elapsed > 0
+    assert md_path.exists()
+    with pytest.raises(ProjectError, match="--overwrite"):
+        t.transcribe_project(project)
+    t.transcribe_project(project, overwrite=True, **kwargs)
+    assert json_path == p.work_dir / "transcript.json"

@@ -1,6 +1,6 @@
 [project]
 name = "vided"
-version = "0.1.23"
+version = "0.1.24"
 description = "A local CLI for speeding up silence and adding rectangular blur redactions."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -11,6 +11,9 @@ dependencies = [
     "onnxruntime>=1.16.1",
     "Pillow>=10.1",
 ]
+
+[project.optional-dependencies]
+transcribe = ["onnx-asr[cpu,hub]>=0.12,<0.13"]
 
 [project.scripts]
 vided = "vided.cli:main"
@@ -50,6 +53,7 @@ src = ["src", "tests"]
 pythonpath = ["src"]
 testpaths = ["tests"]
 markers = [
+    "asr: exercises optional speech recognition with real models",
     "browser: exercises the browser UI through Playwright",
     "e2e: exercises real fixture media and external ffmpeg/onnx tooling",
 ]

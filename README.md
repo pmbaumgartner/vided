@@ -185,6 +185,28 @@ Render a contact sheet preview:
 uvx vided contact-sheet my-video --overwrite
 ```
 
+## Optional Transcription
+
+Transcribe the original audio locally, with Markdown projected onto the current
+trim timeline for reading:
+
+```bash
+uvx --from 'vided[transcribe]' vided transcribe my-video
+uvx --from 'vided[transcribe]' vided transcribe my-video --profile low-memory --overwrite
+```
+
+This writes `work/transcript.json` (source times) and `work/transcript.md`
+(output times). Existing transcripts require `--overwrite`. The default `fast`
+profile uses 60-second chunks; `low-memory` uses 20-second chunks. Both use the
+same int8 model; performance and memory vary by machine and recording, and
+neither promises better accuracy.
+
+The first run downloads the large model from Hugging Face; subsequent runs can
+work offline with the cached model. Audio stays local; no LLM is called.
+Model: [NVIDIA parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3),
+licensed under CC BY 4.0. It supports 25 European languages. Times are approximate
+(±0.2 s), and word end times are not provided.
+
 ## Advanced Flags
 
 Render from the original input and trim timeline instead of `work/trimmed.mp4`.
@@ -328,6 +350,7 @@ Use command help for details:
 uvx vided --help
 uvx vided init --help
 uvx vided trim --help
+uvx vided transcribe --help
 uvx vided ui --help
 uvx vided contact-sheet --help
 uvx vided render --help
@@ -339,12 +362,13 @@ Main commands:
 ```text
 init            create a one-video project
 trim            remove or speed up silence
+transcribe      optionally transcribe original audio locally
 ui              open the local redaction UI
 contact-sheet   render a preview or final contact sheet
 render          render final video output
 audio-presets   list audio presets
 audio-preview   render a short audio preset preview
-doctor          check ffmpeg/ffprobe availability
+doctor          check ffmpeg/ffprobe and optional onnx_asr availability
 install-skill   install the packaged coding-agent skill
 ```
 

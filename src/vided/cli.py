@@ -5,6 +5,7 @@ import re
 import sys
 from contextlib import redirect_stdout
 from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -242,6 +243,37 @@ def trim(
     return 0
 
 
+@app.command(help="Transcribe original audio locally to JSON and Markdown.", sort_key=2)
+def transcribe(
+    project: Path,
+    /,
+    *,
+    profile: Annotated[
+        Literal["fast", "low-memory"],
+        Parameter(
+            help=(
+                "fast: faster processing with 60-second chunks; low-memory: lower memory "
+                "use with 20-second chunks. Same int8 model; performance varies by machine "
+                "and recording, and neither profile promises better accuracy."
+            ),
+        ),
+    ] = "fast",
+    overwrite: Annotated[bool, StoreTrue] = False,
+) -> int:
+    from .transcribe import transcribe_project
+
+    json_path, md_path, duration, elapsed = transcribe_project(
+        project, profile=profile, overwrite=overwrite
+    )
+    print(f"Transcript JSON: {json_path}")
+    print(f"Transcript Markdown: {md_path}")
+    print(f"Audio duration: {duration:.1f}s")
+    print(f"Elapsed: {elapsed:.1f}s")
+    speed = f"{duration / elapsed:.2f}" if elapsed > 0 else "∞"
+    print(f"Speed: {speed}× real time")
+    return 0
+
+
 @app.command(help="Start the local annotation UI, generating frames if needed.", sort_key=3)
 def ui(
     project: Path,
@@ -423,6 +455,12 @@ def doctor() -> int:
         except ToolError as exc:
             ok = False
             print(f"MISSING: {exc}")
+    try:
+        import onnx_asr  # noqa: F401
+
+        print(f"OK: onnx_asr {version('onnx-asr')} (optional)")
+    except Exception:
+        print("onnx_asr: not installed (optional)")
     return 0 if ok else 1
 
 

@@ -243,13 +243,10 @@ def read_wav_16k_mono_float32(audio_path: Path, *, np_module):
     return np_module.asarray(values, dtype=np_module.float32)
 
 
-def speech_ranges_from_probabilities(
-    samples, *, model: VadProbabilityModel, settings: VadSettings
-) -> list[TimeRange]:
+def speech_probabilities(samples, model: VadProbabilityModel) -> list[float]:
     sample_count = len(samples)
     if sample_count == 0:
         return []
-
     model.reset_states()
     speech_probs: list[float] = []
     for start in range(0, sample_count, VAD_CHUNK_SAMPLES):
@@ -257,7 +254,20 @@ def speech_ranges_from_probabilities(
         if len(chunk) < VAD_CHUNK_SAMPLES:
             chunk = _pad_chunk(chunk, VAD_CHUNK_SAMPLES, np_module=model._np)
         speech_probs.append(model(chunk))
+    return speech_probs
 
+
+def speech_ranges_from_probabilities(
+    samples, *, model: VadProbabilityModel, settings: VadSettings
+) -> list[TimeRange]:
+    return ranges_from_speech_probabilities(
+        speech_probabilities(samples, model), sample_count=len(samples), settings=settings
+    )
+
+
+def ranges_from_speech_probabilities(
+    speech_probs: list[float], *, sample_count: int, settings: VadSettings
+) -> list[TimeRange]:
     min_speech_samples = VAD_SAMPLE_RATE * settings.min_speech_duration_ms / 1000.0
     min_silence_samples = VAD_SAMPLE_RATE * settings.min_silence_duration_ms / 1000.0
     speech_pad_samples = int(VAD_SAMPLE_RATE * settings.speech_pad_ms / 1000.0)

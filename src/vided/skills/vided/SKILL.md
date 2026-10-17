@@ -80,6 +80,13 @@ uvx vided render project-dir --compress smart --overwrite
 uvx vided contact-sheet project-dir --source final --overwrite
 ```
 
+Optional local transcription is available with
+`uvx --from 'vided[transcribe]' vided transcribe project-dir`.
+It downloads a model on first use and writes `work/transcript.json` in source time
+and `work/transcript.md` in output time. Use `--overwrite` to regenerate;
+`--profile low-memory` selects 20-second rather than default 60-second chunks.
+Audio stays local; timestamps are approximate (±0.2 s), without word end times.
+
 ## Useful Variations
 
 Use the default audio-level detector when sufficiently loud non-speech sound should stay in the
