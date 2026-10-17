@@ -344,6 +344,43 @@ def test_ffmpeg_trim_command_skips_speed_indicator_without_sped_segments(
     assert not list((project / "work").glob("speed-indicator-*.png"))
 
 
+def test_smooth_activity_removes_alternating_short_speech_before_filling_gaps() -> None:
+    assert trimmer._smooth_activity([True, False] * 15, 6, 3) == [False] * 30
+
+
+@pytest.mark.parametrize(
+    ("active", "mincut", "minclip", "expected"),
+    [
+        ([], 6, 3, []),
+        ([True] * 30, 6, 3, [True] * 30),
+        ([False] * 30, 6, 3, [False] * 30),
+        # Short speech at both boundaries is removed; exact-length speech stays.
+        ([True, False, False, True], 0, 2, [False] * 4),
+        ([True, True, False, True, True], 0, 2, [True, True, False, True, True]),
+        # Boundary and interior silence use the same strict threshold.
+        ([False, True, True, False, True, True, False], 2, 2, [True] * 7),
+        ([False, False, True, True, False, False], 2, 2, [False, False, True, True, False, False]),
+        # Filling has final precedence, even for clips shorter than minclip.
+        ([True, False], 3, 3, [True, True]),
+        ([True, False, True], 0, 0, [True, False, True]),
+    ],
+)
+def test_smooth_activity_stable_and_boundary_runs(active, mincut, minclip, expected) -> None:
+    assert trimmer._smooth_activity(active, mincut, minclip) == expected
+
+
+def test_plan_trim_smooths_alternating_audio_levels(tmp_path, monkeypatch) -> None:
+    project = write_basic_project(
+        tmp_path / "project", trim_overrides={"margin": "0s", "mode": "speed"}
+    )
+    patch_probe_media(monkeypatch, trimmer, duration=1.0, fps=30.0)
+    monkeypatch.setattr(trimmer, "_read_audio_levels", lambda *args, **kwargs: [0.05, 0.0] * 15)
+
+    plan = trimmer.plan_trim(project)
+
+    assert plan.segments == [trimmer.TrimSegment(start=0.0, end=1.0, speed=8.0, mute_audio=True)]
+
+
 def test_activity_ranges_apply_margin_and_smoothing(tmp_path, monkeypatch) -> None:
     source = tmp_path / "source.mp4"
     source.write_bytes(b"")

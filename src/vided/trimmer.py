@@ -500,47 +500,23 @@ def _apply_margin(active: list[bool], start_margin: int, end_margin: int) -> lis
 
 
 def _smooth_activity(active: list[bool], mincut: int, minclip: int) -> list[bool]:
+    """Remove short speech runs, then fill short silence runs in the result.
+
+    Runs at either boundary follow the same strict length thresholds as interior
+    runs. Removing speech first lets neighboring silence merge before gap filling.
+    Gap filling has the final say, even if it produces speech shorter than minclip.
+    Exactly two linear passes guarantee termination; no fixed point is required.
+    """
     output = active.copy()
-    previous: list[bool] | None = None
-
-    while previous != output:
+    for target, minimum in ((True, minclip), (False, mincut)):
         previous = output.copy()
-        next_output = previous.copy()
-
         start_idx = 0
-        in_run = False
-        for idx, item in enumerate(previous):
-            if item:
-                if not in_run:
-                    start_idx = idx
-                    in_run = True
-                if idx == len(previous) - 1 and idx - start_idx < minclip:
-                    for run_idx in range(start_idx, len(previous)):
-                        next_output[run_idx] = False
-            elif in_run:
-                if idx - start_idx < minclip:
-                    for run_idx in range(start_idx, idx):
-                        next_output[run_idx] = False
-                in_run = False
-
-        start_idx = 0
-        in_run = False
-        for idx, item in enumerate(previous):
-            if not item:
-                if not in_run:
-                    start_idx = idx
-                    in_run = True
-                if idx == len(previous) - 1 and idx - start_idx < mincut:
-                    for run_idx in range(start_idx, len(previous)):
-                        next_output[run_idx] = True
-            elif in_run:
-                if idx - start_idx < mincut:
-                    for run_idx in range(start_idx, idx):
-                        next_output[run_idx] = True
-                in_run = False
-
-        output = next_output
-
+        for end_idx in range(1, len(previous) + 1):
+            if end_idx < len(previous) and previous[end_idx] == previous[start_idx]:
+                continue
+            if previous[start_idx] == target and end_idx - start_idx < minimum:
+                output[start_idx:end_idx] = [not target] * (end_idx - start_idx)
+            start_idx = end_idx
     return output
 
 

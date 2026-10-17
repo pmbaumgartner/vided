@@ -136,6 +136,10 @@ uvx vided trim my-video --overwrite
 ```
 
 This keeps any sufficiently loud audio activity, including non-speech sound.
+Audio smoothing (`--smooth silence,speech`, default `0.2s,0.1s`) first removes
+speech runs shorter than the speech threshold, then fills silence runs shorter
+than the silence threshold in the result. These two passes include boundary
+runs; runs exactly at a threshold stay unchanged. Gap filling has the final say.
 
 Trim with speech-aware VAD:
 

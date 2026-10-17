@@ -164,6 +164,12 @@ output:
 uvx vided trim project-dir --overwrite
 ```
 
+Audio smoothing (`--smooth silence,speech`, default `0.2s,0.1s`) makes two passes:
+remove speech runs shorter than the speech threshold, then fill silence runs shorter
+than the silence threshold in the result. Boundary runs follow the same rules; exact
+threshold lengths stay unchanged. Gap filling has the final say, even if the resulting
+speech is shorter than the speech threshold. This policy does not affect VAD.
+
 Use VAD-based trimming when the important content is mostly spoken words:
 
 ```bash
