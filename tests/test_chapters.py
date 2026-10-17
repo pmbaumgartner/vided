@@ -82,13 +82,20 @@ def test_invalid_sections_fail_before_any_rendering(chapter_project, monkeypatch
     assert not (chapter_project / "output").exists()
 
 
-def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys):
+@pytest.mark.parametrize("source", ["auto", "original"])
+def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys, monkeypatch, source):
+    patch_probe_media(monkeypatch, render)
     before = {
         p.relative_to(chapter_project): p.read_bytes()
         for p in chapter_project.rglob("*")
         if p.is_file()
     }
-    assert cli.main(["render", str(chapter_project), "--chapters", "--dry-run"]) == 0
+    assert (
+        cli.main(
+            ["render", str(chapter_project), "--render-source", source, "--chapters", "--dry-run"]
+        )
+        == 0
+    )
     stdout = capsys.readouterr().out
     assert "-map_chapters 1" in stdout
     assert "-c copy" in stdout
@@ -100,7 +107,8 @@ def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys):
     assert after == before
 
 
-def test_sample_skips_chapters_even_when_sections_are_invalid(chapter_project, monkeypatch):
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+def test_sample_skips_chapters_even_when_sections_are_invalid(chapter_project, monkeypatch, source):
     (chapter_project / "sections.json").write_text("not JSON", encoding="utf-8")
     patch_probe_media(monkeypatch, render)
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
@@ -110,7 +118,9 @@ def test_sample_skips_chapters_even_when_sections_are_invalid(chapter_project, m
         pytest.fail("sample render must not remux chapters")
 
     monkeypatch.setattr(render, "remux_chapters", unexpected)
-    result = render.render_project(chapter_project, chapters=True, sample_duration=1, dry_run=True)
+    result = render.render_project(
+        chapter_project, render_source=source, chapters=True, sample_duration=1, dry_run=True
+    )
     assert result.sample is not None
     assert result.path != chapter_project / "output" / "final.mp4"
     assert not result.path.exists()

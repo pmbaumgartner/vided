@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from helpers import basic_project_at, filtergraph_from, patch_probe_media
 from vided.compression import CompressionCandidate, CompressionDecision
 from vided.errors import ValidationError
@@ -217,12 +219,17 @@ def test_render_original_source_rejects_invalid_trim_timeline(tmp_path) -> None:
         raise AssertionError("original-source render should reject invalid trim_timeline")
 
 
-def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch) -> None:
-    project = basic_project_at(tmp_path / "project").root
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch, source) -> None:
+    project = (
+        _project_with_redaction_and_timeline(tmp_path)
+        if source == "original"
+        else basic_project_at(tmp_path / "project").root
+    )
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
     calls = _capture_command(monkeypatch, fps=60.0, audio_bit_rate=128_000)
 
-    result = render_project(project, compress="smart", dry_run=True)
+    result = render_project(project, render_source=source, compress="smart", dry_run=True)
 
     cmd = result.command
     assert cmd == calls["cmd"]
@@ -250,13 +257,23 @@ def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, monkeypatc
     assert "fps=fps" not in graph
 
 
-def test_render_sample_writes_sample_path_and_estimate(tmp_path, monkeypatch) -> None:
-    project = basic_project_at(tmp_path / "project").root
+@pytest.mark.parametrize("source, full_duration", [("trimmed", 10.0), ("original", 5.0)])
+@pytest.mark.parametrize("compress", ["off", "smart"])
+def test_render_sample_writes_sample_path_and_estimate(
+    tmp_path, monkeypatch, source, full_duration, compress
+) -> None:
+    project = (
+        _project_with_redaction_and_timeline(tmp_path)
+        if source == "original"
+        else basic_project_at(tmp_path / "project").root
+    )
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
     calls = _capture_command(monkeypatch)
 
     result = render_project(
         project,
+        render_source=source,
+        compress=compress,
         sample_duration=12.5,
         dry_run=True,
     )
@@ -264,19 +281,28 @@ def test_render_sample_writes_sample_path_and_estimate(tmp_path, monkeypatch) ->
     cmd = result.command
     assert cmd == calls["cmd"]
     assert cmd is not None
-    assert result.path == project / "output" / "final-sample-current.mp4"
+    suffix = "smart" if compress == "smart" else "current"
+    assert result.path == project / "output" / f"final-sample-{suffix}.mp4"
+    input_path = project / ("input/original.mp4" if source == "original" else "work/trimmed.mp4")
+    assert str(input_path) in cmd
     assert result.sample is not None
     assert result.sample.sample_duration == 12.5
-    assert result.sample.full_duration == 10.0
+    assert result.sample.full_duration == full_duration
+    if result.compression is not None:
+        assert result.compression.reference_size_bytes == input_path.stat().st_size
+    assert not result.path.exists()
+    assert not (project / "work" / "filtergraph.txt").exists()
+    assert not (project / "work" / "compression-samples").exists()
     assert result.sample.sample_size_bytes is None
     assert cmd[cmd.index("-t") + 1] == "12.5"
     assert str(result.path) in cmd
 
 
-def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch) -> None:
-    project = basic_project_at(tmp_path / "project").root
-    trimmed = project / "work" / "trimmed.mp4"
-    trimmed.write_bytes(b"x" * 10)
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, source) -> None:
+    project = _project_with_redaction_and_timeline(tmp_path)
+    reference = project / ("input/original.mp4" if source == "original" else "work/trimmed.mp4")
+    reference.write_bytes(b"x" * 10)
     output = project / "output" / "final.mp4"
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
     patch_probe_media(monkeypatch, render)
@@ -307,7 +333,7 @@ def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch) -
     monkeypatch.setattr(render, "run_command", fake_run_command)
 
     try:
-        render_project(project, compress="smart")
+        render_project(project, render_source=source, compress="smart")
     except ValidationError as exc:
         assert "would be larger" in str(exc)
     else:
@@ -366,7 +392,5 @@ def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
 
 
 def test_render_rejects_invalid_source_before_loading_project(tmp_path) -> None:
-    import pytest
-
     with pytest.raises(ValidationError, match="render source"):
         render_project(tmp_path, render_source="invalid")  # ty: ignore[invalid-argument-type]

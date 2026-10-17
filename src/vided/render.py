@@ -157,86 +157,47 @@ def render_project(
         and compress == "off"
         and sample_duration is None
     ):
-        if chapter_metadata is not None:
-            command = remux_chapters(
-                p.trimmed, output, chapter_metadata, overwrite=overwrite, dry_run=dry_run
-            )
-            return RenderResult(
-                path=output, command=command, dry_run=dry_run, wrote_files=not dry_run
-            )
-        rendered = copy_trimmed_to_final(
-            project_root,
-            source=p.trimmed,
-            output=output,
-            overwrite=overwrite,
-            dry_run=dry_run,
-        )
-        return RenderResult(
-            path=rendered,
-            command=None,
-            dry_run=dry_run,
-            wrote_files=not dry_run,
-        )
-
-    full_duration = 0.0
-    compression_decision: CompressionDecision | None = None
-    if render_source == "original":
-        one_pass_segments, one_pass_error = _one_pass_segments(cfg, p.original)
-        if one_pass_error is None:
-            full_duration = output_duration_from_segments(one_pass_segments)
-            if compress == "smart":
-                original_info = probe_media(p.original)
-                compression_decision = choose_smart_compression(
-                    p.original,
-                    original_info,
-                    render_cfg,
-                    priority=compression_priority,
-                    max_fps=max_fps,
-                    full_duration=full_duration,
-                    sample_dir=p.work_dir / "compression-samples",
-                    sample_label=final_output.stem,
-                    dry_run=dry_run,
-                    runner=lambda cmd: run_command(cmd, dry_run=False),
-                )
-                render_cfg = render_config_with_compression(render_cfg, compression_decision)
-            rendered, command = _render_one_pass(
-                p.original,
-                output,
-                segments=one_pass_segments,
-                redactions=redactions,
-                render_cfg=render_cfg,
-                audio_filter=audio_filter,
-                filtergraph_path=p.work_dir / "filtergraph.txt",
-                sample_duration=sample_duration,
-                reference=p.original if compress == "smart" else None,
-                allow_larger=allow_larger,
+        if chapter_metadata is None:
+            copy_trimmed_to_final(
+                project_root,
+                source=p.trimmed,
+                output=output,
                 overwrite=overwrite,
                 dry_run=dry_run,
             )
-            if chapter_metadata is not None:
-                command = remux_chapters(rendered, rendered, chapter_metadata, dry_run=dry_run)
-            return _render_result(
-                rendered,
-                command=command,
-                dry_run=dry_run,
-                sample_duration=sample_duration,
-                full_duration=full_duration,
-                compression=compression_decision,
-            )
-        raise ValidationError(f"Original-source render is unavailable: {one_pass_error}")
+        return _render_result(
+            output,
+            command=None,
+            dry_run=dry_run,
+            sample_duration=None,
+            full_duration=0.0,
+            compression=None,
+            chapter_metadata=chapter_metadata,
+            chapter_source=p.trimmed,
+            overwrite=overwrite,
+        )
 
-    if sample_duration is not None or compress == "smart":
-        trimmed_info = probe_media(p.trimmed)
-        full_duration = trimmed_info.duration
-    else:
-        trimmed_info = None
+    source = p.original if render_source == "original" else p.trimmed
+    segments: list[TrimSegment] = []
+    full_duration = 0.0
+    if render_source == "original":
+        segments, one_pass_error = _one_pass_segments(cfg, source)
+        if one_pass_error is not None:
+            raise ValidationError(f"Original-source render is unavailable: {one_pass_error}")
+        full_duration = output_duration_from_segments(segments)
+
+    source_info = None
+    if compress == "smart" or (sample_duration is not None and render_source != "original"):
+        source_info = probe_media(source)
+        if render_source != "original":
+            full_duration = source_info.duration
+
+    compression_decision: CompressionDecision | None = None
     if compress == "smart":
-        if trimmed_info is None:
-            trimmed_info = probe_media(p.trimmed)
-            full_duration = trimmed_info.duration
+        assert source_info is not None
         compression_decision = choose_smart_compression(
-            p.trimmed,
-            trimmed_info,
+            source,
+            source_info,
             render_cfg,
             priority=compression_priority,
             max_fps=max_fps,
@@ -247,25 +208,41 @@ def render_project(
             runner=lambda cmd: run_command(cmd, dry_run=False),
         )
         render_cfg = render_config_with_compression(render_cfg, compression_decision)
-    force_video_encode = compression_decision is not None or (
-        sample_duration is not None and not redactions and audio_filter is None
-    )
-    rendered, command = _render_from_trimmed(
-        p.trimmed,
-        output,
-        redactions=redactions,
-        render_cfg=render_cfg,
-        audio_filter=audio_filter,
-        filtergraph_path=p.work_dir / "filtergraph.txt",
-        force_video_encode=force_video_encode,
-        sample_duration=sample_duration,
-        reference=p.trimmed if compression_decision is not None else None,
-        allow_larger=allow_larger,
-        overwrite=overwrite,
-        dry_run=dry_run,
-    )
-    if chapter_metadata is not None:
-        command = remux_chapters(rendered, rendered, chapter_metadata, dry_run=dry_run)
+    reference = source if compression_decision is not None else None
+
+    if render_source == "original":
+        rendered, command = _render_one_pass(
+            source,
+            output,
+            segments=segments,
+            redactions=redactions,
+            render_cfg=render_cfg,
+            audio_filter=audio_filter,
+            filtergraph_path=p.work_dir / "filtergraph.txt",
+            sample_duration=sample_duration,
+            reference=reference,
+            allow_larger=allow_larger,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+    else:
+        force_video_encode = compression_decision is not None or (
+            sample_duration is not None and not redactions and audio_filter is None
+        )
+        rendered, command = _render_from_trimmed(
+            source,
+            output,
+            redactions=redactions,
+            render_cfg=render_cfg,
+            audio_filter=audio_filter,
+            filtergraph_path=p.work_dir / "filtergraph.txt",
+            force_video_encode=force_video_encode,
+            sample_duration=sample_duration,
+            reference=reference,
+            allow_larger=allow_larger,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
     return _render_result(
         rendered,
         command=command,
@@ -273,6 +250,7 @@ def render_project(
         sample_duration=sample_duration,
         full_duration=full_duration,
         compression=compression_decision,
+        chapter_metadata=chapter_metadata,
     )
 
 
@@ -479,7 +457,18 @@ def _render_result(
     sample_duration: float | None,
     full_duration: float,
     compression: CompressionDecision | None,
+    chapter_metadata: Path | None = None,
+    chapter_source: Path | None = None,
+    overwrite: bool = False,
 ) -> RenderResult:
+    if chapter_metadata is not None:
+        command = remux_chapters(
+            chapter_source if chapter_source is not None else path,
+            path,
+            chapter_metadata,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
     sample = None
     if sample_duration is not None:
         sample = build_sample_estimate(
