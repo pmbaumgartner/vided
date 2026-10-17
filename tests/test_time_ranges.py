@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import pytest
+
+from vided.errors import ValidationError
 from vided.time_ranges import (
     TimeRange,
     complement_ranges,
@@ -13,7 +16,7 @@ from vided.time_ranges import (
 def test_sort_and_clamp_ranges_drops_empty_and_out_of_bounds_ranges() -> None:
     ranges = [
         TimeRange(start=4.0, end=7.0),
-        TimeRange(start=-1.0, end=1.0),
+        TimeRange(start=0.0, end=1.0),
         TimeRange(start=3.0, end=3.0),
         TimeRange(start=9.0, end=12.0),
     ]
@@ -54,6 +57,17 @@ def test_union_and_complement_ranges() -> None:
         TimeRange(start=3.0, end=4.0),
         TimeRange(start=5.0, end=6.0),
     ]
+
+
+@pytest.mark.parametrize("start,end", [(-1, 1), (2, 1), (float("nan"), 2), (0, float("inf"))])
+def test_time_range_rejects_invalid_bounds(start: float, end: float) -> None:
+    with pytest.raises(ValidationError):
+        TimeRange(start, end)
+
+
+def test_merge_close_ranges_rejects_negative_gap() -> None:
+    with pytest.raises(ValidationError, match="max_gap"):
+        merge_close_ranges([], -1)
 
 
 def test_drop_short_ranges() -> None:

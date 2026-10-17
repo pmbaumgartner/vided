@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 import shutil
 from pathlib import Path
 from typing import Any
 
+from .errors import ValidationError
 from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
 from .project import load_project, project_paths, save_project, write_json
 
@@ -13,6 +15,12 @@ from .project import load_project, project_paths, save_project, write_json
 class FrameExtractionOptions:
     interval_seconds: float
     thumbnail_width: int
+
+    def __post_init__(self) -> None:
+        if not isfinite(self.interval_seconds) or self.interval_seconds <= 0:
+            raise ValidationError("interval_seconds must be greater than 0 and finite")
+        if self.thumbnail_width <= 0:
+            raise ValidationError("thumbnail_width must be greater than 0")
 
 
 def resolve_frame_extraction_options(
@@ -23,20 +31,19 @@ def resolve_frame_extraction_options(
     error_prefix: str = "",
 ) -> FrameExtractionOptions:
     frame_cfg: dict[str, Any] = cfg.get("frames", {})
-    resolved_interval = float(
-        frame_cfg.get("interval_seconds", 1.0) if interval_seconds is None else interval_seconds
-    )
-    resolved_width = int(
-        frame_cfg.get("thumbnail_width", 640) if thumbnail_width is None else thumbnail_width
-    )
-    if resolved_interval <= 0:
-        raise ValueError(f"{error_prefix}interval_seconds must be greater than 0")
-    if resolved_width <= 0:
-        raise ValueError(f"{error_prefix}thumbnail_width must be greater than 0")
-    return FrameExtractionOptions(
-        interval_seconds=resolved_interval,
-        thumbnail_width=resolved_width,
-    )
+    try:
+        resolved_interval = float(
+            frame_cfg.get("interval_seconds", 1.0) if interval_seconds is None else interval_seconds
+        )
+        resolved_width = int(
+            frame_cfg.get("thumbnail_width", 640) if thumbnail_width is None else thumbnail_width
+        )
+        return FrameExtractionOptions(
+            interval_seconds=resolved_interval,
+            thumbnail_width=resolved_width,
+        )
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValidationError(f"{error_prefix}{exc}") from exc
 
 
 def build_frame_extraction_command(

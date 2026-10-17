@@ -124,3 +124,17 @@ def test_choose_smart_compression_rejects_when_samples_do_not_save_size(
             sample_dir=tmp_path / "samples",
             runner=fake_runner,
         )
+
+
+@pytest.mark.parametrize("value", ["bad", 0, -1, float("nan"), float("inf")])
+def test_output_fps_rejects_invalid_values(value) -> None:
+    from vided.compression import output_fps_filter
+
+    with pytest.raises(ValidationError):
+        output_fps_filter({"max_fps": value})
+
+
+@pytest.mark.parametrize("value", ["bad", float("nan"), float("inf")])
+def test_smart_fps_rejects_invalid_values(value) -> None:
+    with pytest.raises(ValidationError):
+        smart_fps_cap(video_info(Path("source.mp4")), max_fps=value)

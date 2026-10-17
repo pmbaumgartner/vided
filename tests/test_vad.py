@@ -211,3 +211,23 @@ def test_vad_trim_command_preview_does_not_create_vad_report(
 
     assert not (project / "work" / "vad_ranges.json").exists()
     assert not (project / "work" / "vad.wav").exists()
+
+
+@pytest.mark.parametrize("raw", ["bad", [{}], [[None, 2]], [["bad", 2]], [[2, 1]]])
+def test_manual_keep_ranges_reject_invalid_input(raw) -> None:
+    with pytest.raises(vad.ValidationError):
+        vad.parse_manual_keep_ranges(raw)
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"threshold": 2}, {"speech_pad_ms": -1}, {"merge_speech_gap_seconds": float("nan")}],
+)
+def test_vad_settings_validate_at_construction(settings) -> None:
+    with pytest.raises(vad.ValidationError):
+        vad.VadSettings(**settings)
+
+
+def test_vad_config_normalizes_numeric_errors() -> None:
+    with pytest.raises(vad.ValidationError):
+        vad.vad_settings_from_trim_config({"vad": {"speech_pad_ms": "bad"}})

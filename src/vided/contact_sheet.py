@@ -7,6 +7,7 @@ from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from .errors import ValidationError
 from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
 from .frames import FrameExtractionOptions, resolve_frame_extraction_options
 from .image_badge import DARK_BADGE_STYLE, render_text_badge
@@ -46,9 +47,9 @@ def render_contact_sheet(
     p = project_paths(project_root, config=cfg)
 
     if source not in {"preview", "final"}:
-        raise ValueError("contact sheet source must be 'preview' or 'final'")
+        raise ValidationError("contact sheet source must be 'preview' or 'final'")
     if final_video is not None and source != "final":
-        raise ValueError("--final-video can only be used with --source final.")
+        raise ValidationError("--final-video can only be used with --source final.")
 
     video = _resolve_contact_sheet_video(p.root, p.output_dir, p.trimmed, source, final_video)
     if not video.exists():
@@ -97,7 +98,7 @@ def render_contact_sheet(
 
     frames = sorted(work_dir.glob("frame_*.jpg"))
     if not frames:
-        raise ValueError(f"No frames were extracted from {source} video: {video}")
+        raise ValidationError(f"No frames were extracted from {source} video: {video}")
 
     redactions = render_redactions(load_redactions(project_root))
     compose_contact_sheet(
@@ -152,9 +153,9 @@ def compose_contact_sheet(
     video_size: tuple[int, int] | None = None,
 ) -> Path:
     if len(frame_paths) != len(timestamps):
-        raise ValueError("frame_paths and timestamps must have the same length")
+        raise ValidationError("frame_paths and timestamps must have the same length")
     if not frame_paths:
-        raise ValueError("contact sheet needs at least one frame")
+        raise ValidationError("contact sheet needs at least one frame")
 
     images = _load_images(frame_paths)
     tile_width = max(image.width for image in images)

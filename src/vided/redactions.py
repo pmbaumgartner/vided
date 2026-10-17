@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,14 @@ class Rect:
     y: int
     w: int
     h: int
+
+    def __post_init__(self) -> None:
+        if any(not isfinite(value) for value in (self.x, self.y, self.w, self.h)):
+            raise ValidationError("rectangle coordinates and dimensions must be finite")
+        if self.x < 0 or self.y < 0:
+            raise ValidationError("rectangle x/y cannot be negative")
+        if self.w <= 0 or self.h <= 0:
+            raise ValidationError("rectangle width and height must be greater than 0")
 
     @property
     def width(self) -> int:
@@ -31,6 +40,9 @@ class Redaction:
     end: float
     rect: Rect
     style: dict[str, Any]
+
+    def __post_init__(self) -> None:
+        validate_redaction(self.id, self.start, self.end, self.rect, width=0, height=0)
 
 
 @dataclass(frozen=True)
@@ -63,8 +75,12 @@ def validate_redaction_document(data: dict[str, Any]) -> RedactionDocument:
     if not isinstance(raw_redactions, list):
         raise ValidationError("redactions must be a list")
     render_redactions(data)
+    try:
+        schema_version = int(data.get("schema_version", 1))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValidationError("schema_version must be an integer") from exc
     return RedactionDocument(
-        schema_version=int(data.get("schema_version", 1)),
+        schema_version=schema_version,
         video=dict(raw_video),
         defaults=dict(raw_defaults),
         redactions=[dict(item) for item in raw_redactions if isinstance(item, dict)],
@@ -73,16 +89,38 @@ def validate_redaction_document(data: dict[str, Any]) -> RedactionDocument:
 
 
 def render_redactions(data: dict[str, Any]) -> list[Redaction]:
+    if not isinstance(data, dict):
+        raise ValidationError("redaction document must be a JSON object")
+    for key in ("video", "defaults"):
+        if not isinstance(data.get(key, {}), dict):
+            raise ValidationError(f"{key} must be an object")
+    if not isinstance(data.get("redactions", []), list):
+        raise ValidationError("redactions must be a list")
+    try:
+        return _render_redactions(data)
+    except ValidationError:
+        raise
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValidationError(f"invalid redaction value: {exc}") from exc
+
+
+def _render_redactions(data: dict[str, Any]) -> list[Redaction]:
     video = data.get("video", {})
     duration = float(video.get("duration") or 0.0)
     width = int(video.get("width") or 0)
     height = int(video.get("height") or 0)
+    if not isfinite(duration) or duration < 0 or width < 0 or height < 0:
+        raise ValidationError("video duration and dimensions must be finite and non-negative")
     defaults = data.get("defaults", {})
     default_style = defaults.get("style", {})
 
     parsed: list[Redaction] = []
     for index, item in enumerate(data.get("redactions", [])):
+        if not isinstance(item, dict):
+            raise ValidationError("redactions must contain objects")
         rect_raw = item.get("rect", {})
+        if not isinstance(rect_raw, dict):
+            raise ValidationError("redaction rect must be an object")
         rect = Rect(
             x=int(round(float(rect_raw.get("x", 0)))),
             y=int(round(float(rect_raw.get("y", 0)))),
@@ -90,18 +128,38 @@ def render_redactions(data: dict[str, Any]) -> list[Redaction]:
             h=int(round(float(rect_raw.get("h", 0)))),
         )
 
-        selected_start = float(item.get("selected_start_seconds", item.get("start", 0.0)))
-        selected_end = float(item.get("selected_end_seconds", item.get("end", selected_start)))
-        if selected_end < selected_start:
-            selected_start, selected_end = selected_end, selected_start
+        selected_start = float(
+            item.get(
+                "selected_start_seconds",
+                item.get("start", item.get("effective_start_seconds", 0.0)),
+            )
+        )
+        selected_end = float(
+            item.get(
+                "selected_end_seconds",
+                item.get("end", item.get("effective_end_seconds", selected_start)),
+            )
+        )
+        if (
+            not isfinite(selected_start)
+            or not isfinite(selected_end)
+            or selected_start < 0
+            or selected_end <= selected_start
+        ):
+            raise ValidationError(
+                "redaction selected times must be finite, non-negative and ordered"
+            )
 
         pre = float(item.get("buffer_pre_seconds", defaults.get("buffer_pre_seconds", 0.0)))
         post = float(item.get("buffer_post_seconds", defaults.get("buffer_post_seconds", 0.0)))
+        if not isfinite(pre) or not isfinite(post) or pre < 0 or post < 0:
+            raise ValidationError("redaction buffers must be finite and non-negative")
         start = float(item.get("effective_start_seconds", max(0.0, selected_start - pre)))
         end = float(item.get("effective_end_seconds", selected_end + post))
+        if not isfinite(start) or not isfinite(end) or start < 0:
+            raise ValidationError("redaction times must be finite and non-negative")
         if duration > 0:
             end = min(duration, end)
-        start = max(0.0, start)
 
         style = item.get("style") or default_style or {"type": "blur"}
         rid = str(item.get("id") or f"redaction_{index + 1:03d}")
@@ -124,8 +182,10 @@ def validate_redaction(
     width: int,
     height: int,
 ) -> None:
-    if start >= end:
-        raise ValidationError(f"{redaction_id}: start must be before end")
+    if not isfinite(start) or not isfinite(end) or start < 0 or start >= end:
+        raise ValidationError(
+            f"{redaction_id}: start must be non-negative and before end, both finite"
+        )
     if rect.w <= 0 or rect.h <= 0:
         raise ValidationError(f"{redaction_id}: rectangle width and height must be greater than 0")
     if rect.x < 0 or rect.y < 0:

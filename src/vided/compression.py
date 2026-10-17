@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping
@@ -114,7 +115,7 @@ def output_fps_filter(render_config: Mapping[str, Any]) -> str | None:
         fps = float(value)
     except (TypeError, ValueError):
         raise ValidationError("max fps must be a number")
-    if fps <= 0:
+    if not math.isfinite(fps) or fps <= 0:
         raise ValidationError("max fps must be greater than 0")
     return f"fps=fps={_format_number(fps)}"
 
@@ -293,8 +294,11 @@ def smart_compression_candidates(
 
 
 def smart_fps_cap(media_info: VideoInfo, *, max_fps: float | None) -> float | None:
-    cap = _DEFAULT_MAX_FPS if max_fps is None else float(max_fps)
-    if cap <= 0:
+    try:
+        cap = _DEFAULT_MAX_FPS if max_fps is None else float(max_fps)
+    except (TypeError, ValueError) as exc:
+        raise ValidationError("max fps must be a number") from exc
+    if not math.isfinite(cap) or cap <= 0:
         raise ValidationError("max fps must be greater than 0")
     if media_info.fps is None or media_info.fps <= cap + 0.01:
         return None
@@ -458,7 +462,7 @@ def _parse_bitrate_arg(value: str) -> int | None:
         stripped = stripped[:-1]
     try:
         return round(float(stripped) * multiplier)
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 

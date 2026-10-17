@@ -410,3 +410,28 @@ def test_no_audio_trim_segments_keep_whole_video(tmp_path) -> None:
     )
 
     assert segments == [trimmer.TrimSegment(start=0.0, end=10.0)]
+
+
+@pytest.mark.parametrize(
+    "values", [(-1, 2, 1), (2, 1, 1), (0, 2, 0), (0, 2, float("inf")), (0, float("nan"), 1)]
+)
+def test_trim_segment_rejects_invalid_values(values) -> None:
+    with pytest.raises(ValidationError):
+        trimmer.TrimSegment(*values)
+
+
+def test_trim_segment_allows_zero_duration() -> None:
+    assert trimmer.TrimSegment(0, 0).duration == 0
+
+
+def test_trim_threshold_rejects_excessive_decibels() -> None:
+    with pytest.raises(ValidationError, match="threshold"):
+        trimmer._parse_threshold("100000dB")
+
+
+@pytest.mark.parametrize(
+    "parser", [trimmer._parse_threshold, trimmer._parse_margin, trimmer._parse_smooth]
+)
+def test_trim_parsers_normalize_numeric_errors(parser) -> None:
+    with pytest.raises(ValidationError):
+        parser("invalid")

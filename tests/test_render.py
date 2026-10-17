@@ -363,3 +363,10 @@ def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
         },
     )
     return project
+
+
+def test_render_rejects_invalid_source_before_loading_project(tmp_path) -> None:
+    import pytest
+
+    with pytest.raises(ValidationError, match="render source"):
+        render_project(tmp_path, render_source="invalid")  # ty: ignore[invalid-argument-type]

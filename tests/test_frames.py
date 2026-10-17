@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from vided.errors import ValidationError
 from vided.frames import (
     FrameExtractionOptions,
     build_frame_extraction_command,
@@ -24,12 +25,12 @@ def test_resolve_frame_extraction_options_uses_defaults_and_overrides() -> None:
 
 
 def test_resolve_frame_extraction_options_validates_explicit_zeroes() -> None:
-    with pytest.raises(ValueError, match="interval_seconds must be greater than 0"):
+    with pytest.raises(ValidationError, match="interval_seconds must be greater than 0"):
         resolve_frame_extraction_options(
             {"frames": {"interval_seconds": 2.0}},
             interval_seconds=0,
         )
-    with pytest.raises(ValueError, match="thumbnail_width must be greater than 0"):
+    with pytest.raises(ValidationError, match="thumbnail_width must be greater than 0"):
         resolve_frame_extraction_options(
             {"frames": {"thumbnail_width": 320}},
             thumbnail_width=0,

@@ -17,7 +17,7 @@ from .audio_preview import render_audio_preview
 from .compression import format_compression_decision, format_compression_result
 from .contact_sheet import render_contact_sheet
 from .encoding import format_sample_estimate
-from .errors import VidedError
+from .errors import ValidationError, VidedError
 from .ffmpeg import ToolError, ensure_tool
 from .project import create_project, project_paths
 from .redactions import load_redactions, render_redactions, validate_redaction_document
@@ -196,7 +196,7 @@ def trim(
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
     if sample_duration is not None and (final or final_output is not None):
-        raise ValueError("--sample-duration cannot be combined with --final or --final-output")
+        raise ValidationError("--sample-duration cannot be combined with --final or --final-output")
 
     plan = plan_trim(
         project,

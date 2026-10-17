@@ -258,3 +258,19 @@ def test_render_contact_sheet_preview_extracts_from_trimmed_video(
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:
     value = value.lstrip("#")
     return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+
+
+def test_compose_contact_sheet_rejects_empty_frames(tmp_path) -> None:
+    import pytest
+    from vided.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="at least one frame"):
+        compose_contact_sheet([], timestamps=[], redactions=[], output=tmp_path / "sheet.png")
+
+
+def test_contact_sheet_rejects_invalid_source(basic_project: BasicProject) -> None:
+    import pytest
+    from vided.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="source"):
+        render_contact_sheet(basic_project.root, source="invalid")  # ty: ignore[invalid-argument-type]

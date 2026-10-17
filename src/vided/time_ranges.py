@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite
+
+from .errors import ValidationError
 
 
 @dataclass(frozen=True)
@@ -8,9 +11,15 @@ class TimeRange:
     start: float
     end: float
 
+    def __post_init__(self) -> None:
+        if not isfinite(self.start) or not isfinite(self.end):
+            raise ValidationError("time range start and end must be finite")
+        if self.start < 0 or self.end < self.start:
+            raise ValidationError("time range must have non-negative start and end >= start")
+
     @property
     def duration(self) -> float:
-        return max(0.0, self.end - self.start)
+        return self.end - self.start
 
     def as_dict(self) -> dict[str, float]:
         return {"start": round(self.start, 6), "end": round(self.end, 6)}
@@ -34,8 +43,8 @@ def sort_and_clamp_ranges(
 def merge_close_ranges(
     ranges: list[TimeRange] | tuple[TimeRange, ...], max_gap: float
 ) -> list[TimeRange]:
-    if max_gap < 0:
-        raise ValueError("max_gap must be greater than or equal to 0")
+    if not isfinite(max_gap) or max_gap < 0:
+        raise ValidationError("max_gap must be finite and greater than or equal to 0")
 
     sorted_ranges = sorted(
         (item for item in ranges if item.end > item.start),

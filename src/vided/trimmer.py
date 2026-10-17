@@ -64,6 +64,14 @@ class TrimSegment:
     speed: float = 1.0
     mute_audio: bool = False
 
+    def __post_init__(self) -> None:
+        if not all(math.isfinite(value) for value in (self.start, self.end, self.speed)):
+            raise ValidationError("trim segment start, end and speed must be finite")
+        if self.start < 0 or self.end < self.start:
+            raise ValidationError("trim segment must have 0 <= start <= end")
+        if self.speed <= 0:
+            raise ValidationError("trim segment speed must be greater than 0")
+
     @property
     def duration(self) -> float:
         return max(0.0, self.end - self.start)
@@ -169,18 +177,28 @@ _FONT_CANDIDATES = [
 ]
 
 
+def _parse_float(value: Any) -> float:
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValidationError(f"invalid numeric trim setting: {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise ValidationError("numeric trim settings must be finite")
+    return parsed
+
+
 def _parse_seconds(value: float | int | str) -> float:
     if isinstance(value, int | float):
-        return float(value)
+        return _parse_float(value)
 
     raw = value.strip().lower()
     if raw.endswith("ms"):
-        return float(raw[:-2]) / 1000.0
+        return _parse_float(raw[:-2]) / 1000.0
     for suffix in ["seconds", "second", "secs", "sec", "s"]:
         if raw.endswith(suffix):
             raw = raw[: -len(suffix)]
             break
-    return float(raw)
+    return _parse_float(raw)
 
 
 def _parse_margin(value: str | None) -> tuple[float, float]:
@@ -192,7 +210,7 @@ def _parse_margin(value: str | None) -> tuple[float, float]:
         return (parsed, parsed)
     if len(parts) == 2:
         return (_parse_seconds(parts[0]), _parse_seconds(parts[1]))
-    raise ValueError("margin must be one or two comma-separated lengths")
+    raise ValidationError("margin must be one or two comma-separated lengths")
 
 
 def _parse_smooth(value: str | None) -> tuple[float, float]:
@@ -204,7 +222,7 @@ def _parse_smooth(value: str | None) -> tuple[float, float]:
         return (parsed, parsed)
     if len(parts) == 2:
         return (_parse_seconds(parts[0]), _parse_seconds(parts[1]))
-    raise ValueError("smooth must be one or two comma-separated lengths")
+    raise ValidationError("smooth must be one or two comma-separated lengths")
 
 
 def _format_number(value: float) -> str:
@@ -251,7 +269,7 @@ def _write_speed_indicator_badge(
     video_height: int,
 ) -> None:
     if style not in _SPEED_INDICATOR_STYLES:
-        raise ValueError("speed indicator style must be one of: dark, light")
+        raise ValidationError("speed indicator style must be one of: dark, light")
 
     short_edge = max(1, min(video_width, video_height))
     font_size = _clamp_int(short_edge * 0.04, 14, 52)
@@ -280,7 +298,7 @@ def _speed_indicator_settings(
         enabled=bool(cfg.get("enabled", False) if enabled is None else enabled),
         corner=str(corner or cfg.get("corner", "top-right")),
         style=str(style or cfg.get("style", "dark")),
-        min_display_seconds=float(
+        min_display_seconds=_parse_float(
             cfg.get("min_display_seconds", 1.0)
             if min_display_seconds is None
             else min_display_seconds
@@ -288,12 +306,12 @@ def _speed_indicator_settings(
     )
     if resolved.corner not in _SPEED_INDICATOR_CORNERS:
         allowed = ", ".join(sorted(_SPEED_INDICATOR_CORNERS))
-        raise ValueError(f"speed indicator corner must be one of: {allowed}")
+        raise ValidationError(f"speed indicator corner must be one of: {allowed}")
     if resolved.style not in _SPEED_INDICATOR_STYLES:
         allowed = ", ".join(sorted(_SPEED_INDICATOR_STYLES))
-        raise ValueError(f"speed indicator style must be one of: {allowed}")
+        raise ValidationError(f"speed indicator style must be one of: {allowed}")
     if resolved.min_display_seconds < 0:
-        raise ValueError("speed indicator minimum display seconds must be non-negative")
+        raise ValidationError("speed indicator minimum display seconds must be non-negative")
     return resolved
 
 
@@ -308,7 +326,7 @@ def _indicator_overlay_xy(corner: str, *, inset: int) -> tuple[str, str]:
             return inset_expr, f"main_h-overlay_h-{inset_expr}"
         case "bottom-right":
             return f"main_w-overlay_w-{inset_expr}", f"main_h-overlay_h-{inset_expr}"
-    raise ValueError(f"unknown speed indicator corner: {corner}")
+    raise ValidationError(f"unknown speed indicator corner: {corner}")
 
 
 def _segment_shows_speed_indicator(segment: TrimSegment, *, min_display_seconds: float) -> bool:
@@ -330,14 +348,17 @@ def _trim_timebase(media_info: VideoInfo) -> float:
 def _parse_threshold(value: str) -> float:
     raw = value.strip()
     if raw.endswith("%"):
-        threshold = float(raw[:-1]) / 100.0
+        threshold = _parse_float(raw[:-1]) / 100.0
     elif raw.endswith("dB"):
-        threshold = 10 ** (float(raw[:-2]) / 20.0)
+        decibels = _parse_float(raw[:-2])
+        if decibels > 0:
+            raise ValidationError(f"threshold must be between 0 and 1: {value}")
+        threshold = 10 ** (decibels / 20.0)
     else:
-        threshold = float(raw)
+        threshold = _parse_float(raw)
 
     if threshold < 0 or threshold > 1:
-        raise ValueError(f"threshold must be between 0 and 1: {value}")
+        raise ValidationError(f"threshold must be between 0 and 1: {value}")
     return threshold
 
 
@@ -408,7 +429,7 @@ def _read_audio_levels(source: Path, *, media_info: VideoInfo, timebase_fps: flo
     if not media_info.has_audio:
         return []
     if not media_info.audio_sample_rate or not media_info.audio_channels:
-        raise ValueError(f"Audio stream metadata is incomplete for {source}")
+        raise ValidationError(f"Audio stream metadata is incomplete for {source}")
 
     result = run_command(
         [
@@ -633,8 +654,8 @@ def _trim_segments_from_activity_ranges(
 
 
 def _atempo_filters(speed: float) -> list[str]:
-    if speed <= 0:
-        raise ValueError("speed must be greater than 0")
+    if not math.isfinite(speed) or speed <= 0:
+        raise ValidationError("speed must be greater than 0")
     if abs(speed - 1.0) < 0.000001:
         return []
 
@@ -736,7 +757,7 @@ def plan_trim(
     mode = options.mode or trim_cfg.get("mode", "hybrid")
     margin = options.margin or trim_cfg.get("margin", "0.2s")
     smooth = options.smooth or trim_cfg.get("smooth", "0.2s,0.1s")
-    silent_speed = float(
+    silent_speed = _parse_float(
         options.silent_speed
         if options.silent_speed is not None
         else trim_cfg.get("silent_speed", 8.0)
@@ -746,7 +767,7 @@ def plan_trim(
         if options.mute_silent_audio is None
         else options.mute_silent_audio
     )
-    long_silence_min_seconds = float(trim_cfg.get("long_silence_min_seconds", 1.5))
+    long_silence_min_seconds = _parse_float(trim_cfg.get("long_silence_min_seconds", 1.5))
     speed_indicator_settings = _speed_indicator_settings(
         trim_cfg,
         enabled=options.speed_indicator,

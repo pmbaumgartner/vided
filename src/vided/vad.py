@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import array
+import math
 from importlib import resources
 import sys
 import wave
@@ -36,6 +37,9 @@ class VadSettings:
     merge_speech_gap_seconds: float = 0.25
     manual_keep_ranges: tuple[TimeRange, ...] = ()
 
+    def __post_init__(self) -> None:
+        _validate_vad_settings(self)
+
     def detector_settings_dict(self) -> dict[str, float | int]:
         return {
             "threshold": self.threshold,
@@ -59,7 +63,7 @@ def parse_manual_keep_ranges(raw: Any) -> tuple[TimeRange, ...]:
     if raw in (None, ""):
         return ()
     if not isinstance(raw, list):
-        raise ValueError("manual_keep_ranges must be a list")
+        raise ValidationError("manual_keep_ranges must be a list")
 
     ranges: list[TimeRange] = []
     for item in raw:
@@ -69,11 +73,16 @@ def parse_manual_keep_ranges(raw: Any) -> tuple[TimeRange, ...]:
         elif isinstance(item, list | tuple) and len(item) == 2:
             start, end = item
         else:
-            raise ValueError("manual keep ranges must be objects with start/end or two-item lists")
+            raise ValidationError(
+                "manual keep ranges must be objects with start/end or two-item lists"
+            )
 
-        parsed = TimeRange(start=float(start), end=float(end))
+        try:
+            parsed = TimeRange(start=float(start), end=float(end))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError("manual keep range start/end must be valid numbers") from exc
         if parsed.end <= parsed.start:
-            raise ValueError("manual keep range end must be greater than start")
+            raise ValidationError("manual keep range end must be greater than start")
         ranges.append(parsed)
     return tuple(ranges)
 
@@ -91,29 +100,33 @@ def vad_settings_from_trim_config(
     if isinstance(trim_cfg.get("vad"), dict):
         vad_cfg.update(trim_cfg["vad"])
 
-    settings = VadSettings(
-        threshold=float(threshold if threshold is not None else vad_cfg.get("threshold", 0.5)),
-        min_speech_duration_ms=int(
-            min_speech_duration_ms
-            if min_speech_duration_ms is not None
-            else vad_cfg.get("min_speech_duration_ms", 250)
-        ),
-        min_silence_duration_ms=int(
-            min_silence_duration_ms
-            if min_silence_duration_ms is not None
-            else vad_cfg.get("min_silence_duration_ms", 300)
-        ),
-        speech_pad_ms=int(
-            speech_pad_ms if speech_pad_ms is not None else vad_cfg.get("speech_pad_ms", 150)
-        ),
-        merge_speech_gap_seconds=float(
-            merge_speech_gap_seconds
-            if merge_speech_gap_seconds is not None
-            else vad_cfg.get("merge_speech_gap_seconds", 0.25)
-        ),
-        manual_keep_ranges=parse_manual_keep_ranges(vad_cfg.get("manual_keep_ranges", [])),
-    )
-    _validate_vad_settings(settings)
+    try:
+        settings = VadSettings(
+            threshold=float(threshold if threshold is not None else vad_cfg.get("threshold", 0.5)),
+            min_speech_duration_ms=int(
+                min_speech_duration_ms
+                if min_speech_duration_ms is not None
+                else vad_cfg.get("min_speech_duration_ms", 250)
+            ),
+            min_silence_duration_ms=int(
+                min_silence_duration_ms
+                if min_silence_duration_ms is not None
+                else vad_cfg.get("min_silence_duration_ms", 300)
+            ),
+            speech_pad_ms=int(
+                speech_pad_ms if speech_pad_ms is not None else vad_cfg.get("speech_pad_ms", 150)
+            ),
+            merge_speech_gap_seconds=float(
+                merge_speech_gap_seconds
+                if merge_speech_gap_seconds is not None
+                else vad_cfg.get("merge_speech_gap_seconds", 0.25)
+            ),
+            manual_keep_ranges=parse_manual_keep_ranges(vad_cfg.get("manual_keep_ranges", [])),
+        )
+    except ValidationError:
+        raise
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValidationError("invalid numeric VAD settings") from exc
     return settings
 
 
@@ -182,7 +195,7 @@ class SileroOnnxVadModel:
 
     def __call__(self, chunk) -> float:
         if chunk.shape[-1] != VAD_CHUNK_SAMPLES:
-            raise ValueError(f"Expected {VAD_CHUNK_SAMPLES} samples, got {chunk.shape[-1]}")
+            raise ValidationError(f"Expected {VAD_CHUNK_SAMPLES} samples, got {chunk.shape[-1]}")
 
         chunk = chunk.reshape(1, -1).astype(self._np.float32, copy=False)
         model_input = self._np.concatenate([self._context, chunk], axis=1)
@@ -216,11 +229,11 @@ def read_wav_16k_mono_float32(audio_path: Path, *, np_module):
         raw = audio.readframes(frame_count)
 
     if sample_rate != VAD_SAMPLE_RATE:
-        raise ValueError(f"Expected {VAD_SAMPLE_RATE} Hz VAD audio, got {sample_rate}")
+        raise ValidationError(f"Expected {VAD_SAMPLE_RATE} Hz VAD audio, got {sample_rate}")
     if channels != 1:
-        raise ValueError(f"Expected mono VAD audio, got {channels} channels")
+        raise ValidationError(f"Expected mono VAD audio, got {channels} channels")
     if sample_width != 2:
-        raise ValueError(f"Expected 16-bit PCM VAD audio, got {sample_width * 8}-bit samples")
+        raise ValidationError(f"Expected 16-bit PCM VAD audio, got {sample_width * 8}-bit samples")
 
     samples = array.array("h")
     samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
@@ -433,15 +446,18 @@ def activity_ranges_from_vad_report(
 
 def _validate_vad_settings(settings: VadSettings) -> None:
     if not 0 <= settings.threshold <= 1:
-        raise ValueError("vad threshold must be between 0 and 1")
-    if settings.min_speech_duration_ms < 0:
-        raise ValueError("vad min speech duration must be greater than or equal to 0")
-    if settings.min_silence_duration_ms < 0:
-        raise ValueError("vad min silence duration must be greater than or equal to 0")
-    if settings.speech_pad_ms < 0:
-        raise ValueError("vad speech pad must be greater than or equal to 0")
-    if settings.merge_speech_gap_seconds < 0:
-        raise ValueError("vad merge speech gap must be greater than or equal to 0")
+        raise ValidationError("vad threshold must be between 0 and 1")
+    if not math.isfinite(settings.min_speech_duration_ms) or settings.min_speech_duration_ms < 0:
+        raise ValidationError("vad min speech duration must be greater than or equal to 0")
+    if not math.isfinite(settings.min_silence_duration_ms) or settings.min_silence_duration_ms < 0:
+        raise ValidationError("vad min silence duration must be greater than or equal to 0")
+    if not math.isfinite(settings.speech_pad_ms) or settings.speech_pad_ms < 0:
+        raise ValidationError("vad speech pad must be greater than or equal to 0")
+    if (
+        not math.isfinite(settings.merge_speech_gap_seconds)
+        or settings.merge_speech_gap_seconds < 0
+    ):
+        raise ValidationError("vad merge speech gap must be greater than or equal to 0")
 
 
 def _ranges_to_dicts(ranges: list[TimeRange] | tuple[TimeRange, ...]) -> list[dict[str, float]]:

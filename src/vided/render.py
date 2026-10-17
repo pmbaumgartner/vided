@@ -106,7 +106,7 @@ def render_project(
     dry_run: bool = False,
 ) -> RenderResult:
     if render_source not in {"auto", "trimmed", "original"}:
-        raise ValueError("render source must be one of: auto, trimmed, original")
+        raise ValidationError("render source must be one of: auto, trimmed, original")
     compress = normalize_compression_mode(compress)
     compression_priority = normalize_compression_priority(compression_priority)
     sample_duration = sample_duration_seconds(sample_duration)

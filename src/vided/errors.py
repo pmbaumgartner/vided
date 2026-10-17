@@ -10,7 +10,7 @@ class ProjectError(VidedError):
 
 
 class ValidationError(VidedError, ValueError):
-    """Raised when user-provided data fails validation."""
+    """Raised for invalid media-domain inputs, including parsed settings and domain objects."""
 
 
 class ExternalToolError(VidedError, RuntimeError):
