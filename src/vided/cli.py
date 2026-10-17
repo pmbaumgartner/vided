@@ -287,6 +287,20 @@ def sections(
     return 0
 
 
+@app.command(help="Split the final video into one file per section.", sort_key=5)
+def split(
+    project: Path,
+    /,
+    *,
+    overwrite: Annotated[bool, StoreTrue] = False,
+) -> int:
+    from .split import split_project
+
+    for output in split_project(project, overwrite=overwrite):
+        print(f"Section video: {output}")
+    return 0
+
+
 @app.command(help="Start the local annotation UI, generating frames if needed.", sort_key=3)
 def ui(
     project: Path,

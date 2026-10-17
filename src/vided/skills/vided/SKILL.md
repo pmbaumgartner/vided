@@ -128,6 +128,20 @@ any re-trim, regenerate the Markdown transcript, review section boundaries and
 the fingerprint against the new timeline, and validate again; do not simply
 replace the fingerprint to bypass a stale-timeline error.
 
+After section approval, split the rendered final video when requested:
+
+```bash
+uvx vided render project-dir --overwrite
+uvx vided split project-dir
+```
+
+`vided split PROJECT [--overwrite]` always reads `output/final.mp4`, preserving
+blur redactions, and re-encodes with project render settings. It validates
+`sections.json` and writes `output/sections/01-<slug>.mp4`, `02-<slug>.mp4`, …
+Titles become lowercase ASCII slugs with hyphens (`section` if empty).
+Run `render` first if the final video is missing. Use `--overwrite` to replace
+existing section files.
+
 ## Useful Variations
 
 Use the default audio-level detector when sufficiently loud non-speech sound should stay in the

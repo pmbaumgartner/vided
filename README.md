@@ -241,6 +241,19 @@ errors before proceeding. Review sections after re-trimming; the old fingerprint
 and start times may no longer apply. Short sections and starts away from
 transcript lines produce warnings. vided does not check YouTube's chapter rules.
 
+Split the final video into one file per section (including its blur redactions):
+
+```bash
+uvx vided render my-video --overwrite
+uvx vided split my-video
+```
+
+`vided split PROJECT [--overwrite]` validates `sections.json` and re-encodes
+`output/final.mp4` with the project render settings. It writes
+`output/sections/01-introduction.mp4`, `02-demo.mp4`, and so on. Titles become
+lowercase ASCII slugs (accents normalized, punctuation replaced by hyphens;
+`section` if empty). Existing files require `--overwrite`.
+
 ## Advanced Flags
 
 Render from the original input and trim timeline instead of `work/trimmed.mp4`.
