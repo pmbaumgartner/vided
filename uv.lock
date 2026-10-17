@@ -736,7 +736,7 @@ wheels = [
 
 [[package]]
 name = "vided"
-version = "0.1.22"
+version = "0.1.23"
 source = { editable = "." }
 dependencies = [
     { name = "cyclopts" },

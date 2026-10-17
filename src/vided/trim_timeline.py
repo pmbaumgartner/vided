@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from bisect import bisect_right
+from collections.abc import Mapping, Sequence
+import hashlib
+import json
+from operator import attrgetter
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -34,6 +38,46 @@ class TrimTimelineSegment:
             speed=self.speed,
             mute_audio=self.mute_audio,
         )
+
+
+def segment_at_time(
+    segments: Sequence[TrimTimelineSegment] | None, t: float
+) -> TrimTimelineSegment | None:
+    """Find the segment containing t in source-sorted, non-overlapping segments.
+
+    Intervals are half-open: source_start <= t < source_end. Return None
+    for removed gaps or an absent (identity) timeline. Callers can inspect
+    the returned segment's mute_audio flag to omit muted transcript lines.
+    """
+    if not segments:
+        return None
+    index = bisect_right(segments, t, key=attrgetter("source_start")) - 1
+    if index >= 0:
+        segment = segments[index]
+        if segment.source_start <= t < segment.source_end:
+            return segment
+    return None
+
+
+def project_time(segments: Sequence[TrimTimelineSegment] | None, t: float) -> float | None:
+    """Project source time to output time, or None for a removed interval.
+
+    Pass None when project.json has no trim_timeline: times then map to
+    themselves and callers can label the timeline 'source (no trim)'.
+    An empty sequence, unlike None, has no retained times.
+    """
+    if segments is None:
+        return t
+    segment = segment_at_time(segments, t)
+    if segment is None:
+        return None
+    return segment.output_start + (t - segment.source_start) / segment.speed
+
+
+def timeline_fingerprint(trim_timeline: Mapping[str, Any]) -> str:
+    """Hash canonical segment JSON, independent of timeline metadata/key order."""
+    canonical = json.dumps(trim_timeline["segments"], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
 def parse_trim_timeline_segments(raw: Any) -> list[TrimTimelineSegment]:

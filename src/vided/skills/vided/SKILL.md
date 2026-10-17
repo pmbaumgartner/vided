@@ -176,6 +176,10 @@ uvx vided doctor
   non-negative times, ordered ranges, and positive rectangle dimensions; correct the input before retrying.
 - Do not edit generated media by hand. Use vided commands to create projects, trim, review, and
   render.
+- `project.json` stores source-to-output trim segments, including speed and mute flags.
+  Internal projection uses half-open source intervals; cut times have no output time, while
+  muted times still project. Without a trim timeline, use source times (no trim). Timeline
+  fingerprints are the first 12 SHA-256 hex characters of sorted-key, compact segment JSON.
 - Preserve the project directory as the source of truth: input media, work files, redaction JSON,
   final video, and contact sheets are all organized under that project.
 - When reporting next steps to a user, include exact commands and paths.
