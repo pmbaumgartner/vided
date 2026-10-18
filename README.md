@@ -100,6 +100,12 @@ In the UI:
 4. Click a thumbnail where it ends.
 5. Click **Add redaction**.
 
+`redactions.json.defaults` supplies redaction defaults. Effective coverage is the
+selected interval plus pre/post buffers, clipped to the video duration. Select a
+saved redaction to edit its buffers. Explicit `effective_start_seconds` /
+`effective_end_seconds` override buffering until a buffer is edited; buffer edits
+return to selected-times-plus-buffers. The UI and renderer share this resolution.
+
 Render a contact sheet preview to review redaction placement without rendering
 the full final video. Preview sheets sample the trimmed video and show each
 redaction as a translucent outlined blur region:

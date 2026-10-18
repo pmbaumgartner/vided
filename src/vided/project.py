@@ -213,16 +213,6 @@ def default_project_config(
         "audio": {
             "preset": "none",
         },
-        "redaction_defaults": {
-            "buffer_pre_seconds": 0.5,
-            "buffer_post_seconds": 0.5,
-            "style": {
-                "type": "blur",
-                "filter": "boxblur",
-                "luma_radius": 18,
-                "luma_power": 3,
-            },
-        },
     }
 
 

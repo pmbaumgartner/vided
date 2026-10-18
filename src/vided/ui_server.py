@@ -10,7 +10,7 @@ from urllib.parse import unquote, urlparse
 
 from .frames import generate_frames
 from .project import project_paths, read_json, write_json
-from .redactions import validate_redaction_document
+from .redactions import resolve_redactions, validate_redaction_document
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -36,6 +36,17 @@ def _safe_join(base: Path, relative: str) -> Path | None:
     except ValueError:
         return None
     return candidate
+
+
+def _redaction_payload(document: dict[str, Any]) -> dict[str, Any]:
+    validate_redaction_document(document)
+    return {
+        "redactions": document,
+        "resolved_redactions": [
+            {"effective_start_seconds": item.start, "effective_end_seconds": item.end}
+            for item in resolve_redactions(document)
+        ],
+    }
 
 
 def make_handler(project_root: Path):
@@ -66,7 +77,12 @@ def make_handler(project_root: Path):
                 elif route == "/api/project":
                     self._send_project()
                 elif route == "/api/redactions":
-                    _json_response(self, read_json(p.redactions_json, default={"redactions": []}))
+                    _json_response(
+                        self,
+                        _redaction_payload(
+                            read_json(p.redactions_json, default={"redactions": []})
+                        ),
+                    )
                 elif route == "/api/health":
                     _json_response(self, {"ok": True})
                 else:
@@ -89,9 +105,9 @@ def make_handler(project_root: Path):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length).decode("utf-8")
                 payload = json.loads(body)
-                validate_redaction_document(payload)
+                response = _redaction_payload(payload)
                 write_json(p.redactions_json, payload)
-                _json_response(self, payload)
+                _json_response(self, response)
             except Exception as exc:
                 _error(self, 400, str(exc))
 
@@ -104,7 +120,7 @@ def make_handler(project_root: Path):
                 {
                     "project": project,
                     "frames": frames,
-                    "redactions": redactions,
+                    **_redaction_payload(redactions),
                 },
             )
 

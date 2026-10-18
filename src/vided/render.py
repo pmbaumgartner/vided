@@ -41,7 +41,7 @@ from .ffmpeg import (
 )
 from .filtergraph import build_final_filtergraph, write_filtergraph
 from .project import load_project, project_paths
-from .redactions import Redaction, load_redactions, render_redactions
+from .redactions import Redaction, load_redactions, resolve_redactions
 from .sections import load_sections
 from .trim_timeline import parse_trim_timeline_segments, timeline_segments_to_trim_segments
 from .trimmer import TrimSegment, build_trim_filtergraph
@@ -119,7 +119,7 @@ def render_project(
     chapter_sections = load_sections(project_root) if chapters and sample_duration is None else None
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
     redaction_data = load_redactions(project_root)
-    redactions = render_redactions(redaction_data)
+    redactions = resolve_redactions(redaction_data)
 
     render_cfg_raw = cfg.get("render", {})
     render_cfg: dict[str, Any] = render_cfg_raw if isinstance(render_cfg_raw, dict) else {}

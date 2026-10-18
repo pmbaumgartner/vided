@@ -12,7 +12,7 @@ from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
 from .frames import FrameExtractionOptions, resolve_frame_extraction_options
 from .image_badge import DARK_BADGE_STYLE, render_text_badge
 from .project import load_project, project_paths
-from .redactions import Redaction, load_redactions, render_redactions
+from .redactions import Redaction, load_redactions, resolve_redactions
 
 BACKGROUND = "#101218"
 NORMAL_BORDER = "#303746"
@@ -100,7 +100,7 @@ def render_contact_sheet(
     if not frames:
         raise ValidationError(f"No frames were extracted from {source} video: {video}")
 
-    redactions = render_redactions(load_redactions(project_root))
+    redactions = resolve_redactions(load_redactions(project_root))
     compose_contact_sheet(
         frames,
         timestamps=timestamps,

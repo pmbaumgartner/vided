@@ -155,6 +155,21 @@ Titles become lowercase ASCII slugs with hyphens (`section` if empty).
 Run `render` first if the final video is missing. Use `--overwrite` to replace
 existing section files.
 
+## Redaction contract
+
+`redactions.json.defaults` is authoritative for buffers and style. Selected times
+plus pre/post buffers determine effective coverage (start clipped at zero, end at
+video duration). Explicit `effective_start_seconds` / `effective_end_seconds`
+override those endpoints. The browser displays the server-resolved values without
+persisting derived timestamps. Select a saved redaction to edit buffers; this
+clears explicit overrides and resolves from the preserved selected times.
+
+Styles must be objects with type `blur` (default) or `solid`. Blur supports only
+`boxblur`, integer `luma_radius` >= 1 and integer `luma_power` >= 0; defaults are
+18 and 3. Solid accepts a safe ffmpeg color string (default `black`). Invalid
+styles fail validation before saving. Python callers use `resolve_redactions`
+for effective domain objects; it does not render media.
+
 ## Useful Variations
 
 Use the default audio-level detector when sufficiently loud non-speech sound should stay in the

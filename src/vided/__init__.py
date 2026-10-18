@@ -34,7 +34,7 @@ from .redactions import (
     Redaction,
     RedactionDocument,
     load_redactions,
-    render_redactions,
+    resolve_redactions,
     save_redactions,
     validate_redaction_document,
 )
@@ -99,7 +99,7 @@ __all__ = [
     "render_audio_preview",
     "render_contact_sheet",
     "render_project",
-    "render_redactions",
+    "resolve_redactions",
     "run_trim_plan",
     "run_vad_detection",
     "save_project",

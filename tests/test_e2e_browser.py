@@ -13,6 +13,8 @@ from playwright.sync_api import (
 )
 
 from vided.ffmpeg import probe_media
+from vided.frames import generate_frames
+from vided.project import read_json, write_json
 from vided.render import render_project
 
 
@@ -99,6 +101,76 @@ def test_short_fixture_browser_workflow_renders_final_output(
     assert abs(final_info.duration - prepared_e2e_project.trimmed_info.duration) < 0.75
     assert "boxblur" in filtergraph
     assert "overlay" in filtergraph
+
+
+@pytest.mark.e2e
+@pytest.mark.browser
+@pytest.mark.parametrize("explicit", [False, True])
+def test_buffered_redactions_display_save_reload_and_render_consistently(
+    browser_type: BrowserType, prepared_e2e_project, served_ui, explicit: bool
+) -> None:
+    project = prepared_e2e_project.root
+    path = project / "redactions.json"
+    document = read_json(path)
+    document["defaults"]["buffer_pre_seconds"] = 0.5
+    document["defaults"]["buffer_post_seconds"] = 0.5
+    item = {
+        "id": "face",
+        "selected_start_seconds": 2,
+        "selected_end_seconds": 3,
+        "rect": {"x": 20, "y": 20, "w": 100, "h": 80},
+        "style": {"type": "solid", "color": "black"} if explicit else {"type": "blur"},
+    }
+    if explicit:
+        item.update(effective_start_seconds=1, effective_end_seconds=4)
+    document["redactions"] = [item]
+    write_json(path, document)
+    generate_frames(project, interval_seconds=0.5, overwrite=True)
+    initial_output = render_project(project, overwrite=True).path
+    assert probe_media(initial_output).duration > 0
+    initial_graph = (project / "work" / "filtergraph.txt").read_text()
+    expected = r"between(t\,1.000000\,4.000000)" if explicit else r"between(t\,1.500000\,3.500000)"
+    assert expected in initial_graph
+
+    with served_ui(project) as base_url:
+        browser, context, page = _new_page(browser_type)
+        try:
+            page.goto(base_url)
+            time = page.locator(".redaction-time")
+            expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
+            thumbs = page.locator("#filmstrip .thumb")
+            expect(thumbs.nth(3).locator(".thumb-rect-saved")).to_have_count(1)
+            expect(thumbs.nth(0).locator(".thumb-rect-saved")).to_have_count(0)
+            page.reload()
+            expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
+            page.locator(".redaction-row").click()
+            expect(page.locator("#bufferPreInput")).to_have_value("0.5")
+            with page.expect_response(
+                lambda response: (
+                    response.url.endswith("/api/redactions")
+                    and response.request.method == "PUT"
+                    and response.status == 200
+                )
+            ):
+                page.locator("#bufferPreInput").fill("1")
+                page.locator("#bufferPreInput").press("Tab")
+            expect(page.locator("#saveState")).to_have_text("Saved")
+            expect(time).to_have_text("0:01.00 → 0:03.50")
+            page.reload()
+            expect(time).to_have_text("0:01.00 → 0:03.50")
+            saved = read_json(path)["redactions"][0]
+            assert saved["selected_start_seconds"] == 2
+            assert saved["selected_end_seconds"] == 3
+            assert saved["buffer_pre_seconds"] == 1
+        finally:
+            context.close()
+            browser.close()
+
+    result = render_project(project, overwrite=True)
+    assert probe_media(result.path).duration > 0
+    graph = (project / "work" / "filtergraph.txt").read_text()
+    assert r"between(t\,1.000000\,3.500000)" in graph
+    assert ("drawbox" if explicit else "boxblur") in graph
 
 
 @pytest.mark.e2e

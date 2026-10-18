@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 from pathlib import Path
+import re
 from typing import Any
 
 from .errors import ValidationError
@@ -43,6 +44,26 @@ class Redaction:
 
     def __post_init__(self) -> None:
         validate_redaction(self.id, self.start, self.end, self.rect, width=0, height=0)
+        _validate_style(self.style, f"{self.id}: style")
+
+
+def _validate_style(style: Any, context: str) -> None:
+    if not isinstance(style, dict):
+        raise ValidationError(f"{context} must be an object")
+    style_type = style.get("type", "blur")
+    if style_type not in ("blur", "solid"):
+        raise ValidationError(f"{context}.type must be blur or solid")
+    if "filter" in style and style["filter"] != "boxblur":
+        raise ValidationError(f"{context}.filter must be boxblur")
+    if style_type == "blur":
+        for field, default, minimum in (("luma_radius", 18, 1), ("luma_power", 3, 0)):
+            value = style.get(field, default)
+            if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                raise ValidationError(f"{context}.{field} must be an integer >= {minimum}")
+    else:
+        color = style.get("color", "black")
+        if not isinstance(color, str) or not re.fullmatch(r"[A-Za-z0-9#@._-]+", color):
+            raise ValidationError(f"{context}.color must be a safe ffmpeg color string")
 
 
 @dataclass(frozen=True)
@@ -59,6 +80,7 @@ def load_redactions(project_root: Path) -> dict[str, Any]:
 
 
 def save_redactions(project_root: Path, data: dict[str, Any]) -> None:
+    validate_redaction_document(data)
     write_json(project_paths(project_root).redactions_json, data)
 
 
@@ -74,7 +96,7 @@ def validate_redaction_document(data: dict[str, Any]) -> RedactionDocument:
     raw_redactions = data.get("redactions", [])
     if not isinstance(raw_redactions, list):
         raise ValidationError("redactions must be a list")
-    render_redactions(data)
+    resolve_redactions(data)
     try:
         schema_version = int(data.get("schema_version", 1))
     except (ValueError, TypeError, OverflowError) as exc:
@@ -88,7 +110,7 @@ def validate_redaction_document(data: dict[str, Any]) -> RedactionDocument:
     )
 
 
-def render_redactions(data: dict[str, Any]) -> list[Redaction]:
+def resolve_redactions(data: dict[str, Any]) -> list[Redaction]:
     if not isinstance(data, dict):
         raise ValidationError("redaction document must be a JSON object")
     for key in ("video", "defaults"):
@@ -97,14 +119,14 @@ def render_redactions(data: dict[str, Any]) -> list[Redaction]:
     if not isinstance(data.get("redactions", []), list):
         raise ValidationError("redactions must be a list")
     try:
-        return _render_redactions(data)
+        return _resolve_redactions(data)
     except ValidationError:
         raise
     except (ValueError, TypeError, OverflowError) as exc:
         raise ValidationError(f"invalid redaction value: {exc}") from exc
 
 
-def _render_redactions(data: dict[str, Any]) -> list[Redaction]:
+def _resolve_redactions(data: dict[str, Any]) -> list[Redaction]:
     video = data.get("video", {})
     duration = float(video.get("duration") or 0.0)
     width = int(video.get("width") or 0)
@@ -113,6 +135,7 @@ def _render_redactions(data: dict[str, Any]) -> list[Redaction]:
         raise ValidationError("video duration and dimensions must be finite and non-negative")
     defaults = data.get("defaults", {})
     default_style = defaults.get("style", {})
+    _validate_style(default_style, "defaults.style")
 
     parsed: list[Redaction] = []
     for index, item in enumerate(data.get("redactions", [])):
@@ -161,16 +184,14 @@ def _render_redactions(data: dict[str, Any]) -> list[Redaction]:
         if duration > 0:
             end = min(duration, end)
 
-        style = item.get("style") or default_style or {"type": "blur"}
+        style = item.get("style", default_style)
+        if style == {}:
+            style = default_style
         rid = str(item.get("id") or f"redaction_{index + 1:03d}")
 
         validate_redaction(rid, start, end, rect, width=width, height=height)
         parsed.append(Redaction(id=rid, start=start, end=end, rect=rect, style=style))
     return parsed
-
-
-def parse_redactions(data: dict[str, Any]) -> list[Redaction]:
-    return render_redactions(data)
 
 
 def validate_redaction(

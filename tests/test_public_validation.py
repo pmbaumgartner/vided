@@ -4,7 +4,7 @@ import pytest
 
 from vided.errors import ValidationError, VidedError
 from vided.frames import FrameExtractionOptions, resolve_frame_extraction_options
-from vided.redactions import Rect, Redaction, parse_redactions, validate_redaction_document
+from vided.redactions import Rect, Redaction, resolve_redactions, validate_redaction_document
 
 
 @pytest.mark.parametrize("interval,width", [(0, 640), (1, 0), (float("nan"), 640)])
@@ -33,7 +33,7 @@ def test_redaction_validates_at_construction(start: float, end: float) -> None:
         Redaction("face", start, end, Rect(0, 0, 10, 10), {"type": "blur"})
 
 
-@pytest.mark.parametrize("parser", [parse_redactions, validate_redaction_document])
+@pytest.mark.parametrize("parser", [resolve_redactions, validate_redaction_document])
 @pytest.mark.parametrize(
     "override",
     [

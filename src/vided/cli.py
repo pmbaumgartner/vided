@@ -21,7 +21,7 @@ from .encoding import format_sample_estimate
 from .errors import ValidationError, VidedError
 from .ffmpeg import ToolError, ensure_tool
 from .project import create_project, project_paths
-from .redactions import load_redactions, render_redactions, validate_redaction_document
+from .redactions import load_redactions, resolve_redactions, validate_redaction_document
 from .render import copy_trimmed_to_final, render_project
 from .skill_installer import install_skill
 from .trimmer import TrimOptions, VadOptions, plan_trim, run_trim_plan
@@ -473,7 +473,7 @@ def audio_preview(
 def validate(project: Path, /) -> int:
     data = load_redactions(project)
     validate_redaction_document(data)
-    redactions = render_redactions(data)
+    redactions = resolve_redactions(data)
     print(f"OK: {len(redactions)} redaction(s) valid in {project_paths(project).redactions_json}")
     return 0
 
