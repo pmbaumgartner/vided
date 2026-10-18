@@ -342,6 +342,50 @@ def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, s
     assert not output.exists()
 
 
+def test_render_sample_output_requires_duration_before_loading_project(
+    tmp_path, monkeypatch
+) -> None:
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("invalid sample options must fail before loading or rendering")
+
+    monkeypatch.setattr(render, "load_project", unexpected_load)
+    with pytest.raises(ValidationError, match="--sample-output requires --sample-duration"):
+        render_project(tmp_path, sample_output=Path("output/probe.mp4"), overwrite=True)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, source) -> None:
+    project = _project_with_redaction_and_timeline(tmp_path)
+    trimmed = project / "work" / "trimmed.mp4"
+    trimmed.write_bytes(b"existing trim")
+    final = project / "output" / "final.mp4"
+    final.parent.mkdir()
+    final.write_bytes(b"existing final")
+    preserved = [trimmed, final, project / "project.json", project / "redactions.json"]
+    before = {p: p.read_bytes() for p in preserved}
+    _capture_command(monkeypatch)
+
+    def write_output(cmd, *, dry_run=False):
+        assert not dry_run
+        Path(cmd[-1]).write_bytes(b"sample")
+
+    monkeypatch.setattr(render, "run_command", write_output)
+    result = render_project(
+        project,
+        render_source=source,
+        sample_duration=2.0,
+        sample_output=Path("output/probe.mp4"),
+        overwrite=True,
+    )
+
+    assert result.path == project / "output" / "probe.mp4"
+    assert result.path.read_bytes() == b"sample"
+    assert result.sample is not None
+    assert result.sample.sample_size_bytes == len(b"sample")
+    assert {p: p.read_bytes() for p in preserved} == before
+
+
 def _capture_command(monkeypatch, **video_info_kwargs: Any) -> dict[str, Any]:
     calls: dict[str, Any] = {}
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")

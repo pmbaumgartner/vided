@@ -170,6 +170,41 @@ def test_ui_passes_frame_generation_options(monkeypatch) -> None:
     }
 
 
+def test_trim_help_explains_vad_time_units() -> None:
+    help_output = cli.help_text(["trim"])
+    assert "--vad-merge-gap-seconds" in help_output
+    assert "duration in seconds" in help_output
+    assert "duration in milliseconds" in help_output
+    assert "padding in milliseconds" in help_output
+
+
+@pytest.mark.parametrize("command", ["trim", "render"])
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_sample_output_requires_duration_before_work(
+    basic_project, monkeypatch, capsys, command, existing_output
+) -> None:
+    project = basic_project.root
+    if existing_output:
+        basic_project.paths.trimmed.write_bytes(b"existing trim")
+        basic_project.paths.output_dir.mkdir()
+        (basic_project.paths.output_dir / "final.mp4").write_bytes(b"existing final")
+    before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("sample option validation must precede planning and media work")
+
+    monkeypatch.setattr(cli, "plan_trim", unexpected_work)
+    monkeypatch.setattr("vided.render.probe_media", unexpected_work)
+    monkeypatch.setattr("vided.render.run_command", unexpected_work)
+
+    assert (
+        cli.main([command, str(project), "--sample-output", "output/probe.mp4", "--overwrite"]) == 1
+    )
+    assert "--sample-output requires --sample-duration" in capsys.readouterr().err
+    after = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    assert after == before
+
+
 def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
     calls = {}
     plan = object()
@@ -202,7 +237,7 @@ def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
                 "350",
                 "--vad-speech-pad-ms",
                 "125",
-                "--vad-merge-gap",
+                "--vad-merge-gap-seconds",
                 "0.3",
                 "--speed-indicator",
                 "--speed-indicator-corner",
@@ -515,14 +550,28 @@ def test_render_sample_prints_sample_estimate(monkeypatch, capsys) -> None:
     )
 
     def fake_render_project(project: Path, **kwargs):
-        return SimpleNamespace(path=project / "output" / "final-sample.mp4", sample=sample)
+        assert kwargs["sample_duration"] == 15.0
+        assert kwargs["sample_output"] == Path("output/probe.mp4")
+        return SimpleNamespace(path=project / "output" / "probe.mp4", sample=sample)
 
     monkeypatch.setattr(cli, "render_project", fake_render_project)
 
-    assert cli.main(["render", "project-dir", "--sample-duration", "15"]) == 0
+    assert (
+        cli.main(
+            [
+                "render",
+                "project-dir",
+                "--sample-duration",
+                "15",
+                "--sample-output",
+                "output/probe.mp4",
+            ]
+        )
+        == 0
+    )
 
     output = capsys.readouterr().out
-    assert "Render sample: project-dir/output/final-sample.mp4" in output
+    assert "Render sample: project-dir/output/probe.mp4" in output
     assert "estimated full size" in output
 
 

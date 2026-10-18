@@ -26,6 +26,7 @@ from .encoding import (
     output_duration_from_segments,
     sample_duration_seconds,
     sample_output_path,
+    validate_sample_options,
     video_encode_args,
 )
 from .errors import ValidationError
@@ -938,6 +939,7 @@ def run_trim_plan(
     sample_duration: float | None = None,
     sample_output: Path | None = None,
 ) -> OperationResult:
+    validate_sample_options(sample_duration, sample_output)
     sample_duration = sample_duration_seconds(sample_duration)
     is_sample = sample_duration is not None
     output = plan.output

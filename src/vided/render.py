@@ -27,6 +27,7 @@ from .encoding import (
     output_duration_from_segments,
     sample_duration_seconds,
     sample_output_path,
+    validate_sample_options,
     video_encode_args,
 )
 from .ffmpeg import (
@@ -108,6 +109,7 @@ def render_project(
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> RenderResult:
+    validate_sample_options(sample_duration, sample_output)
     if render_source not in {"auto", "trimmed", "original"}:
         raise ValidationError("render source must be one of: auto, trimmed, original")
     compress = normalize_compression_mode(compress)

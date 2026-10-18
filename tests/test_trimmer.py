@@ -19,7 +19,7 @@ from helpers import (
 )
 from vided.errors import ValidationError
 from vided import transcribe, trimmer
-from vided.project import default_project_config, load_project, read_json, save_project, write_json
+from vided.project import default_project_config, load_project, save_project, write_json
 from vided.trim_timeline import parse_trim_timeline_segments, timeline_fingerprint
 
 
@@ -310,19 +310,49 @@ def test_trim_smart_compression_caps_high_fps(basic_project: BasicProject, monke
     assert cmd[cmd.index("-b:a") + 1] == "96k"
 
 
-def test_trim_sample_uses_sample_output_and_skips_project_metadata(
+def test_run_trim_plan_requires_sample_duration_before_writes(
     basic_project: BasicProject, monkeypatch
 ) -> None:
     project = basic_project.root
     patch_probe_media(monkeypatch, trimmer)
     stub_trim_segments(monkeypatch, trimmer.TrimSegment(start=0.0, end=10.0))
+    plan = trimmer.plan_trim(project)
+    plan.output.write_bytes(b"existing trim")
+    before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("invalid sample options must fail before media work")
+
+    monkeypatch.setattr(trimmer, "ensure_tool", unexpected_work)
+    with pytest.raises(ValidationError, match="--sample-output requires --sample-duration"):
+        trimmer.run_trim_plan(plan, sample_output=Path("output/probe.mp4"), overwrite=True)
+    assert {
+        p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()
+    } == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_trim_sample_uses_sample_output_and_skips_project_metadata(
+    basic_project: BasicProject, monkeypatch, dry_run
+) -> None:
+    project = basic_project.root
+    patch_probe_media(monkeypatch, trimmer)
+    stub_trim_segments(monkeypatch, trimmer.TrimSegment(start=0.0, end=10.0))
     monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(trimmer, "run_command", lambda *args, **kwargs: None)
+
+    def write_output(cmd, *, dry_run=False):
+        if not dry_run:
+            Path(cmd[-1]).write_bytes(b"sample")
+
+    monkeypatch.setattr(trimmer, "run_command", write_output)
 
     plan = trimmer.plan_trim(project)
+    plan.output.write_bytes(b"existing trim")
+    metadata = project / "project.json"
+    metadata_before = metadata.read_bytes()
     result = trimmer.run_trim_plan(
         plan,
-        dry_run=True,
+        dry_run=dry_run,
         sample_duration=5.0,
         sample_output=Path("output/sample.mp4"),
     )
@@ -331,10 +361,11 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     assert result.sample is not None
     assert result.sample.sample_duration == 5.0
     assert result.sample.full_duration == 10.0
-    assert result.sample.sample_size_bytes is None
+    assert result.sample.sample_size_bytes == (None if dry_run else len(b"sample"))
     assert result.command[result.command.index("-t") + 1] == "5"
-    assert not (project / "work" / "trimmed.mp4").exists()
-    assert "trimmed_video" not in read_json(project / "project.json")
+    assert result.path.exists() is not dry_run
+    assert plan.output.read_bytes() == b"existing trim"
+    assert metadata.read_bytes() == metadata_before
 
 
 def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(

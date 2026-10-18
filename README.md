@@ -189,6 +189,11 @@ rendered from, Vided removes it and reports the size comparison. Use
 `--allow-larger` only when you intentionally want a larger quality-focused
 output.
 
+For an explicit short sample, use `--sample-duration SECONDS` on `trim` or
+`render`. Add `--sample-output output/probe.mp4` to choose its path;
+`--sample-output` requires `--sample-duration`. Samples leave the full trimmed
+or final video and project timeline unchanged.
+
 Render a contact sheet preview:
 
 ```bash
@@ -406,6 +411,10 @@ Use VAD when the video is mostly speech and you want speech-aware trimming:
 ```bash
 uvx vided trim my-video --detector vad --overwrite
 ```
+
+Use `--vad-merge-gap-seconds 0.3` to merge speech gaps up to 0.3 seconds.
+The neighboring `--vad-min-speech-ms`, `--vad-min-silence-ms`, and
+`--vad-speech-pad-ms` options use milliseconds instead.
 
 Trimmed outputs contain only rendered video and audio streams. Subtitle streams,
 data streams, and chapters are omitted so they cannot extend the reported

@@ -17,7 +17,7 @@ from .audio_presets import list_audio_presets
 from .audio_preview import render_audio_preview
 from .compression import format_compression_decision, format_compression_result
 from .contact_sheet import render_contact_sheet
-from .encoding import format_sample_estimate
+from .encoding import format_sample_estimate, validate_sample_options
 from .errors import ValidationError, VidedError
 from .ffmpeg import ToolError, ensure_tool
 from .project import create_project, project_paths
@@ -49,10 +49,18 @@ def _default_project_dir(source: Path) -> Path:
 @dataclass(frozen=True)
 class VadCliOptions:
     vad_threshold: float | None = None
-    vad_min_speech_ms: int | None = None
-    vad_min_silence_ms: int | None = None
-    vad_speech_pad_ms: int | None = None
-    vad_merge_gap: float | None = None
+    vad_min_speech_ms: Annotated[
+        int | None, Parameter(help="Minimum speech duration in milliseconds.")
+    ] = None
+    vad_min_silence_ms: Annotated[
+        int | None, Parameter(help="Minimum silence duration in milliseconds.")
+    ] = None
+    vad_speech_pad_ms: Annotated[int | None, Parameter(help="Speech padding in milliseconds.")] = (
+        None
+    )
+    vad_merge_gap_seconds: Annotated[
+        float | None, Parameter(help="Merge speech gaps up to this duration in seconds.")
+    ] = None
 
     def to_vad_options(self) -> VadOptions:
         return VadOptions(
@@ -60,7 +68,7 @@ class VadCliOptions:
             min_speech_duration_ms=self.vad_min_speech_ms,
             min_silence_duration_ms=self.vad_min_silence_ms,
             speech_pad_ms=self.vad_speech_pad_ms,
-            merge_speech_gap_seconds=self.vad_merge_gap,
+            merge_speech_gap_seconds=self.vad_merge_gap_seconds,
         )
 
 
@@ -177,7 +185,9 @@ def trim(
     ] = None,
     sample_output: Annotated[
         Path | None,
-        Parameter(help="Sample output path. Defaults to output/trim-sample-LABEL.mp4."),
+        Parameter(
+            help="Sample output path. Requires --sample-duration. Defaults to output/trim-sample-LABEL.mp4."
+        ),
     ] = None,
     allow_larger: Annotated[
         bool,
@@ -196,6 +206,7 @@ def trim(
     overwrite: Annotated[bool, StoreTrue] = False,
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
+    validate_sample_options(sample_duration, sample_output)
     if sample_duration is not None and (final or final_output is not None):
         raise ValidationError("--sample-duration cannot be combined with --final or --final-output")
 
@@ -369,7 +380,9 @@ def render(
     ] = None,
     sample_output: Annotated[
         Path | None,
-        Parameter(help="Sample output path. Defaults to output/final-sample-LABEL.mp4."),
+        Parameter(
+            help="Sample output path. Requires --sample-duration. Defaults to output/final-sample-LABEL.mp4."
+        ),
     ] = None,
     allow_larger: Annotated[
         bool,

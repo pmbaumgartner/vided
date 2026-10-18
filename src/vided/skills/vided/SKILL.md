@@ -202,6 +202,9 @@ Use VAD-based trimming when the important content is mostly spoken words:
 uvx vided trim project-dir --detector vad --overwrite
 ```
 
+Tune speech-gap merging with `--vad-merge-gap-seconds 0.3` (seconds).
+`--vad-min-speech-ms`, `--vad-min-silence-ms`, and `--vad-speech-pad-ms` use milliseconds.
+
 Tune UI frame generation when the user needs denser or wider thumbnails:
 
 ```bash
@@ -241,6 +244,10 @@ bitrate. It samples candidate encodes automatically before committing to the ful
 `--max-fps 24` for smaller review artifacts when motion smoothness matters less. Compressed
 outputs fail by default if the encoded file would be larger than its source; use `--allow-larger`
 only when a larger quality-focused output is intentional.
+
+For a short sample, use `--sample-duration SECONDS` with `trim` or `render`.
+An optional `--sample-output output/probe.mp4` chooses the sample path and requires
+`--sample-duration`. Samples preserve the full trimmed/final video and project timeline.
 
 Render a final-video contact sheet from a custom final video:
 

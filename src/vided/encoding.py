@@ -42,6 +42,11 @@ def sample_duration_seconds(value: float | int | None) -> float | None:
     return duration
 
 
+def validate_sample_options(sample_duration: float | None, sample_output: Path | None) -> None:
+    if sample_output is not None and sample_duration is None:
+        raise ValidationError("--sample-output requires --sample-duration (in seconds)")
+
+
 def sample_output_path(
     *,
     requested: Path | None,
