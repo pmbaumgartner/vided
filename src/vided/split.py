@@ -26,11 +26,16 @@ def section_filename(number: int, title: str) -> str:
     return f"{number:02d}-{slug}.mp4"
 
 
-def split_project(project: Path, *, overwrite: bool = False) -> list[Path]:
+def split_project(
+    project: Path, *, final_video: Path | None = None, overwrite: bool = False
+) -> list[Path]:
+    """Split a final render corresponding to the project's current output timeline."""
     sections = load_sections(project)
     config = load_project(project)
     p = project_paths(project, config=config)
-    source = p.output_dir / "final.mp4"
+    source = final_video if final_video is not None else p.output_dir / "final.mp4"
+    if not source.is_absolute():
+        source = p.root / source
     if not source.is_file():
         raise FileNotFoundError(f"Missing {source}. Run vided render first.")
 

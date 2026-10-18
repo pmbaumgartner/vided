@@ -148,12 +148,23 @@ uvx vided render project-dir --overwrite
 uvx vided split project-dir
 ```
 
-`vided split PROJECT [--overwrite]` always reads `output/final.mp4`, preserving
-blur redactions, and re-encodes with project render settings. It validates
+`vided split PROJECT [--final-video PATH] [--overwrite]` reads `output/final.mp4`
+by default, preserving blur redactions, and re-encodes with project render settings. It validates
 `sections.json` and writes `output/sections/01-<slug>.mp4`, `02-<slug>.mp4`, …
 Titles become lowercase ASCII slugs with hyphens (`section` if empty).
 Run `render` first if the final video is missing. Use `--overwrite` to replace
 existing section files.
+
+For a custom final render:
+
+```bash
+uvx vided render project-dir --output output/custom-final.mp4
+uvx vided split project-dir --final-video output/custom-final.mp4
+```
+
+The selected file must be a final render matching the current output timeline;
+split does not infer or adjust its timeline. Paths may be project-relative or
+absolute. A missing explicit file fails without falling back to `output/final.mp4`.
 
 ## Redaction contract
 

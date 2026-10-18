@@ -266,11 +266,22 @@ uvx vided render my-video --overwrite
 uvx vided split my-video
 ```
 
-`vided split PROJECT [--overwrite]` validates `sections.json` and re-encodes
-`output/final.mp4` with the project render settings. It writes
+`vided split PROJECT [--final-video PATH] [--overwrite]` validates `sections.json`
+and re-encodes `output/final.mp4` by default with the project render settings. It writes
 `output/sections/01-introduction.mp4`, `02-demo.mp4`, and so on. Titles become
 lowercase ASCII slugs (accents normalized, punctuation replaced by hyphens;
 `section` if empty). Existing files require `--overwrite`.
+
+To split a custom final render:
+
+```bash
+uvx vided render my-video --output output/custom-final.mp4
+uvx vided split my-video --final-video output/custom-final.mp4
+```
+
+`--final-video` accepts project-relative or absolute paths. The selected file must
+be a final render matching the current output timeline; split does not infer or
+adjust its timeline. A missing explicit file fails without falling back to the default.
 
 ## Advanced Flags
 

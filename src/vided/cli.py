@@ -292,11 +292,17 @@ def split(
     project: Path,
     /,
     *,
+    final_video: Annotated[
+        Path | None,
+        Parameter(
+            help="Final render of the current output timeline (project-relative or absolute)."
+        ),
+    ] = None,
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
     from .split import split_project
 
-    for output in split_project(project, overwrite=overwrite):
+    for output in split_project(project, final_video=final_video, overwrite=overwrite):
         print(f"Section video: {output}")
     return 0
 

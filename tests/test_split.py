@@ -71,9 +71,16 @@ def commands(monkeypatch):
 
 
 @pytest.mark.parametrize("overwrite", [False, True])
-def test_split_cli_commands(split_project, commands, capsys, overwrite):
+@pytest.mark.parametrize("source_kind", ["default", "relative", "absolute"])
+def test_split_cli_commands(split_project, commands, capsys, overwrite, source_kind):
     outputs = [split_project / "output" / "sections" / f"{i:02d}-intro.mp4" for i in (1, 2)]
+    source = split_project / "output" / "final.mp4"
     args = ["split", str(split_project)] + (["--overwrite"] if overwrite else [])
+    if source_kind != "default":
+        source = split_project / "output" / "custom-final.mp4"
+        source.touch()
+        selected = source.relative_to(split_project) if source_kind == "relative" else source
+        args.extend(["--final-video", str(selected)])
     assert cli.main(args) == 0
     stdout = capsys.readouterr().out
     for output in outputs:
@@ -89,7 +96,7 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite):
             "-ss",
             start,
             "-i",
-            str(split_project / "output" / "final.mp4"),
+            str(source),
             "-t",
             duration,
             "-c:v",
@@ -118,10 +125,20 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite):
     ]
 
 
-def test_split_requires_final_video(split_project, commands, capsys):
-    (split_project / "output" / "final.mp4").unlink()
-    assert cli.main(["split", str(split_project)]) == 1
-    assert "Run vided render first" in capsys.readouterr().err
+@pytest.mark.parametrize("source_kind", ["default", "relative", "absolute"])
+def test_split_requires_final_video(split_project, commands, capsys, source_kind):
+    args = ["split", str(split_project)]
+    source = split_project / "output" / "final.mp4"
+    if source_kind == "default":
+        source.unlink()
+    else:
+        source = split_project / "output" / "missing-final.mp4"
+        selected = source.relative_to(split_project) if source_kind == "relative" else source
+        args.extend(["--final-video", str(selected)])
+    assert cli.main(args) == 1
+    stderr = capsys.readouterr().err
+    assert str(source) in stderr
+    assert "Run vided render first" in stderr
     assert commands == []
 
 
@@ -149,12 +166,21 @@ def test_split_rejects_stale_sections_before_writing(split_project, commands, ca
 
 
 @pytest.mark.e2e
-def test_split_fixture_durations(prepared_e2e_project):
+@pytest.mark.parametrize("custom_final", [False, True])
+def test_split_fixture_durations(prepared_e2e_project, custom_final):
     from vided.ffmpeg import probe_media
-    from vided.render import render_project
 
     project: Path = prepared_e2e_project.root
-    render_project(project)
+    render_args = ["render", str(project)]
+    split_args = ["split", str(project)]
+    if custom_final:
+        render_args.extend(["--output", "output/custom-final.mp4"])
+        split_args.extend(["--final-video", "output/custom-final.mp4"])
+        # A stale default must never be consumed when a custom render is selected.
+        default = project_paths(project).output_dir / "final.mp4"
+        default.parent.mkdir(parents=True, exist_ok=True)
+        default.write_bytes(b"older unusable final video")
+    assert cli.main(render_args) == 0
     timeline = read_json(project / "project.json")["trim_timeline"]
     write_json(
         project / "sections.json",
@@ -169,7 +195,7 @@ def test_split_fixture_durations(prepared_e2e_project):
             ],
         },
     )
-    assert cli.main(["split", str(project)]) == 0
+    assert cli.main(split_args) == 0
     outputs = sorted((project_paths(project).output_dir / "sections").glob("*.mp4"))
     sections = load_sections(project)
     assert len(outputs) == len(sections) == 3
