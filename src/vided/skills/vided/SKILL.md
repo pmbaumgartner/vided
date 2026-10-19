@@ -166,6 +166,24 @@ The selected file must be a final render matching the current output timeline;
 split does not infer or adjust its timeline. Paths may be project-relative or
 absolute. A missing explicit file fails without falling back to `output/final.mp4`.
 
+## Overlay sidecars (validation foundation)
+
+`overlays.json` uses the sections envelope (`schema_version: 1`, `timeline: "output"`,
+current `trim_timeline` fingerprint) with an `overlays` list. Entries require `type`
+(`title` or `lower-third`), non-empty `text` (newlines allowed), and `start` in output
+seconds or `HH:MM:SS.sss`. Optional `subtitle` is text. Durations default to 3 s for
+titles and 4 s for lower-thirds and clip to the trimmed end. `theme` is `dark`
+(default) or `light`; title-only `background` is `solid` (default) or `dim`;
+lower-third-only `position` is one of the four corners (default `bottom-left`).
+Unknown keys are rejected. Optional top-level `font` is a loadable TTF/OTF path,
+project-relative or absolute; omission selects built-in font fallback.
+
+Full trims warn without failing when this sidecar is stale. Review times against
+`work/transcript.md` before updating its fingerprint. Validation advises on short
+durations, same-position overlaps, speed-indicator corner conflicts, and titles
+covering audible transcript line/word starts (speech end times are unavailable).
+Rendering and CLI previews are not yet integrated; do not promise overlay output.
+
 ## Redaction contract
 
 `redactions.json.defaults` is authoritative for buffers and style. Selected times

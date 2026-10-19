@@ -896,9 +896,11 @@ def _write_trim_metadata(plan: TrimPlan) -> None:
     cfg["trim_timeline"] = build_trim_timeline(plan.segments)
     save_project(plan.project_root, cfg)
 
+    from .overlays import warn_stale_overlays
     from .sections import warn_stale_sections
 
     warn_stale_sections(plan.project_root, cfg["trim_timeline"])
+    warn_stale_overlays(plan.project_root, cfg["trim_timeline"])
 
     p = project_paths(plan.project_root, config=cfg)
     redactions = read_json(p.redactions_json, default={})

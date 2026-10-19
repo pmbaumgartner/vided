@@ -288,6 +288,11 @@ uvx vided split my-video --final-video output/custom-final.mp4
 be a final render matching the current output timeline; split does not infer or
 adjust its timeline. A missing explicit file fails without falling back to the default.
 
+An optional `overlays.json` sidecar uses the same output-timeline envelope and
+fingerprint as `sections.json`. Full trims warn if either sidecar is stale;
+review its times before updating the fingerprint. Overlay loading/validation is
+available internally; rendering and CLI previews are not yet wired up.
+
 ## Advanced Flags
 
 Render from the original input and trim timeline instead of `work/trimmed.mp4`.

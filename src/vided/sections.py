@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
 from pathlib import Path
 import sys
 from typing import Any, Literal, cast
 
 from .errors import ValidationError
-from .project import load_project, project_paths, read_json
+from .output_document import (
+    read_document,
+    validate_envelope,
+    validate_fingerprint,
+    warn_stale_document,
+)
+from .project import load_project, project_paths
 from .time_ranges import parse_timestamp
 from .trim_timeline import (
     parse_trim_timeline_segments,
     project_time,
     segment_at_time,
-    timeline_fingerprint,
 )
 
 STALE_SECTIONS = (
@@ -35,23 +39,10 @@ class Section:
         return self.end - self.start
 
 
-def _read_document(path: Path) -> Any:
-    try:
-        return read_json(path)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValidationError(f"Cannot read {path}: {exc}") from exc
-
-
 def load_sections(project: Path) -> list[Section]:
     """Validate sections, derive touching ends, and print advisory warnings to stderr."""
     p = project_paths(project)
-    document = _read_document(p.sections_json)
-    if not isinstance(document, dict):
-        raise ValidationError("sections.json must be an object")
-    if type(document.get("schema_version")) is not int or document["schema_version"] != 1:
-        raise ValidationError("sections.json schema_version must be 1")
-    if document.get("timeline") != "output":
-        raise ValidationError('sections.json timeline must be "output"')
+    document = validate_envelope(read_document(p.sections_json), "sections.json")
     raw = document.get("sections")
     if not isinstance(raw, list) or not raw:
         raise ValidationError("sections must be a non-empty list")
@@ -77,15 +68,14 @@ def load_sections(project: Path) -> list[Section]:
             raise ValidationError("section starts must strictly increase")
         if start >= duration:
             raise ValidationError("section starts must be less than the trimmed duration")
-    if document.get("trim_timeline") != timeline_fingerprint(timeline):
-        raise ValidationError(STALE_SECTIONS)
+    validate_fingerprint(document, timeline, STALE_SECTIONS)
     sections = [
         Section(title, start, end)
         for title, start, end in zip(titles, starts, [*starts[1:], duration], strict=True)
     ]
     line_starts: list[float] | None = None
     if p.transcript_json.exists():
-        transcript = _read_document(p.transcript_json)
+        transcript = read_document(p.transcript_json)
         try:
             line_starts = []
             for line in transcript["segments"]:
@@ -113,19 +103,7 @@ def load_sections(project: Path) -> list[Section]:
 
 def warn_stale_sections(project: Path, timeline: dict[str, Any]) -> None:
     """A successful trim must not fail because an optional sections file is stale."""
-    path = project_paths(project).sections_json
-    if not path.exists():
-        return
-    try:
-        document = _read_document(path)
-        stale = not isinstance(document, dict) or document.get(
-            "trim_timeline"
-        ) != timeline_fingerprint(timeline)
-    except ValidationError as exc:
-        print(f"Warning: {exc}", file=sys.stderr)
-        return
-    if stale:
-        print(f"Warning: {STALE_SECTIONS}", file=sys.stderr)
+    warn_stale_document(project_paths(project).sections_json, timeline, STALE_SECTIONS)
 
 
 def format_sections(sections: list[Section], *, format: Literal["text", "youtube"] = "text") -> str:

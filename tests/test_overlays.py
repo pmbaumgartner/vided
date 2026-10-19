@@ -1,0 +1,235 @@
+from __future__ import annotations
+
+from pathlib import Path
+import shutil
+
+from PIL import ImageFont
+import pytest
+
+from vided.errors import ValidationError
+from vided.overlays import Overlay, load_overlays
+from vided.project import project_paths, read_json, write_json
+from vided.trim_timeline import timeline_fingerprint
+from vided.trimmer import TrimSegment, build_trim_timeline
+
+
+@pytest.fixture
+def overlay_project(tmp_path):
+    timeline = build_trim_timeline([TrimSegment(0, 20)])
+    write_json(tmp_path / "project.json", {"trim_timeline": timeline})
+    write_json(
+        tmp_path / "overlays.json",
+        {
+            "schema_version": 1,
+            "timeline": "output",
+            "trim_timeline": timeline_fingerprint(timeline),
+            "overlays": [
+                {"type": "title", "text": "Universe\nNASA", "start": 0},
+                {"type": "lower-third", "text": "Light-years", "start": "00:00:05"},
+            ],
+        },
+    )
+    return tmp_path
+
+
+def change_document(project, **changes):
+    path = project / "overlays.json"
+    document = read_json(path)
+    document.update(changes)
+    write_json(path, document)
+
+
+def test_defaults_and_clipping(overlay_project, capsys):
+    assert load_overlays(overlay_project) == [
+        Overlay("title", "Universe\nNASA", 0, 3, background="solid"),
+        Overlay("lower-third", "Light-years", 5, 9, position="bottom-left"),
+    ]
+    assert capsys.readouterr().err == ""
+    change_document(
+        overlay_project,
+        overlays=[
+            {
+                "type": "title",
+                "text": "End",
+                "subtitle": "NASA",
+                "start": 18,
+                "duration": 8,
+                "theme": "light",
+                "background": "dim",
+            }
+        ],
+    )
+    assert load_overlays(overlay_project) == [
+        Overlay("title", "End", 18, 20, subtitle="NASA", theme="light", background="dim")
+    ]
+
+
+@pytest.mark.parametrize("value", ["stale", None])
+def test_stale_fingerprint(overlay_project, value):
+    change_document(overlay_project, trim_timeline=value)
+    with pytest.raises(
+        ValidationError, match="Review the overlays against the new work/transcript.md"
+    ):
+        load_overlays(overlay_project)
+
+
+@pytest.mark.parametrize(
+    "changes,match",
+    [
+        ({"schema_version": True}, "schema_version"),
+        ({"timeline": "source"}, "timeline"),
+        ({"unknown": 1}, "unknown keys"),
+        ({"overlays": None}, "must be a list"),
+    ],
+)
+def test_document_validation(overlay_project, changes, match):
+    change_document(overlay_project, **changes)
+    with pytest.raises(ValidationError, match=match):
+        load_overlays(overlay_project)
+
+
+@pytest.mark.parametrize(
+    "fields,match",
+    [
+        ({"type": "unknown"}, "type"),
+        ({"text": " \n"}, "non-empty"),
+        ({"subtitle": 3}, "subtitle"),
+        ({"start": 20}, "less than"),
+        ({"duration": 0}, "positive"),
+        ({"duration": -1}, "non-negative"),
+        ({"duration": float("nan")}, "finite"),
+        ({"duration": True}, "time"),
+        ({"theme": "blue"}, "theme"),
+        ({"background": "blur"}, "background"),
+        ({"position": "top-left"}, "not valid for title"),
+        ({"type": "lower-third", "background": "solid"}, "not valid for lower-third"),
+        ({"type": "lower-third", "position": "center"}, "corner"),
+        ({"extra": 1}, "not valid"),
+    ],
+)
+def test_overlay_validation(overlay_project, fields, match):
+    change_document(
+        overlay_project, overlays=[{"type": "title", "text": "NASA", "start": 0, **fields}]
+    )
+    with pytest.raises(ValidationError, match=match):
+        load_overlays(overlay_project)
+
+
+@pytest.mark.parametrize("filename", ["missing.ttf", "invalid.otf"])
+def test_bad_font_rejected(overlay_project, filename):
+    if filename == "invalid.otf":
+        (overlay_project / filename).write_text("not a font")
+    change_document(overlay_project, font=filename)
+    with pytest.raises(ValidationError, match="Cannot load overlay font"):
+        load_overlays(overlay_project)
+
+
+@pytest.mark.parametrize("absolute", [False, True])
+def test_custom_font_resolved_and_loadable(overlay_project, absolute):
+    from vided.trimmer import _FONT_CANDIDATES
+
+    for candidate in _FONT_CANDIDATES:
+        try:
+            font = ImageFont.truetype(candidate, size=24)
+        except OSError:
+            continue
+        if not isinstance(font.path, str):
+            continue
+        path = Path(font.path)
+        if path.is_file() and path.suffix.lower() in {".ttf", ".otf"}:
+            break
+    else:
+        pytest.skip("no installed TTF/OTF font")
+    target = overlay_project / "fonts" / path.name
+    target.parent.mkdir()
+    shutil.copyfile(path, target)
+    change_document(
+        overlay_project, font=str(target if absolute else target.relative_to(overlay_project))
+    )
+    assert all(o.font == target.resolve() for o in load_overlays(overlay_project))
+
+
+def test_advisories_and_half_open_overlap(overlay_project, capsys):
+    cfg = read_json(overlay_project / "project.json")
+    cfg["trim"] = {"speed_indicator": {"enabled": True, "corner": "top-left"}}
+    write_json(overlay_project / "project.json", cfg)
+    change_document(
+        overlay_project,
+        overlays=[
+            {
+                "type": "lower-third",
+                "text": "Too many words to read here",
+                "start": 0,
+                "duration": 1,
+                "position": "top-left",
+            },
+            {"type": "lower-third", "text": "NASA", "start": 0.5, "position": "top-left"},
+            {"type": "lower-third", "text": "NASA", "start": 4.5, "position": "top-left"},
+            {"type": "lower-third", "text": "NASA", "start": 0},
+        ],
+    )
+    assert len(load_overlays(overlay_project)) == 4
+    warnings = capsys.readouterr().err
+    assert "overlay 1 duration is shorter" in warnings
+    assert "overlays 1 and 2 overlap at the same position" in warnings
+    assert warnings.count("overlap at the same position") == 1
+    assert warnings.count("speed-indicator corner") == 3
+
+
+def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, capsys):
+    timeline = build_trim_timeline(
+        [
+            TrimSegment(10, 20, speed=2),
+            TrimSegment(20, 30, mute_audio=True),
+            TrimSegment(40, 50),
+        ]
+    )
+    write_json(overlay_project / "project.json", {"trim_timeline": timeline})
+    change_document(
+        overlay_project,
+        trim_timeline=timeline_fingerprint(timeline),
+        overlays=[
+            {"type": "title", "text": "Start", "start": 0, "duration": 2},
+            {"type": "title", "text": "Word", "start": 2, "duration": 2},
+            {"type": "title", "text": "Muted", "start": 5, "duration": 3},
+            {"type": "title", "text": "End", "start": 15, "duration": 3},
+        ],
+    )
+    write_json(
+        project_paths(overlay_project).transcript_json,
+        {
+            "segments": [
+                {"source_start": 10, "words": [{"start": 14}]},
+                {"source_start": 21},
+                {"source_start": 35},
+                {"source_start": 43},
+            ]
+        },
+    )
+    load_overlays(overlay_project)
+    warnings = capsys.readouterr().err
+    assert "title overlay 1 overlaps unmuted transcript speech" in warnings
+    assert "title overlay 2 overlaps unmuted transcript speech" in warnings
+    assert "title overlay 3" not in warnings
+    # Source 43 projects to 18, exactly the excluded title endpoint.
+    assert "title overlay 4" not in warnings
+
+
+@pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
+@pytest.mark.parametrize("contents", ['{"trim_timeline":"stale"}', "not json"])
+def test_trim_warns_without_failing(basic_project, monkeypatch, capsys, mode, contents):
+    from helpers import patch_probe_media, stub_trim_segments
+    from vided import trimmer
+
+    root = basic_project.root
+    patch_probe_media(monkeypatch, trimmer, duration=20)
+    stub_trim_segments(monkeypatch, TrimSegment(0, 20))
+    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(trimmer, "run_command", lambda *args, **kwargs: None)
+    (root / "overlays.json").write_text(contents)
+    trimmer.run_trim_plan(
+        trimmer.plan_trim(root),
+        dry_run=mode == "dry-run",
+        sample_duration=5 if mode == "sample" else None,
+    )
+    assert ("overlays.json" in capsys.readouterr().err) == (mode == "full")
