@@ -54,11 +54,12 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
     write_json(
         project / "redactions.json",
         {
+            "timeline": "source",
             "video": {"duration": 10.0, "width": 1920, "height": 1080},
             "redactions": [
                 {
-                    "start": 1.0,
-                    "end": 2.0,
+                    "source_start": 1.0,
+                    "source_end": 2.0,
                     "rect": {"x": 10, "y": 20, "w": 100, "h": 80},
                     "style": {"type": "solid", "color": "black"},
                 }

@@ -7,14 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import vided.trimmer as trimmer_module
-from vided.trim_timeline import timeline_fingerprint
 from vided.ffmpeg import VideoInfo
 from vided.project import ProjectPaths, project_paths, read_json, write_json
+from vided.trim_timeline import TrimSegment, build_trim_timeline, timeline_fingerprint
 from vided.trimmer import (
     TrimOptions,
-    TrimSegment,
     build_trim_command,
-    build_trim_timeline,
     plan_trim,
 )
 
@@ -227,6 +225,10 @@ def capture_media_commands(monkeypatch: Any, module: Any) -> list[CommandCall]:
 
     def run_command(command: list[str], *, dry_run: bool = False) -> None:
         calls.append(CommandCall(command=list(command), dry_run=dry_run))
+        if not dry_run:
+            output = Path(command[-1])
+            output.parent.mkdir(parents=True, exist_ok=True)
+            output.write_bytes(b"media")
 
     monkeypatch.setattr(module, "run_command", run_command)
     return calls

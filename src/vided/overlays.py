@@ -22,11 +22,10 @@ from .output_document import (
 from .project import load_project, project_paths
 from .sections import Section
 from .time_ranges import parse_timestamp
+from .transcribe import project_transcript, source_segments
 from .trim_timeline import (
-    TrimTimelineSegment,
-    parse_trim_timeline_segments,
-    project_time,
-    segment_at_time,
+    TrimTimeline,
+    parse_trim_timeline,
 )
 
 STALE_OVERLAYS = (
@@ -128,24 +127,14 @@ def _parse_overlay(item: Any, index: int, duration: float, font: Path | None) ->
     )
 
 
-def _speech_starts(project: Path, segments: list[TrimTimelineSegment]) -> list[float]:
+def _speech_starts(project: Path, segments: TrimTimeline) -> list[float]:
     path = project_paths(project).transcript_json
     if not path.exists():
         return []
     try:
         transcript = read_document(path)
-        starts = []
-        # Transcripts provide line/word starts, not speech or word end times.
-        # Use those observed speech points rather than inventing end times.
-        for line in transcript["segments"]:
-            times = [line["source_start"], *(word["start"] for word in line.get("words", []))]
-            for value in times:
-                start = parse_timestamp(value)
-                segment = segment_at_time(segments, start)
-                output = project_time(segments, start)
-                if segment is not None and not segment.mute_audio and output is not None:
-                    starts.append(output)
-        return starts
+        projected, _ = project_transcript(source_segments(transcript), segments)
+        return [word.start for line in projected for word in line.words]
     except (ValidationError, KeyError, TypeError) as exc:
         print(f"Warning: cannot check overlay speech overlap: {exc}", file=sys.stderr)
         return []
@@ -216,12 +205,12 @@ def load_overlays(project: Path, *, sections: list[Section] | None = None) -> li
     timeline = cfg.get("trim_timeline")
     if not isinstance(timeline, dict):
         raise ValidationError("Run vided trim before defining output overlays")
-    segments = parse_trim_timeline_segments(timeline.get("segments"))
+    segments = parse_trim_timeline(timeline.get("segments"))
     if path.exists():
         validate_fingerprint(document, timeline, STALE_OVERLAYS)
     font = _font_path(project, document)
     overlays = [
-        _parse_overlay(item, index, segments[-1].output_end, font)
+        _parse_overlay(item, index, segments.output_duration, font)
         for index, item in enumerate(raw, 1)
     ]
     if sections:

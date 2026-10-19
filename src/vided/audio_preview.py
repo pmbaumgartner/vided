@@ -10,17 +10,17 @@ from .errors import ProjectError, ValidationError
 from .ffmpeg import (
     VideoInfo,
     audio_encode_args,
+    ensure_tool,
     ffmpeg_base_args,
     ffmpeg_input_args,
     ffmpeg_output_args,
     ffmpeg_seconds,
-    ensure_tool,
     probe_media,
     run_command,
 )
 from .project import load_project, project_paths
-from .trim_timeline import TrimTimelineSegment, parse_trim_timeline_segments
-from .trimmer import build_trim_timeline, plan_trim
+from .trim_timeline import TimelineSpan, TrimTimeline, parse_trim_timeline
+from .trimmer import plan_trim
 
 DEFAULT_PREVIEW_DURATION = 15.0
 
@@ -164,10 +164,10 @@ def select_audio_preview_window(
     )
 
 
-def _longest_preview_segment(project_root: Path, cfg: dict[str, Any]) -> TrimTimelineSegment | None:
+def _longest_preview_segment(project_root: Path, cfg: dict[str, Any]) -> TimelineSpan | None:
     candidates = [
         item
-        for item in _trim_timeline_segments(project_root, cfg)
+        for item in _trim_timeline_segments(project_root, cfg).spans
         if item.output_duration > 0 and not item.mute_audio and abs(item.speed - 1.0) < 0.000001
     ]
     if not candidates:
@@ -175,11 +175,11 @@ def _longest_preview_segment(project_root: Path, cfg: dict[str, Any]) -> TrimTim
     return max(candidates, key=lambda item: (item.output_duration, -item.output_start))
 
 
-def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> list[TrimTimelineSegment]:
+def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> TrimTimeline:
     timeline = cfg.get("trim_timeline")
     if isinstance(timeline, dict):
         try:
-            return parse_trim_timeline_segments(timeline.get("segments"))
+            return parse_trim_timeline(timeline.get("segments"))
         except ValidationError:
             pass
 
@@ -189,7 +189,7 @@ def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> list[Tri
         raise ProjectError(
             f"Trim timeline metadata not found or stale. Run `vided trim {project_root}` first."
         ) from exc
-    return parse_trim_timeline_segments(build_trim_timeline(plan.segments)["segments"])
+    return plan.timeline
 
 
 def _preview_duration(value: float | None) -> float:

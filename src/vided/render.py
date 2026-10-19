@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 import shutil
 import sys
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -19,34 +19,36 @@ from .compression import (
     render_config_with_compression,
     video_filter_args,
 )
-from .errors import ValidationError
 from .encoding import (
+    media_candidate,
+    publish_media,
+    validate_completed_media,
     SampleEstimate,
     build_sample_estimate,
     ensure_output_not_larger,
-    output_duration_from_segments,
     sample_duration_seconds,
     sample_output_path,
     validate_sample_options,
     video_encode_args,
 )
+from .errors import ValidationError
 from .ffmpeg import (
     audio_config_args,
     audio_encode_args,
+    ensure_tool,
     ffmpeg_base_args,
     ffmpeg_input_args,
     ffmpeg_output_args,
-    ensure_tool,
     probe_media,
     run_command,
 )
 from .filtergraph import build_final_filtergraph, write_filtergraph
 from .overlays import Overlay, load_overlays, render_overlays
 from .project import load_project, project_paths
-from .redactions import Redaction, load_redactions, resolve_redactions
-from .sections import load_sections
-from .trim_timeline import parse_trim_timeline_segments, timeline_segments_to_trim_segments
-from .trimmer import TrimSegment, build_trim_filtergraph
+from .redactions import Redaction, load_redactions, project_timeline, resolve_redactions
+from .sections import Section, load_sections
+from .trim_timeline import TrimTimeline, parse_trim_timeline
+from .trimmer import build_trim_filtergraph
 
 RenderSource = Literal["auto", "trimmed", "original"]
 
@@ -117,7 +119,6 @@ def render_project(
     compress = normalize_compression_mode(compress)
     compression_priority = normalize_compression_priority(compression_priority)
     sample_duration = sample_duration_seconds(sample_duration)
-
     cfg = load_project(project_root)
     p = project_paths(project_root, config=cfg)
     sections = (
@@ -125,26 +126,6 @@ def render_project(
         if section_titles or (chapters and sample_duration is None)
         else None
     )
-    chapter_sections = sections if chapters and sample_duration is None else None
-    chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
-    redaction_data = load_redactions(project_root)
-    redactions = resolve_redactions(redaction_data)
-    overlays = (
-        load_overlays(p.root, sections=sections if section_titles else None)
-        if section_titles or (p.root / "overlays.json").exists()
-        else []
-    )
-    overlay_paths = [
-        p.work_dir / "overlays" / f"{index:02d}.png" for index in range(1, len(overlays) + 1)
-    ]
-
-    render_cfg_raw = cfg.get("render", {})
-    render_cfg: dict[str, Any] = render_cfg_raw if isinstance(render_cfg_raw, dict) else {}
-    audio_cfg_raw = cfg.get("audio", {})
-    audio_cfg: dict[str, Any] = audio_cfg_raw if isinstance(audio_cfg_raw, dict) else {}
-    selected_audio_preset = audio_preset if audio_preset is not None else audio_cfg.get("preset")
-    audio_filter = audio_filter_for_preset(str(selected_audio_preset or "none"))
-
     if output is None:
         output = p.output_dir / "final.mp4"
     elif not output.is_absolute():
@@ -163,6 +144,82 @@ def render_project(
         if output.resolve() == final_output.resolve():
             raise ValidationError("render sample output cannot be the final output path")
 
+    def render_candidate(destination: Path) -> RenderResult:
+        return _render_candidate(
+            project_root,
+            cfg=cfg,
+            sections=sections,
+            output=destination,
+            final_output=final_output,
+            audio_preset=audio_preset,
+            render_source=render_source,
+            chapters=chapters,
+            section_titles=section_titles,
+            compress=compress,
+            compression_priority=compression_priority,
+            max_fps=max_fps,
+            sample_duration=sample_duration,
+            overwrite=overwrite if dry_run else True,
+            dry_run=dry_run,
+        )
+
+    if dry_run:
+        return render_candidate(output)
+    if output.exists() and not overwrite:
+        raise FileExistsError(
+            f"Final video already exists: {output}. Use --overwrite to replace it."
+        )
+    with media_candidate(output) as candidate:
+        result = render_candidate(candidate)
+        validate_completed_media(probe_media(candidate))
+        if result.compression is not None and sample_duration is None:
+            reference = p.original if render_source == "original" else p.trimmed
+            ensure_output_not_larger(candidate, reference, allow_larger=allow_larger, dry_run=False)
+        publish_media(candidate, output)
+        sample = replace(result.sample, path=output) if result.sample is not None else None
+        return replace(result, path=output, sample=sample)
+
+
+def _render_candidate(
+    project_root: Path,
+    *,
+    cfg: dict[str, Any],
+    sections: list[Section] | None,
+    output: Path,
+    final_output: Path,
+    audio_preset: str | None,
+    render_source: RenderSource,
+    chapters: bool,
+    section_titles: bool,
+    compress: CompressionMode,
+    compression_priority: CompressionPriority,
+    max_fps: float | None,
+    sample_duration: float | None,
+    overwrite: bool,
+    dry_run: bool,
+) -> RenderResult:
+    """Build a completed render at the caller-owned candidate destination."""
+    p = project_paths(project_root, config=cfg)
+    chapter_sections = sections if chapters and sample_duration is None else None
+    chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
+    redaction_data = load_redactions(project_root)
+    redactions = resolve_redactions(redaction_data, project_timeline(cfg))
+    overlays = (
+        load_overlays(p.root, sections=sections if section_titles else None)
+        if section_titles or (p.root / "overlays.json").exists()
+        else []
+    )
+    overlay_paths = [
+        p.work_dir / "overlays" / f"{index:02d}.png" for index in range(1, len(overlays) + 1)
+    ]
+
+    render_cfg_raw = cfg.get("render", {})
+    render_cfg: dict[str, Any] = render_cfg_raw if isinstance(render_cfg_raw, dict) else {}
+    audio_cfg_raw = cfg.get("audio", {})
+    audio_cfg: dict[str, Any] = audio_cfg_raw if isinstance(audio_cfg_raw, dict) else {}
+    selected_audio_preset = audio_preset if audio_preset is not None else audio_cfg.get("preset")
+    audio_filter = audio_filter_for_preset(str(selected_audio_preset or "none"))
+
     if chapter_metadata is not None and chapter_sections is not None and not dry_run:
         chapter_metadata.parent.mkdir(parents=True, exist_ok=True)
         chapter_metadata.write_text(format_chapters(chapter_sections), encoding="utf-8")
@@ -175,14 +232,15 @@ def render_project(
         and compress == "off"
         and sample_duration is None
     ):
-        if chapter_metadata is None:
-            copy_trimmed_to_final(
-                project_root,
-                source=p.trimmed,
-                output=output,
-                overwrite=overwrite,
-                dry_run=dry_run,
-            )
+        copy_trimmed_to_final(
+            project_root,
+            source=p.trimmed,
+            output=output,
+            overwrite=overwrite,
+            dry_run=dry_run,
+        )
+        if chapter_metadata is not None:
+            remux_chapters(output, output, chapter_metadata, overwrite=True, dry_run=dry_run)
         return _render_result(
             output,
             command=None,
@@ -190,19 +248,17 @@ def render_project(
             sample_duration=None,
             full_duration=0.0,
             compression=None,
-            chapter_metadata=chapter_metadata,
-            chapter_source=p.trimmed,
-            overwrite=overwrite,
         )
 
     source = p.original if render_source == "original" else p.trimmed
-    segments: list[TrimSegment] = []
+    timeline: TrimTimeline | None = None
     full_duration = 0.0
     if render_source == "original":
-        segments, one_pass_error = _one_pass_segments(cfg, source)
+        timeline, one_pass_error = _one_pass_timeline(cfg, source)
         if one_pass_error is not None:
             raise ValidationError(f"Original-source render is unavailable: {one_pass_error}")
-        full_duration = output_duration_from_segments(segments)
+        assert timeline is not None
+        full_duration = timeline.output_duration
 
     source_info = None
     if compress == "smart" or (sample_duration is not None and render_source != "original"):
@@ -226,16 +282,16 @@ def render_project(
             runner=lambda cmd: run_command(cmd, dry_run=False),
         )
         render_cfg = render_config_with_compression(render_cfg, compression_decision)
-    reference = source if compression_decision is not None else None
 
     if overlays and not dry_run:
         overlay_paths = render_overlays(p.root, overlays=overlays)
 
     if render_source == "original":
+        assert timeline is not None
         rendered, command = _render_one_pass(
             source,
             output,
-            segments=segments,
+            timeline=timeline,
             redactions=redactions,
             overlays=overlays,
             overlay_paths=overlay_paths,
@@ -243,8 +299,6 @@ def render_project(
             audio_filter=audio_filter,
             filtergraph_path=p.work_dir / "filtergraph.txt",
             sample_duration=sample_duration,
-            reference=reference,
-            allow_larger=allow_larger,
             overwrite=overwrite,
             dry_run=dry_run,
         )
@@ -263,11 +317,11 @@ def render_project(
             filtergraph_path=p.work_dir / "filtergraph.txt",
             force_video_encode=force_video_encode,
             sample_duration=sample_duration,
-            reference=reference,
-            allow_larger=allow_larger,
             overwrite=overwrite,
             dry_run=dry_run,
         )
+    if chapter_metadata is not None:
+        remux_chapters(rendered, rendered, chapter_metadata, overwrite=True, dry_run=dry_run)
     return _render_result(
         rendered,
         command=command,
@@ -275,7 +329,6 @@ def render_project(
         sample_duration=sample_duration,
         full_duration=full_duration,
         compression=compression_decision,
-        chapter_metadata=chapter_metadata,
     )
 
 
@@ -291,8 +344,6 @@ def _render_from_trimmed(
     filtergraph_path: Path,
     force_video_encode: bool,
     sample_duration: float | None,
-    reference: Path | None,
-    allow_larger: bool,
     overwrite: bool,
     dry_run: bool,
 ) -> tuple[Path, list[str]]:
@@ -362,13 +413,6 @@ def _render_from_trimmed(
 
     cmd.extend(ffmpeg_output_args(output, sample_duration=sample_duration))
     run_command(cmd, dry_run=dry_run)
-    if reference is not None and sample_duration is None:
-        ensure_output_not_larger(
-            output,
-            reference,
-            allow_larger=allow_larger,
-            dry_run=dry_run,
-        )
     return output, cmd
 
 
@@ -376,7 +420,7 @@ def _render_one_pass(
     original: Path,
     output: Path,
     *,
-    segments: list[TrimSegment],
+    timeline: TrimTimeline,
     redactions: list[Redaction],
     overlays: list[Overlay],
     overlay_paths: list[Path],
@@ -384,16 +428,16 @@ def _render_one_pass(
     audio_filter: str | None,
     filtergraph_path: Path,
     sample_duration: float | None,
-    reference: Path | None,
-    allow_larger: bool,
     overwrite: bool,
     dry_run: bool,
 ) -> tuple[Path, list[str]]:
     sample_duration = sample_duration_seconds(sample_duration)
     ensure_tool("ffmpeg")
     media_info = probe_media(original)
+    if any(segment.source_end > media_info.duration for segment in timeline.segments):
+        raise ValidationError("trim segment exceeds source duration")
     trim_graph = build_trim_filtergraph(
-        segments,
+        timeline.segments,
         has_audio=media_info.has_audio,
         video_output_label="trimv",
         audio_output_label="trima",
@@ -448,13 +492,6 @@ def _render_one_pass(
         output.parent.mkdir(parents=True, exist_ok=True)
         write_filtergraph(filtergraph_path, graph)
     run_command(cmd, dry_run=dry_run)
-    if reference is not None and sample_duration is None:
-        ensure_output_not_larger(
-            output,
-            reference,
-            allow_larger=allow_larger,
-            dry_run=dry_run,
-        )
     return output, cmd
 
 
@@ -462,21 +499,23 @@ def _overlay_input_args(paths: list[Path]) -> list[str]:
     return [arg for path in paths for arg in ("-loop", "1", "-i", str(path))]
 
 
-def _one_pass_segments(cfg: dict[str, Any], original: Path) -> tuple[list[TrimSegment], str | None]:
+def _one_pass_timeline(
+    cfg: dict[str, Any], original: Path
+) -> tuple[TrimTimeline | None, str | None]:
     if not original.exists():
-        return [], f"original input not found: {original}"
+        return None, f"original input not found: {original}"
     if _trim_speed_indicator_enabled(cfg):
-        return [], "trim speed indicators are not supported by original-source render yet"
+        return None, "trim speed indicators are not supported by original-source render yet"
 
     timeline = cfg.get("trim_timeline")
     if not isinstance(timeline, dict):
-        return [], "project is missing trim_timeline; run `vided trim` first"
+        return None, "project is missing trim_timeline; run `vided trim` first"
     try:
-        timeline_segments = parse_trim_timeline_segments(timeline.get("segments"))
+        timeline_segments = parse_trim_timeline(timeline.get("segments"))
     except ValidationError as exc:
-        return [], f"trim_timeline is invalid: {exc}"
+        return None, f"trim_timeline is invalid: {exc}"
 
-    return timeline_segments_to_trim_segments(timeline_segments), None
+    return timeline_segments, None
 
 
 def _trim_speed_indicator_enabled(cfg: dict[str, Any]) -> bool:
@@ -497,18 +536,7 @@ def _render_result(
     sample_duration: float | None,
     full_duration: float,
     compression: CompressionDecision | None,
-    chapter_metadata: Path | None = None,
-    chapter_source: Path | None = None,
-    overwrite: bool = False,
 ) -> RenderResult:
-    if chapter_metadata is not None:
-        command = remux_chapters(
-            chapter_source if chapter_source is not None else path,
-            path,
-            chapter_metadata,
-            overwrite=overwrite,
-            dry_run=dry_run,
-        )
     sample = None
     if sample_duration is not None:
         sample = build_sample_estimate(

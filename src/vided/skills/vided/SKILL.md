@@ -50,8 +50,8 @@ uvx vided init /path/to/input.mp4 --output-dir project-dir
 uvx vided trim project-dir --detector vad --overwrite
 ```
 
-4. Open the annotation UI to review frames and draw rectangular redaction regions. If thumbnails are
-   missing, the UI command generates them from the trimmed video.
+4. Open the annotation UI to review frames and draw rectangular redaction regions. The UI
+   generates missing thumbnails and regenerates them when their trim fingerprint differs.
 
 ```bash
 uvx vided ui project-dir
@@ -98,6 +98,9 @@ regenerate; `--profile low-memory` selects 20-second rather than default
 A successful full trim (`vided trim` or Python `run_trim_plan`) refreshes the
 Markdown from existing transcript JSON with the new timeline, without rerunning
 the model or needing the `transcribe` extra. Dry runs and samples do not refresh it.
+Projection uses individual word starts: cut/muted words are omitted and lines split
+at interruptions. The omission count is words, not sentences. Source-gap notes
+refer to source word-start gaps, not silence in the output.
 
 For a 10–30 minute video, propose 3–10 topic sections. Choose starts at transcript
 line timestamps, preferring a line after a pause. Use short titles drawn only
@@ -157,7 +160,11 @@ by default, preserving blur redactions, and re-encodes with project render setti
 `sections.json` and writes `output/sections/01-<slug>.mp4`, `02-<slug>.mp4`, …
 Titles become lowercase ASCII slugs with hyphens (`section` if empty).
 Run `render` first if the final video is missing. Use `--overwrite` to replace
-existing section files.
+existing section files. Exports publish as a complete staged set; obsolete generated
+files are removed only after successful encoding. `.vided-sections.json` tracks owned
+files. Unrelated files survive unless they occupy an explicitly overwritten destination.
+Do not edit the manifest. Publication rolls back ordinary failures but is not crash-atomic;
+if rollback fails, recover the prior set from the reported backup directory.
 
 For a custom final render:
 
@@ -248,12 +255,19 @@ missing, invalid, or stale sections fail before rendering.
 
 ## Redaction contract
 
-`redactions.json.defaults` is authoritative for buffers and style. Selected times
-plus pre/post buffers determine effective coverage (start clipped at zero, end at
-video duration). Explicit `effective_start_seconds` / `effective_end_seconds`
-override those endpoints. The browser displays the server-resolved values without
-persisting derived timestamps. Select a saved redaction to edit buffers; this
-clears explicit overrides and resolves from the preserved selected times.
+`redactions.json` uses `timeline: "source"` and a single `source_start`/`source_end`
+pair per redaction. The browser authors and displays output time; the server converts
+selections to source time on save. Render projects through the current trim, drops
+wholly removed intervals, then applies pre/post buffers in output seconds (clipped
+to output duration). Defaults remain authoritative for buffers and style.
+Retrims preserve source coverage automatically, with no redaction fingerprint edits.
+If newly restored footage becomes visible, review it with the printed `vided ui PROJECT`
+command: previously unseen content may need additional redactions. Sections/overlays
+still require output-time review and fingerprint updates after a retrim.
+
+Move/resize geometry is a temporary preview until mouseup or Enter commits it.
+Escape or ending the edit discards an unfinished gesture; unrelated saves do not
+persist preview geometry.
 
 Styles must be objects with type `blur` (default) or `solid`. Blur supports only
 `boxblur`, integer `luma_radius` >= 1 and integer `luma_power` >= 0; defaults are
@@ -284,6 +298,11 @@ uvx vided trim project-dir --detector vad --overwrite
 
 Tune speech-gap merging with `--vad-merge-gap-seconds 0.3` (seconds).
 `--vad-min-speech-ms`, `--vad-min-silence-ms`, and `--vad-speech-pad-ms` use milliseconds.
+
+Thumbnails and contact sheets use the same timestamp seek: first video frame at or
+after the displayed time (within one frame on constant-frame-rate video). Requests
+after the final video frame are omitted. Each sample is sought separately, so dense
+sampling of long videos is slower.
 
 Tune UI frame generation when the user needs denser or wider thumbnails:
 
@@ -320,10 +339,15 @@ uvx vided render project-dir --compress smart --compression-priority size --over
 
 Smart compression keeps native resolution, caps high-FPS recordings to 30fps by default,
 uses H.264 unless `--compression-priority size` is selected, and avoids increasing audio
-bitrate. It samples candidate encodes automatically before committing to the full render. Use
+bitrate. It samples candidate encodes automatically before committing to the full render.
+The selected candidate replaces inherited codec-tag and FPS-cap settings, clearing unused ones. Use
 `--max-fps 24` for smaller review artifacts when motion smoothness matters less. Compressed
 outputs fail by default if the encoded file would be larger than its source; use `--allow-larger`
-only when a larger quality-focused output is intentional.
+only when a larger quality-focused output is intentional. Trim/render publish validated
+sibling candidates only after encoding and requested chapter remuxing. Failed replacements
+preserve accepted media and trim metadata; optional derived refresh failures warn after
+success. Recovery covers caught failures, not crashes or concurrent writers. Failed rollback
+reports retained backup paths.
 
 For a short sample, use `--sample-duration SECONDS` with `trim` or `render`.
 An optional `--sample-output output/probe.mp4` chooses the sample path and requires
@@ -381,10 +405,13 @@ uvx vided doctor
   non-negative times, ordered ranges, and positive rectangle dimensions; correct the input before retrying.
 - Do not edit generated media by hand. Use vided commands to create projects, trim, review, and
   render.
-- `project.json` stores source-to-output trim segments, including speed and mute flags.
+- `project.json` stores authoritative source intervals, speed, and mute flags, not independent
+  output offsets. Output positions are derived without display rounding; nominal mapping duration
+  is separate from measured encoded duration. Intervals must be finite, positive, ordered, and
+  non-overlapping. Invalid metadata is not an identity mapping.
   Internal projection uses half-open source intervals; cut times have no output time, while
-  muted times still project. Without a trim timeline, use source times (no trim). Timeline
-  fingerprints are the first 12 SHA-256 hex characters of sorted-key, compact segment JSON.
+  muted times still project. Without a trim timeline, use source times (no trim). Fingerprints
+  identify normalized segment decisions, not media paths or arbitrary JSON formatting.
 - Preserve the project directory as the source of truth: input media, work files, redaction JSON,
   final video, and contact sheets are all organized under that project.
 - When reporting next steps to a user, include exact commands and paths.

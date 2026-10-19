@@ -154,7 +154,7 @@ def create_project(
         p.redactions_json,
         default_redactions(
             src_info,
-            trimmed_path=project_paths(project_root, config=config).trimmed,
+            source_path=original_path,
         ),
     )
     return config
@@ -216,11 +216,12 @@ def default_project_config(
     }
 
 
-def default_redactions(info: VideoInfo, *, trimmed_path: Path) -> dict[str, Any]:
+def default_redactions(info: VideoInfo, *, source_path: Path) -> dict[str, Any]:
     return {
         "schema_version": 1,
+        "timeline": "source",
         "video": {
-            "path": str(trimmed_path),
+            "path": str(source_path),
             "width": info.width,
             "height": info.height,
             "duration": info.duration,

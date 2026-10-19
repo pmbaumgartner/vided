@@ -37,22 +37,22 @@ def test_redaction_validates_at_construction(start: float, end: float) -> None:
 @pytest.mark.parametrize(
     "override",
     [
-        {"start": "invalid"},
+        {"source_start": "invalid"},
         {"rect": {"x": "invalid", "y": 0, "w": 10, "h": 10}},
         {"rect": None},
-        {"start": 2, "end": 1},
-        {"start": -1},
+        {"source_start": 2, "source_end": 1},
+        {"source_start": -1},
         {"effective_start_seconds": -1},
         {"buffer_pre_seconds": -1},
     ],
 )
 def test_redaction_parsers_normalize_invalid_domain_inputs(parser, override) -> None:
-    item = {"start": 0, "end": 1, "rect": {"x": 0, "y": 0, "w": 10, "h": 10}}
+    item = {"source_start": 0, "source_end": 1, "rect": {"x": 0, "y": 0, "w": 10, "h": 10}}
     item.update(override)
     with pytest.raises(ValidationError):
-        parser({"redactions": [item]})
+        parser({"timeline": "source", "redactions": [item]})
 
 
 def test_redaction_document_normalizes_invalid_schema_version() -> None:
     with pytest.raises(ValidationError, match="schema_version"):
-        validate_redaction_document({"schema_version": "invalid"})
+        validate_redaction_document({"timeline": "source", "schema_version": "invalid"})

@@ -13,7 +13,8 @@ from vided.audio_preview import render_audio_preview
 from vided.ffmpeg import probe_media, run_command
 from vided.project import create_project, project_paths
 from vided.render import render_project
-from vided.trimmer import TrimOptions, TrimSegment, plan_trim, run_trim_plan
+from vided.trim_timeline import TrimSegment
+from vided.trimmer import TrimOptions, plan_trim, run_trim_plan
 
 
 @pytest.mark.e2e
@@ -52,7 +53,7 @@ def test_audio_presets_and_preview_smoke_with_ffmpeg(
     p.trimmed.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, p.trimmed)
 
-    write_trim_timeline(project, [TrimSegment(start=0.0, end=3.0)])
+    write_trim_timeline(project, [TrimSegment(source_start=0.0, source_end=3.0)])
 
     preview = render_audio_preview(project, audio_preset="level", overwrite=True).path
     final = render_project(project, audio_preset="voice-safe", overwrite=True).path

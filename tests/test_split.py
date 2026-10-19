@@ -9,7 +9,7 @@ from helpers import write_sections
 from vided import cli, split
 from vided.project import project_paths, read_json, write_json
 from vided.sections import load_sections
-from vided.trimmer import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, build_trim_timeline
 
 
 @pytest.mark.parametrize(
@@ -62,7 +62,12 @@ def split_project(tmp_path):
 def commands(monkeypatch):
     captured = []
     monkeypatch.setattr(split, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(split, "run_command", captured.append)
+
+    def run(command):
+        captured.append(command)
+        Path(command[-1]).write_bytes(b"new video")
+
+    monkeypatch.setattr(split, "run_command", run)
     return captured
 
 
@@ -79,9 +84,11 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite, source_k
         args.extend(["--final-video", str(selected)])
     assert cli.main(args) == 0
     stdout = capsys.readouterr().out
+    assert [Path(command[-1]).name for command in commands] == [p.name for p in outputs]
+    assert all(output.read_bytes() == b"new video" for output in outputs)
     for output in outputs:
         assert str(output) in stdout
-    assert commands == [
+    assert [command[:-1] for command in commands] == [
         [
             "ffmpeg",
             "-hide_banner",
@@ -115,7 +122,6 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite, source_k
             "-1",
             "-movflags",
             "+faststart",
-            str(output),
         ]
         for start, duration, output in zip(["0", "10.125"], ["10.125", "9.875"], outputs)
     ]
@@ -149,6 +155,7 @@ def test_split_checks_all_outputs_before_writing(split_project, commands):
     assert not (output.parent / "01-intro.mp4").exists()
     split.split_project(split_project, overwrite=True)
     assert len(commands) == 2
+    assert output.read_bytes() == b"new video"
 
 
 def test_split_rejects_stale_sections_before_writing(split_project, commands, capsys):
@@ -193,3 +200,67 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
         info = probe_media(output)
         assert info.duration == pytest.approx(section.duration, abs=0.1)
         assert info.has_audio
+
+
+def test_split_replaces_owned_set_preserving_unrelated(split_project, commands):
+    outputs = split.split_project(split_project)
+    directory = outputs[0].parent
+    (directory / "notes.txt").write_text("keep")
+    write_sections(split_project, [{"title": "Replacement", "start": 0}])
+    new_outputs = split.split_project(split_project)
+    assert [p.name for p in directory.glob("*.mp4")] == ["01-replacement.mp4"]
+    assert new_outputs[0].read_bytes() == b"new video"
+    assert (directory / "notes.txt").read_text() == "keep"
+    assert read_json(directory / ".vided-sections.json") == ["01-replacement.mp4"]
+
+
+def test_split_encode_failure_preserves_prior_set(split_project, commands, monkeypatch):
+    outputs = split.split_project(split_project)
+    before = {p.name: p.read_bytes() for p in outputs[0].parent.iterdir()}
+
+    def fail(command):
+        Path(command[-1]).write_bytes(b"partial")
+        if Path(command[-1]).name.startswith("02"):
+            raise RuntimeError("encode failed")
+
+    monkeypatch.setattr(split, "run_command", fail)
+    with pytest.raises(RuntimeError, match="encode failed"):
+        split.split_project(split_project, overwrite=True)
+    assert {p.name: p.read_bytes() for p in outputs[0].parent.iterdir()} == before
+    assert not list(outputs[0].parent.parent.glob(".sections-*"))
+
+
+@pytest.mark.parametrize("rollback_fails", [False, True])
+def test_split_publication_failure(split_project, commands, monkeypatch, rollback_fails):
+    outputs = split.split_project(split_project)
+    directory = outputs[0].parent
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    rename = Path.rename
+
+    def fail(source, target):
+        if source.name.startswith(".sections-stage-"):
+            raise OSError("publish failed")
+        if rollback_fails and source.name.startswith(".sections-backup-"):
+            raise OSError("rollback failed")
+        return rename(source, target)
+
+    monkeypatch.setattr(Path, "rename", fail)
+    with pytest.raises((RuntimeError if rollback_fails else OSError), match="failed") as error:
+        split.split_project(split_project, overwrite=True)
+    if rollback_fails:
+        (backup,) = directory.parent.glob(".sections-backup-*")
+        assert str(backup) in str(error.value)
+        directory = backup
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+
+
+@pytest.mark.parametrize(
+    "entries", [["../escape"], ["/absolute"], ["a/b"], ["a\\b"], [".."], [""], [1], {}]
+)
+def test_split_invalid_manifest_before_encode(split_project, commands, entries):
+    directory = split_project / "output" / "sections"
+    directory.mkdir()
+    write_json(directory / ".vided-sections.json", entries)
+    with pytest.raises(ValueError, match="manifest"):
+        split.split_project(split_project)
+    assert commands == []

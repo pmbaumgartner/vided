@@ -176,7 +176,9 @@ uvx vided render my-video --compress smart --overwrite
 Smart compression preserves native resolution for readable UI text, caps high
 frame-rate recordings to 30fps by default, keeps H.264 for compatibility, and
 uses source-aware audio bitrate settings so audio is not made larger. It samples
-candidate encodes automatically before committing to the full render.
+candidate encodes automatically before committing to the full render. The chosen
+candidate replaces inherited codec-tag and FPS-cap settings, including clearing
+settings the candidate does not use.
 
 ```bash
 uvx vided render my-video --compress smart --compression-priority size --overwrite
@@ -185,7 +187,8 @@ uvx vided render my-video --compress smart --compression-priority size --overwri
 Use `--compression-priority size` when smaller modern-playback files are more
 important than H.264 compatibility. Smart compressed outputs are guarded by
 default: if the encoded file would be larger than the source artifact it was
-rendered from, Vided removes it and reports the size comparison. Use
+rendered from, Vided rejects the candidate and reports the size comparison,
+preserving any previously accepted output. Use
 `--allow-larger` only when you intentionally want a larger quality-focused
 output.
 
@@ -217,7 +220,9 @@ same int8 model; performance and memory vary by machine and recording, and
 neither promises better accuracy. A successful full `vided trim` refreshes the
 Markdown from the saved JSON using the new timeline,
 without running the model or requiring the `transcribe` extra. Dry runs and samples
-leave it unchanged.
+leave it unchanged. Projection filters individual words by their source starts:
+cut or muted words are omitted, and readable lines split at removed intervals.
+Source-gap notes describe gaps between source word starts, not output silence.
 
 The first run downloads the large model from Hugging Face; subsequent runs can
 work offline with the cached model. Audio stays local; no LLM is called.
@@ -276,6 +281,12 @@ and re-encodes `output/final.mp4` by default with the project render settings. I
 `output/sections/01-introduction.mp4`, `02-demo.mp4`, and so on. Titles become
 lowercase ASCII slugs (accents normalized, punctuation replaced by hyphens;
 `section` if empty). Existing files require `--overwrite`.
+Exports are published as a complete set: renamed/deleted sections disappear only
+after all replacements encode successfully. `.vided-sections.json` records the
+owned files; unrelated files are preserved unless they occupy an explicitly
+overwritten destination. Do not edit the ownership manifest. Publication uses
+staging and rollback, not crash-atomic directory exchange; a failed rollback
+reports the preserved backup path for recovery.
 
 To split a custom final render:
 
@@ -473,6 +484,11 @@ Trimmed outputs contain only rendered video and audio streams. Subtitle streams,
 data streams, and chapters are omitted so they cannot extend the reported
 duration.
 
+The saved trim mapping contains only ordered source intervals, speed, and mute
+choices. Output positions are derived at full precision; the nominal mapping
+duration is separate from the encoded media duration. Invalid mappings are
+rejected rather than treated as an untrimmed video.
+
 ## Project Files
 
 Vided is file-based. A project keeps the original input, trim output, generated
@@ -493,8 +509,19 @@ my-video/
 
 With VAD, Vided also writes `work/vad.wav` and `work/vad_ranges.json`.
 
-Redactions are created against the trimmed video, so redaction timestamps match
-contact sheet previews and final renders.
+The UI displays output time, but `redactions.json` stores `source_start` and
+`source_end` with `timeline: "source"`. Rendering projects these intervals through
+the current trim, then applies buffers in output seconds. Retrims therefore keep
+redactions on the same source moments without manual fingerprint edits. If a
+retrim restores previously cut footage, Vided prints a notice to review it with
+`vided ui PROJECT`. UI thumbnails regenerate automatically when the trim fingerprint
+changes, even if the duration stays the same.
+
+Trim and render encode to temporary sibling candidates, attach requested chapters,
+probe and validate, then publish. Caught replacement/metadata failures roll back to
+the last accepted media and trim metadata. This is not crash-atomic across files or
+safe for concurrent writers; failed rollback reports retained recovery backups.
+Optional transcript/annotation refresh failures warn after successful publication.
 
 ## Commands
 
@@ -537,11 +564,14 @@ uvx vided doctor
 ## Limitations
 
 - Rectangles are fixed. There is no object tracking.
-- Changing trim settings after redacting means regenerating thumbnails and
-  reviewing redactions.
+- Review newly restored footage after changing trim settings: source-time
+  redactions cannot cover sensitive content that was never reviewed.
 - The UI uses frame thumbnails plus contact sheet previews. It is not a full
   video editor.
-- Frame times follow the thumbnail interval, so this is not for frame-perfect cuts.
+- Thumbnails and contact sheets seek the first video frame at or after each
+  displayed timestamp (within one frame on constant-frame-rate video). Requests
+  after the last frame are omitted. Extraction seeks each sample separately;
+  dense sampling of long videos takes longer. This is not for frame-perfect cuts.
 - Rotation metadata and unusual pixel aspect ratios are not normalized.
 - The local UI server binds to `127.0.0.1` by default. Do not expose it publicly.
 

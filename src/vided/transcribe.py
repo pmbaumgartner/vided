@@ -14,9 +14,8 @@ from .errors import ProjectError
 from .project import load_project, project_paths, read_json, write_json
 from .time_ranges import TimeRange
 from .trim_timeline import (
-    parse_trim_timeline_segments,
-    project_time,
-    segment_at_time,
+    TrimTimeline,
+    parse_trim_timeline,
     timeline_fingerprint,
 )
 from .vad import (
@@ -170,30 +169,99 @@ def _timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{remainder / 10:04.1f}"
 
 
+@dataclass
+class ProjectedLine:
+    words: list[Word]
+    source_starts: list[float]
+
+    @property
+    def start(self) -> float:
+        return self.words[0].start
+
+    @property
+    def text(self) -> str:
+        return " ".join(word.text for word in self.words)
+
+
+def source_segments(data: dict[str, Any]) -> list[Segment]:
+    """Decode authoritative source words, never derived Markdown."""
+    return [
+        Segment(
+            id=line["id"],
+            chunk=line["chunk"],
+            source_start=line["source_start"],
+            text=line["text"],
+            words=[Word(**word) for word in line["words"]],
+        )
+        for line in data["segments"]
+    ]
+
+
+def project_transcript(
+    segments: list[Segment], timeline: TrimTimeline | None
+) -> tuple[list[ProjectedLine], int]:
+    """Project audible word starts without inferring speech ends.
+
+    Preserve segment boundaries and split at omissions or interrupted source spans.
+    """
+    lines: list[ProjectedLine] = []
+    omitted = 0
+    for segment in segments:
+        line: ProjectedLine | None = None
+        previous_span = None
+        for word in segment.words:
+            span = timeline.containing_source_span(word.start) if timeline is not None else None
+            if timeline is not None and (span is None or span.mute_audio):
+                omitted += 1
+                line = None
+                continue
+            interrupted = False
+            if (
+                timeline is not None
+                and span is not None
+                and previous_span is not None
+                and span != previous_span
+            ):
+                between = [
+                    s
+                    for s in timeline.spans
+                    if previous_span.source_start <= s.source_start <= span.source_start
+                ]
+                interrupted = any(s.mute_audio for s in between) or any(
+                    left.source_end < right.source_start
+                    for left, right in zip(between, between[1:])
+                )
+            start = (
+                span.output_start + (word.start - span.source_start) / span.speed
+                if span is not None
+                else word.start
+            )
+            if line is None or interrupted:
+                line = ProjectedLine([], [])
+                lines.append(line)
+            line.words.append(Word(word.text, start))
+            line.source_starts.append(word.start)
+            previous_span = span
+    return lines, omitted
+
+
 def transcript_markdown(
     segments: list[Segment], *, source_duration: float, trim_timeline: dict[str, Any] | None
 ) -> str:
     timeline = (
-        parse_trim_timeline_segments(trim_timeline["segments"])
-        if trim_timeline is not None
-        else None
+        parse_trim_timeline(trim_timeline.get("segments")) if trim_timeline is not None else None
     )
+    projected, omitted = project_transcript(segments, timeline)
     lines: list[str] = []
-    omitted = 0
-    previous: Segment | None = None
-    for segment in segments:
-        output_time = project_time(timeline, segment.source_start)
-        interval = segment_at_time(timeline, segment.source_start)
-        if output_time is None or (interval is not None and interval.mute_audio):
-            omitted += 1
-            continue
+    previous: ProjectedLine | None = None
+    for line in projected:
         if previous is not None:
-            gap = segment.source_start - previous.words[-1].start
+            gap = line.source_starts[0] - previous.source_starts[-1]
             if gap >= 3:
-                lines.append(f"(pause: {gap:g} s in the source recording)")
-        lines.append(f"[{_timestamp(output_time)}] {segment.text}")
-        previous = segment
-    duration = timeline[-1].output_end if timeline else source_duration
+                lines.append(f"(source gap: {gap:g} s between word starts)")
+        lines.append(f"[{_timestamp(line.start)}] {line.text}")
+        previous = line
+    duration = timeline.output_duration if timeline else source_duration
     fingerprint = timeline_fingerprint(trim_timeline) if trim_timeline is not None else "none"
     header = [
         "# Transcript",
@@ -203,7 +271,7 @@ def transcript_markdown(
         f"Trim timeline: {fingerprint}",
         f"Model: {MODEL_NAME} (int8)",
         "Times are approximate (±0.2 s).",
-        f"Left-out segments: {omitted}",
+        f"Left-out words: {omitted}",
         "",
     ]
     return "\n".join(header + lines) + "\n"
@@ -215,16 +283,7 @@ def refresh_transcript_markdown(project: Path) -> None:
     if not p.transcript_json.exists():
         return
     data = read_json(p.transcript_json)
-    segments = [
-        Segment(
-            id=segment["id"],
-            chunk=segment["chunk"],
-            source_start=segment["source_start"],
-            text=segment["text"],
-            words=[Word(**word) for word in segment["words"]],
-        )
-        for segment in data["segments"]
-    ]
+    segments = source_segments(data)
     cfg = load_project(project)
     markdown = transcript_markdown(
         segments,

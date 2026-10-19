@@ -12,7 +12,7 @@ from vided.errors import ValidationError
 from vided.project import read_json, write_json
 import vided.render as render
 from vided.sections import Section, load_sections
-from vided.trimmer import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, build_trim_timeline
 
 
 def _write_sections(project: Path) -> None:
@@ -144,13 +144,18 @@ def test_cli_chapters_fixture_titles_and_times(prepared_e2e_project, mode):
         write_json(
             project / "redactions.json",
             {
+                "timeline": "source",
                 "video": {
                     "duration": prepared_e2e_project.trimmed_info.duration,
                     "width": prepared_e2e_project.trimmed_info.width,
                     "height": prepared_e2e_project.trimmed_info.height,
                 },
                 "redactions": [
-                    {"start": 0, "end": 1, "rect": {"x": 10, "y": 10, "w": 40, "h": 40}}
+                    {
+                        "source_start": 0,
+                        "source_end": 1,
+                        "rect": {"x": 10, "y": 10, "w": 40, "h": 40},
+                    }
                 ],
             },
         )

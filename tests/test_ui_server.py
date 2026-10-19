@@ -22,14 +22,14 @@ def test_redaction_api_returns_resolved_view_without_changing_editable_data(
     basic_project: BasicProject, served_ui
 ) -> None:
     path = basic_project.paths.redactions_json
-    document = default_redactions(video_info(path), trimmed_path=path)
+    document = default_redactions(video_info(path), source_path=path)
     document["defaults"]["buffer_pre_seconds"] = 0.5
     document["defaults"]["buffer_post_seconds"] = 0.5
     document["redactions"] = [
         {
             "id": "face",
-            "selected_start_seconds": 2,
-            "selected_end_seconds": 3,
+            "source_start": 2,
+            "source_end": 3,
             "rect": {"x": 0, "y": 0, "w": 100, "h": 80},
         }
     ]
@@ -37,18 +37,19 @@ def test_redaction_api_returns_resolved_view_without_changing_editable_data(
     with served_ui(basic_project.root) as url:
         with urlopen(f"{url}/api/project") as response:
             payload = json.load(response)
-        assert payload["redactions"] == document
+        assert payload["redactions"]["timeline"] == "output"
         assert payload["resolved_redactions"] == [
             {"effective_start_seconds": 1.5, "effective_end_seconds": 3.5}
         ]
-        document["redactions"][0]["effective_start_seconds"] = 1
-        document["redactions"][0]["effective_end_seconds"] = 4
-        request = Request(f"{url}/api/redactions", json.dumps(document).encode(), method="PUT")
+        editable = payload["redactions"]
+        editable["redactions"][0]["rect"]["x"] = 1
+        document["redactions"][0]["rect"]["x"] = 1
+        request = Request(f"{url}/api/redactions", json.dumps(editable).encode(), method="PUT")
         with urlopen(request) as response:
             payload = json.load(response)
-        assert payload["redactions"] == document
+        assert payload["redactions"]["timeline"] == "output"
         assert payload["resolved_redactions"] == [
-            {"effective_start_seconds": 1, "effective_end_seconds": 4}
+            {"effective_start_seconds": 1.5, "effective_end_seconds": 3.5}
         ]
         assert read_json(path) == document
         with urlopen(f"{url}/api/redactions") as response:
@@ -60,11 +61,18 @@ def test_redaction_api_rejects_invalid_style_before_replacing_document(
     basic_project: BasicProject, served_ui, style
 ) -> None:
     path = basic_project.paths.redactions_json
-    write_json(path, default_redactions(video_info(path), trimmed_path=path))
+    write_json(path, default_redactions(video_info(path), source_path=path))
     saved = path.read_bytes()
     document = deepcopy(read_json(path))
+    document["timeline"] = "output"
     document["redactions"] = [
-        {"id": "face", "start": 0, "end": 1, "rect": {"w": 10, "h": 10}, "style": style}
+        {
+            "id": "face",
+            "selected_start_seconds": 0,
+            "selected_end_seconds": 1,
+            "rect": {"w": 10, "h": 10},
+            "style": style,
+        }
     ]
     with served_ui(basic_project.root) as url:
         request = Request(f"{url}/api/redactions", json.dumps(document).encode(), method="PUT")
@@ -149,3 +157,58 @@ def test_ensure_ui_frames_regenerates_when_frame_options_change(
             {"interval_seconds": 0.5, "thumbnail_width": 960, "overwrite": True},
         )
     ]
+
+
+def test_output_inverse_boundaries_and_geometry_roundtrip() -> None:
+    from vided.ui_server import _redaction_payload, _source_document
+
+    project = {
+        "trim_timeline": {
+            "segments": [
+                {"source_start": 2, "source_end": 4},
+                {"source_start": 8, "source_end": 12, "speed": 2, "mute_audio": True},
+            ]
+        }
+    }
+    source = {
+        "timeline": "source",
+        "redactions": [{"id": "r", "source_start": 1, "source_end": 10, "rect": {"w": 2, "h": 2}}],
+    }
+    view = _redaction_payload(source, project)["redactions"]
+    assert (
+        view["redactions"][0]["selected_start_seconds"],
+        view["redactions"][0]["selected_end_seconds"],
+    ) == (0, 3)
+    view["redactions"][0]["rect"] = {"w": 3, "h": 3}
+    saved = _source_document(view, source, project)
+    assert saved["redactions"][0]["source_start"] == 1
+    assert saved["redactions"][0]["source_end"] == 10
+    view["redactions"][0]["selected_start_seconds"] = 2
+    saved = _source_document(view, source, project)
+    assert saved["redactions"][0]["source_start"] == 8
+    view["redactions"][0]["selected_start_seconds"] = 0
+    view["redactions"][0]["selected_end_seconds"] = 2
+    saved = _source_document(view, source, project)
+    assert saved["redactions"][0]["source_end"] == 4
+
+
+def test_frames_reuse_requires_timeline_fingerprint(basic_project, monkeypatch) -> None:
+    from vided.trim_timeline import timeline_fingerprint
+
+    project = basic_project.root
+    write_existing_frame_state(project)
+    config = read_json(basic_project.paths.project_json)
+    config["trim_timeline"] = {"segments": [{"source_start": 0, "source_end": 5}]}
+    write_json(basic_project.paths.project_json, config)
+    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
+    ui_server.ensure_ui_frames(project)
+    assert len(calls) == 1
+    frames = read_json(basic_project.paths.frames_json)
+    frames["trim_timeline"] = timeline_fingerprint(config["trim_timeline"])
+    write_json(basic_project.paths.frames_json, frames)
+    assert ui_server.ensure_ui_frames(project) is None
+    assert len(calls) == 1
+    config["trim_timeline"]["segments"] = [{"source_start": 5, "source_end": 10}]
+    write_json(basic_project.paths.project_json, config)
+    ui_server.ensure_ui_frames(project)
+    assert len(calls) == 2

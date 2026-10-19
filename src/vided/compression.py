@@ -44,11 +44,9 @@ class CompressionCandidate:
             "pixel_format": self.pixel_format,
             "audio_codec": self.audio_codec,
             "audio_bitrate": self.audio_bitrate,
+            "video_tag": self.video_tag,
+            "max_fps": self.max_fps,
         }
-        if self.video_tag:
-            cfg["video_tag"] = self.video_tag
-        if self.max_fps is not None:
-            cfg["max_fps"] = self.max_fps
         return cfg
 
 

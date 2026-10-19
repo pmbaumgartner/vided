@@ -1,10 +1,19 @@
 from __future__ import annotations
 
+import math
+import os
+import shutil
+import sys
+import tempfile
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping
 
 from .errors import ValidationError
+from .ffmpeg import VideoInfo
 
 
 @dataclass(frozen=True)
@@ -57,16 +66,6 @@ def sample_output_path(
     if requested is not None:
         return requested
     return default_dir / f"{label}-sample-{suffix}.mp4"
-
-
-def output_duration_from_segments(segments: list[Any]) -> float:
-    duration = 0.0
-    for segment in segments:
-        speed = float(getattr(segment, "speed", 1.0) or 1.0)
-        if speed <= 0:
-            speed = 1.0
-        duration += float(getattr(segment, "duration", 0.0)) / speed
-    return duration
 
 
 def build_sample_estimate(
@@ -141,13 +140,87 @@ def ensure_output_not_larger(
     if output_size <= reference_size:
         return
 
-    try:
-        output.unlink()
-    except OSError:
-        pass
     raise ValidationError(
         "compressed output would be larger than its source "
         f"({format_size(output_size)} > {format_size(reference_size)}). "
         "Use --allow-larger to keep it anyway, or try --compression-priority size "
         "or a lower --max-fps."
     )
+
+
+def validate_completed_media(info: VideoInfo) -> None:
+
+    if (
+        not math.isfinite(info.duration)
+        or info.duration <= 0
+        or info.width <= 0
+        or info.height <= 0
+    ):
+        raise ValidationError("completed media must contain video and a positive finite duration")
+
+
+def publish_media(
+    candidate: Path,
+    output: Path,
+    *,
+    metadata: Path | None = None,
+    write_metadata: Callable[[], None] | None = None,
+) -> None:
+    """Publish with local rollback; retain sibling backups if recovery fails.
+
+    This protects caught I/O failures, not process termination or concurrent writers.
+    """
+    backups: list[tuple[Path, Path | None]] = []
+    recovery_failed = False
+    metadata_started = False
+    try:
+        for path in [output, *([metadata] if metadata is not None else [])]:
+            backup = None
+            if path.exists():
+                fd, name = tempfile.mkstemp(prefix=f".{path.name}.recovery-", dir=path.parent)
+                os.close(fd)
+                backup = Path(name)
+            backups.append((path, backup))
+            if backup is not None:
+                shutil.copy2(path, backup)
+        try:
+            if write_metadata is not None:
+                metadata_started = True
+                write_metadata()
+            candidate.replace(output)
+        except Exception:
+            for path, backup in reversed(backups):
+                # os.replace is atomic: on failure the accepted output is untouched.
+                if path == output or not metadata_started:
+                    continue
+                try:
+                    if backup is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        shutil.copy2(backup, path)
+                except Exception as recovery_error:
+                    recovery_failed = True
+                    raise RuntimeError(
+                        f"Publication rollback failed; recovery backups retained: {backups}"
+                    ) from recovery_error
+            raise
+    finally:
+        if not recovery_failed:
+            for _, backup in backups:
+                if backup is not None:
+                    _cleanup_backup(backup)
+
+
+@contextmanager
+def media_candidate(output: Path) -> Iterator[Path]:
+    """An isolated same-filesystem destination, automatically cleaned on failure."""
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=f".{output.stem}-candidate-", dir=output.parent) as directory:
+        yield Path(directory) / output.name
+
+
+def _cleanup_backup(backup: Path) -> None:
+    try:
+        backup.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"warning: recovery backup retained at {backup}: {exc}", file=sys.stderr)

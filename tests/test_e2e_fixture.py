@@ -64,8 +64,7 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
             assert response.status == 200
             assert response.headers["Content-Type"] == "image/jpeg"
 
-        redactions_path = paths(project).redactions_json
-        payload = json.loads(redactions_path.read_text(encoding="utf-8"))
+        payload = _read_json(f"{base_url}/api/redactions")["redactions"]
         payload["redactions"] = [
             {
                 "id": "e2e-redaction-early",
@@ -96,7 +95,17 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
             method="PUT",
         )
         with urlopen(request, timeout=5) as response:
-            assert json.loads(response.read().decode("utf-8"))["redactions"] == payload
+            saved_view = json.loads(response.read().decode("utf-8"))["redactions"]
+            for actual, expected in zip(
+                saved_view["redactions"], payload["redactions"], strict=True
+            ):
+                assert actual["selected_start_seconds"] == pytest.approx(
+                    expected["selected_start_seconds"]
+                )
+                assert actual["selected_end_seconds"] == pytest.approx(
+                    expected["selected_end_seconds"]
+                )
+                assert actual["rect"] == expected["rect"]
 
         redactions = _read_json(f"{base_url}/api/redactions")["redactions"]
         assert [redaction["id"] for redaction in redactions["redactions"]] == [

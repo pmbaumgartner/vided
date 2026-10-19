@@ -14,8 +14,8 @@ from vided.ffmpeg import probe_media, run_command
 from vided.overlays import preview_overlays
 from vided.project import create_project, read_json, write_json
 from vided.render import RenderSource, render_project
-from vided.trim_timeline import timeline_fingerprint
-from vided.trimmer import TrimSegment, plan_trim, run_trim_plan
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.trimmer import plan_trim, run_trim_plan
 
 
 def _frame(path: Path, seconds: float) -> Image.Image:
@@ -92,7 +92,9 @@ def test_overlay_pixels_and_duration(
     create_project(media, project, copy_input=False)
     # Two non-contiguous source ranges ensure overlay times refer to output,
     # not the original media. Keep real rendering fast and deterministic.
-    plan = replace(plan_trim(project), segments=[TrimSegment(2, 4), TrimSegment(6, 8)])
+    plan = replace(
+        plan_trim(project), timeline=TrimTimeline((TrimSegment(2, 4), TrimSegment(6, 8)))
+    )
     trimmed = run_trim_plan(plan, overwrite=True).path
     expected_duration = probe_media(trimmed).duration
     assert expected_duration == pytest.approx(4, abs=0.15)
@@ -100,11 +102,12 @@ def test_overlay_pixels_and_duration(
         write_json(
             project / "redactions.json",
             {
+                "timeline": "source",
                 "redactions": [
                     {
                         "id": "private",
-                        "start": 0,
-                        "end": 4,
+                        "source_start": 2,
+                        "source_end": 8,
                         "rect": {"x": 0, "y": 0, "w": 80, "h": 80},
                         "style": {"type": "solid", "color": "black"},
                     }
@@ -170,7 +173,7 @@ def test_section_titles_pixels_and_duration(
     require_tools("ffmpeg", "ffprobe")
     project = tmp_path / "project"
     create_project(realistic_short_fixture, project, copy_input=False)
-    plan = replace(plan_trim(project), segments=[TrimSegment(2, 8)])
+    plan = replace(plan_trim(project), timeline=TrimTimeline((TrimSegment(2, 8),)))
     run_trim_plan(plan, overwrite=True)
     baseline = render_project(
         project, output=Path("output/baseline.mp4"), render_source=source

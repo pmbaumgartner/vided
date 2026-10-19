@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import json
-import types
 import wave
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from helpers import (
@@ -93,17 +93,30 @@ def test_read_wav_16k_mono_float32_reads_ffmpeg_wav(tmp_path) -> None:
         wav.setnchannels(1)
         wav.setsampwidth(2)
         wav.setframerate(16000)
-        wav.writeframes(b"\x00\x00\x00@")
+        wav.writeframes(b"\x00\x80\x00\x00\x00@\xff\x7f")
 
-    fake_np = types.SimpleNamespace(
-        float32="float32",
-        asarray=lambda values, dtype: {"values": values, "dtype": dtype},
-    )
+    samples = vad.read_wav_16k_mono_float32(audio, np_module=np)
 
-    samples = vad.read_wav_16k_mono_float32(audio, np_module=fake_np)
+    assert samples.dtype == np.float32
+    np.testing.assert_array_equal(samples, [-1.0, 0.0, 0.5, 32767 / 32768])
 
-    assert samples["dtype"] == "float32"
-    assert samples["values"] == [0.0, 0.5]
+
+@pytest.mark.parametrize(
+    ("channels", "sample_width", "sample_rate", "message"),
+    [(2, 2, 16000, "mono"), (1, 1, 16000, "16-bit"), (1, 2, 8000, "16000 Hz")],
+)
+def test_read_wav_rejects_incorrect_format(
+    tmp_path, channels, sample_width, sample_rate, message
+) -> None:
+    audio = tmp_path / "vad.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(channels)
+        wav.setsampwidth(sample_width)
+        wav.setframerate(sample_rate)
+        wav.writeframes(b"\x00" * channels * sample_width)
+
+    with pytest.raises(vad.ValidationError, match=message):
+        vad.read_wav_16k_mono_float32(audio, np_module=np)
 
 
 def test_speech_ranges_from_probabilities_uses_thresholds() -> None:

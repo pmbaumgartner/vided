@@ -5,10 +5,10 @@ from typing import Any
 
 import pytest
 
-from helpers import capture_media_commands, patch_probe_media, write_trim_timeline
 import vided.audio_preview as audio_preview
+from helpers import capture_media_commands, patch_probe_media, write_trim_timeline
 from vided.project import read_json, write_json
-from vided.trimmer import TrimSegment
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
 def _write_raw_trim_timeline(project: Path, segments: list[dict[str, Any]]) -> None:
@@ -25,9 +25,9 @@ def test_audio_preview_defaults_to_longest_normal_unmuted_segment_start(
     write_trim_timeline(
         project,
         [
-            TrimSegment(start=0.0, end=5.0),
-            TrimSegment(start=5.0, end=13.0, speed=8.0, mute_audio=True),
-            TrimSegment(start=13.0, end=33.0),
+            TrimSegment(source_start=0.0, source_end=5.0),
+            TrimSegment(source_start=5.0, source_end=13.0, speed=8.0, mute_audio=True),
+            TrimSegment(source_start=13.0, source_end=33.0),
         ],
     )
     calls = capture_media_commands(monkeypatch, audio_preview)
@@ -53,7 +53,7 @@ def test_audio_preview_defaults_to_longest_normal_unmuted_segment_start(
 def test_audio_preview_caps_auto_duration_to_selected_segment(trimmed_project, monkeypatch) -> None:
     project = trimmed_project.root
     patch_probe_media(monkeypatch, audio_preview, duration=30.0)
-    write_trim_timeline(project, [TrimSegment(start=0.0, end=6.0)])
+    write_trim_timeline(project, [TrimSegment(source_start=0.0, source_end=6.0)])
     calls = capture_media_commands(monkeypatch, audio_preview)
 
     result = audio_preview.render_audio_preview(
@@ -96,7 +96,9 @@ def test_audio_preview_falls_back_when_no_normal_unmuted_segment(
 ) -> None:
     project = trimmed_project.root
     patch_probe_media(monkeypatch, audio_preview, duration=30.0)
-    write_trim_timeline(project, [TrimSegment(start=0.0, end=8.0, speed=8.0, mute_audio=True)])
+    write_trim_timeline(
+        project, [TrimSegment(source_start=0.0, source_end=8.0, speed=8.0, mute_audio=True)]
+    )
     calls = capture_media_commands(monkeypatch, audio_preview)
 
     result = audio_preview.render_audio_preview(project, audio_preset="level", dry_run=True)
@@ -121,7 +123,14 @@ def test_audio_preview_reconstructs_missing_timeline_from_trim_plan(
         lambda *args, **kwargs: type(
             "Plan",
             (),
-            {"segments": [TrimSegment(start=0.0, end=3.0), TrimSegment(start=10.0, end=18.0)]},
+            {
+                "timeline": TrimTimeline(
+                    (
+                        TrimSegment(source_start=0.0, source_end=3.0),
+                        TrimSegment(source_start=10.0, source_end=18.0),
+                    )
+                )
+            },
         )(),
     )
 
@@ -159,7 +168,14 @@ def test_audio_preview_reconstructs_invalid_timeline_from_trim_plan(
         lambda *args, **kwargs: type(
             "Plan",
             (),
-            {"segments": [TrimSegment(start=0.0, end=3.0), TrimSegment(start=10.0, end=18.0)]},
+            {
+                "timeline": TrimTimeline(
+                    (
+                        TrimSegment(source_start=0.0, source_end=3.0),
+                        TrimSegment(source_start=10.0, source_end=18.0),
+                    )
+                )
+            },
         )(),
     )
 

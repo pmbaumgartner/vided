@@ -3,6 +3,7 @@ from __future__ import annotations
 import array
 import math
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -18,10 +19,12 @@ from .compression import (
     render_config_with_compression,
 )
 from .encoding import (
+    media_candidate,
+    publish_media,
+    validate_completed_media,
     SampleEstimate,
     build_sample_estimate,
     ensure_output_not_larger,
-    output_duration_from_segments,
     sample_duration_seconds,
     sample_output_path,
     validate_sample_options,
@@ -32,48 +35,26 @@ from .ffmpeg import (
     VideoInfo,
     audio_encode_args,
     drop_non_media_args,
+    ensure_tool,
     ffmpeg_base_args,
     ffmpeg_input_args,
     ffmpeg_output_args,
-    ensure_tool,
     probe_media,
     run_command,
 )
 from .image_badge import DARK_BADGE_STYLE, LIGHT_BADGE_STYLE, load_badge_font, render_text_badge
 from .project import (
-    default_redactions,
     load_project,
     project_paths,
-    read_json,
     save_project,
-    write_json,
 )
+from .trim_timeline import TrimSegment, TrimTimeline
 from .vad import (
     activity_ranges_from_vad_report,
     load_or_create_vad_report,
     normalize_detector,
     vad_settings_from_trim_config,
 )
-
-
-@dataclass(frozen=True)
-class TrimSegment:
-    start: float
-    end: float
-    speed: float = 1.0
-    mute_audio: bool = False
-
-    def __post_init__(self) -> None:
-        if not all(math.isfinite(value) for value in (self.start, self.end, self.speed)):
-            raise ValidationError("trim segment start, end and speed must be finite")
-        if self.start < 0 or self.end < self.start:
-            raise ValidationError("trim segment must have 0 <= start <= end")
-        if self.speed <= 0:
-            raise ValidationError("trim segment speed must be greater than 0")
-
-    @property
-    def duration(self) -> float:
-        return max(0.0, self.end - self.start)
 
 
 @dataclass(frozen=True)
@@ -115,7 +96,7 @@ class TrimPlan:
     original: Path
     output: Path
     media_info: VideoInfo
-    segments: list[TrimSegment]
+    timeline: TrimTimeline
     render_config: dict[str, Any]
     compress: CompressionMode
     compression_priority: CompressionPriority
@@ -132,26 +113,6 @@ class OperationResult:
     wrote_files: bool
     sample: SampleEstimate | None = None
     compression: CompressionDecision | None = None
-
-
-def build_trim_timeline(segments: list[TrimSegment]) -> dict[str, Any]:
-    output_start = 0.0
-    rendered: list[dict[str, float | bool]] = []
-    for segment in segments:
-        speed = segment.speed if segment.speed > 0 else 1.0
-        output_end = output_start + (segment.duration / speed)
-        rendered.append(
-            {
-                "source_start": round(segment.start, 6),
-                "source_end": round(segment.end, 6),
-                "output_start": round(output_start, 6),
-                "output_end": round(output_end, 6),
-                "speed": round(speed, 6),
-                "mute_audio": segment.mute_audio,
-            }
-        )
-        output_start = output_end
-    return {"schema_version": 1, "segments": rendered}
 
 
 _SPEED_INDICATOR_CORNERS = {"top-left", "top-right", "bottom-left", "bottom-right"}
@@ -208,7 +169,7 @@ def _parse_smooth(value: str | None) -> tuple[float, float]:
 
 
 def _format_number(value: float) -> str:
-    return f"{value:.6f}".rstrip("0").rstrip(".")
+    return str(value) if not float(value).is_integer() else str(int(value))
 
 
 def _speed_label(speed: float) -> str:
@@ -303,7 +264,7 @@ def _indicator_overlay_xy(corner: str, *, inset: int) -> tuple[str, str]:
 
 
 def _segment_shows_speed_indicator(segment: TrimSegment, *, min_display_seconds: float) -> bool:
-    return segment.speed > 1.0 and segment.duration / segment.speed >= min_display_seconds
+    return segment.speed > 1.0 and segment.source_duration / segment.speed >= min_display_seconds
 
 
 def _trim_timebase(media_info: VideoInfo) -> float:
@@ -547,7 +508,7 @@ def _trim_segments(
     long_silence_min_seconds: float,
 ) -> list[TrimSegment]:
     if mode == "keep":
-        return [TrimSegment(start=0.0, end=duration)]
+        return [TrimSegment(source_start=0.0, source_end=duration)]
 
     ranges = _activity_ranges(
         source,
@@ -578,7 +539,7 @@ def _trim_segments_from_activity_ranges(
     long_silence_min_seconds: float,
 ) -> list[TrimSegment]:
     if not ranges:
-        return [TrimSegment(start=0.0, end=duration)]
+        return [TrimSegment(source_start=0.0, source_end=duration)]
 
     segments: list[TrimSegment] = []
     for start, end, active in ranges:
@@ -586,12 +547,12 @@ def _trim_segments_from_activity_ranges(
         if duration_seconds <= 0:
             continue
         if active:
-            segments.append(TrimSegment(start=start, end=end))
+            segments.append(TrimSegment(source_start=start, source_end=end))
         elif mode == "speed" or (mode == "hybrid" and duration_seconds >= long_silence_min_seconds):
             segments.append(
                 TrimSegment(
-                    start=start,
-                    end=end,
+                    source_start=start,
+                    source_end=end,
                     speed=silent_speed,
                     mute_audio=mute_silent_audio,
                 )
@@ -599,13 +560,13 @@ def _trim_segments_from_activity_ranges(
         elif mode == "cut" or mode == "hybrid":
             continue
 
-    return segments or [TrimSegment(start=0.0, end=duration)]
+    return segments or [TrimSegment(source_start=0.0, source_end=duration)]
 
 
 def _atempo_filters(speed: float) -> list[str]:
     if not math.isfinite(speed) or speed <= 0:
         raise ValidationError("speed must be greater than 0")
-    if abs(speed - 1.0) < 0.000001:
+    if speed == 1.0:
         return []
 
     factors: list[float] = []
@@ -621,7 +582,7 @@ def _atempo_filters(speed: float) -> list[str]:
 
 
 def build_trim_filtergraph(
-    segments: list[TrimSegment],
+    segments: Sequence[TrimSegment],
     *,
     has_audio: bool,
     video_input_label: str = "0:v",
@@ -633,6 +594,9 @@ def build_trim_filtergraph(
     speed_indicator_inset: int = 20,
     speed_indicator_min_display_seconds: float = 1.0,
 ) -> str:
+    timeline = TrimTimeline(tuple(segments))
+    if not timeline.segments:
+        raise ValidationError("empty trim timeline cannot be rendered")
     parts: list[str] = []
     concat_inputs: list[str] = []
     indicator_xy = _indicator_overlay_xy(speed_indicator_corner, inset=speed_indicator_inset)
@@ -646,7 +610,7 @@ def build_trim_filtergraph(
         trim_label = f"v{idx}base" if needs_indicator else f"v{idx}"
         parts.append(
             f"[{video_input_label}]"
-            f"trim=start={_format_number(segment.start)}:end={_format_number(segment.end)},"
+            f"trim=start={_format_number(segment.source_start)}:end={_format_number(segment.source_end)},"
             f"setpts=(PTS-STARTPTS)/{speed}"
             f"[{trim_label}]"
         )
@@ -661,7 +625,7 @@ def build_trim_filtergraph(
 
         if has_audio:
             audio_filters = [
-                f"atrim=start={_format_number(segment.start)}:end={_format_number(segment.end)}",
+                f"atrim=start={_format_number(segment.source_start)}:end={_format_number(segment.source_end)}",
                 "asetpts=PTS-STARTPTS",
             ]
             audio_filters.extend(_atempo_filters(segment.speed))
@@ -699,6 +663,8 @@ def plan_trim(
     trim_cfg_raw = cfg.get("trim", {})
     trim_cfg: dict[str, Any] = trim_cfg_raw if isinstance(trim_cfg_raw, dict) else {}
     media_info = probe_media(original)
+    if not math.isfinite(media_info.duration) or media_info.duration <= 0:
+        raise ValidationError("source duration must be finite and greater than zero")
 
     detector = normalize_detector(
         options.detector or trim_cfg.get("detector") or trim_cfg.get("engine") or "audio"
@@ -729,7 +695,7 @@ def plan_trim(
         raise ValidationError("trim mode must be one of: hybrid, speed, cut, keep")
 
     if mode == "keep":
-        segments = [TrimSegment(start=0.0, end=media_info.duration)]
+        segments = [TrimSegment(source_start=0.0, source_end=media_info.duration)]
     elif detector == "audio":
         audio_threshold = _parse_threshold(str(trim_cfg.get("audio_threshold", 0.04)))
         timebase_fps = _trim_timebase(media_info)
@@ -779,6 +745,10 @@ def plan_trim(
             long_silence_min_seconds=long_silence_min_seconds,
         )
 
+    timeline = TrimTimeline(tuple(segments))
+    if any(segment.source_end > media_info.duration for segment in timeline.segments):
+        raise ValidationError("trim segment exceeds source duration")
+
     indicator_path: Path | None = None
     if speed_indicator_settings.enabled and any(
         _segment_shows_speed_indicator(
@@ -801,7 +771,7 @@ def plan_trim(
         original=original,
         output=trimmed,
         media_info=media_info,
-        segments=segments,
+        timeline=timeline,
         render_config=render_cfg,
         compress=compress,
         compression_priority=compression_priority,
@@ -820,7 +790,7 @@ def build_trim_command(
     output = output or plan.output
     sample_duration = sample_duration_seconds(sample_duration)
     graph = build_trim_filtergraph(
-        plan.segments,
+        plan.timeline.segments,
         has_audio=plan.media_info.has_audio,
         speed_indicator_input=1 if plan.speed_indicator_path else None,
         speed_indicator_corner=plan.speed_indicator.corner,
@@ -861,40 +831,10 @@ def build_trim_command(
     return cmd
 
 
-def _write_trim_metadata(plan: TrimPlan) -> None:
-    info = probe_media(plan.output)
-    cfg = dict(plan.config)
-    cfg["trimmed_video"] = info.as_dict()
-    cfg["trim_timeline"] = build_trim_timeline(plan.segments)
-    save_project(plan.project_root, cfg)
-
-    from .overlays import warn_stale_overlays
-    from .sections import warn_stale_sections
-
-    warn_stale_sections(plan.project_root, cfg["trim_timeline"])
-    warn_stale_overlays(plan.project_root, cfg["trim_timeline"])
-
-    p = project_paths(plan.project_root, config=cfg)
-    redactions = read_json(p.redactions_json, default={})
-    if not redactions or redactions.get("redactions") == []:
-        write_json(p.redactions_json, default_redactions(info, trimmed_path=plan.output))
-    else:
-        redactions.setdefault("video", {})
-        redactions["video"].update(
-            {
-                "path": str(plan.output),
-                "width": info.width,
-                "height": info.height,
-                "duration": info.duration,
-            }
-        )
-        write_json(p.redactions_json, redactions)
-
-
 def _write_trim_assets(plan: TrimPlan) -> None:
     if plan.speed_indicator_path is None:
         return
-    label = _speed_label(max((segment.speed for segment in plan.segments), default=1.0))
+    label = _speed_label(max((segment.speed for segment in plan.timeline.segments), default=1.0))
     _write_speed_indicator_badge(
         plan.speed_indicator_path,
         label=label,
@@ -944,7 +884,7 @@ def run_trim_plan(
             plan.render_config,
             priority=plan.compression_priority,
             max_fps=plan.max_fps,
-            full_duration=output_duration_from_segments(plan.segments),
+            full_duration=plan.timeline.output_duration,
             sample_dir=project_paths(plan.project_root, config=plan.config).work_dir
             / "compression-samples",
             sample_label=output.stem,
@@ -959,36 +899,53 @@ def run_trim_plan(
             ),
         )
     cmd = build_trim_command(plan, output=output, sample_duration=sample_duration)
+    if dry_run:
+        run_command(cmd, dry_run=True)
+    else:
+        with media_candidate(output) as candidate:
+            _write_trim_assets(plan)
+            cmd = build_trim_command(plan, output=candidate, sample_duration=sample_duration)
+            run_command(cmd, dry_run=False)
+            info = probe_media(candidate)
+            validate_completed_media(info)
+            if compression_decision is not None and not is_sample:
+                ensure_output_not_larger(
+                    candidate, plan.original, allow_larger=allow_larger, dry_run=False
+                )
+            if is_sample:
+                publish_media(candidate, output)
+            else:
+                cfg = dict(plan.config)
+                cfg["trimmed_video"] = replace(info, path=output).as_dict()
+                cfg["trim_timeline"] = plan.timeline.as_dict()
+                publish_media(
+                    candidate,
+                    output,
+                    metadata=project_paths(plan.project_root, config=cfg).project_json,
+                    write_metadata=lambda: save_project(plan.project_root, cfg),
+                )
+        if not is_sample:
+            _notice_restored_footage(plan)
+            try:
+                from .overlays import warn_stale_overlays
+                from .sections import warn_stale_sections
+                from .transcribe import refresh_transcript_markdown
 
-    if not dry_run:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if overwrite and output.exists():
-            output.unlink()
-        _write_trim_assets(plan)
-
-    run_command(cmd, dry_run=dry_run)
-
-    if compression_decision is not None and not is_sample:
-        ensure_output_not_larger(
-            output,
-            plan.original,
-            allow_larger=allow_larger,
-            dry_run=dry_run,
-        )
-
-    if not dry_run and not is_sample:
-        _write_trim_metadata(plan)
-
-        from .transcribe import refresh_transcript_markdown
-
-        refresh_transcript_markdown(plan.project_root)
+                warn_stale_sections(plan.project_root, plan.timeline.as_dict())
+                warn_stale_overlays(plan.project_root, plan.timeline.as_dict())
+                refresh_transcript_markdown(plan.project_root)
+            except Exception as exc:
+                print(
+                    f"warning: media published, but derived metadata refresh failed: {exc}",
+                    file=sys.stderr,
+                )
 
     sample = None
     if is_sample:
         sample = build_sample_estimate(
             output,
             sample_duration=sample_duration,
-            full_duration=output_duration_from_segments(plan.segments),
+            full_duration=plan.timeline.output_duration,
             dry_run=dry_run,
         )
     return OperationResult(
@@ -999,3 +956,30 @@ def run_trim_plan(
         sample=sample,
         compression=compression_decision,
     )
+
+
+def _notice_restored_footage(plan: TrimPlan) -> None:
+    old = plan.config.get("trim_timeline")
+    if old is None:
+        return
+    from .trim_timeline import parse_trim_timeline
+
+    try:
+        previous = parse_trim_timeline(old.get("segments"))
+        restored = sum(
+            segment.source_duration
+            - sum(
+                max(
+                    0.0,
+                    min(segment.source_end, prior.source_end)
+                    - max(segment.source_start, prior.source_start),
+                )
+                for prior in previous.segments
+            )
+            for segment in plan.timeline.segments
+        )
+    except (ValidationError, AttributeError, TypeError) as exc:
+        print(f"warning: cannot compare previous trim coverage: {exc}", file=sys.stderr)
+        return
+    if restored > 1e-6:
+        print(f"Restored {restored:.2f}s of footage; review with `vided ui {plan.project_root}`")

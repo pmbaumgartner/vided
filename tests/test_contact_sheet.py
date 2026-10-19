@@ -182,12 +182,13 @@ def test_render_contact_sheet_extracts_from_selected_video(
     write_json(
         p.redactions_json,
         {
+            "timeline": "source",
             "video": {"duration": 2.0, "width": 20, "height": 10},
             "redactions": [
                 {
                     "id": "r1",
-                    "effective_start_seconds": 0.0,
-                    "effective_end_seconds": 0.5,
+                    "source_start": 0.0,
+                    "source_end": 0.5,
                     "rect": {"x": 1, "y": 1, "w": 4, "h": 4},
                 }
             ],
@@ -240,7 +241,7 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
     monkeypatch.setattr(contact_sheet, "render_overlays", lambda *a, **kw: [png])
     monkeypatch.setattr(contact_sheet, "ensure_tool", lambda _: "ffmpeg")
     monkeypatch.setattr(contact_sheet, "probe_media", lambda p: video_info(p, duration=3))
-    monkeypatch.setattr(contact_sheet, "_contact_sheet_timestamps", lambda *a: [0.5, 1.5, 2])
+    monkeypatch.setattr(contact_sheet, "frame_timestamps", lambda *a: [0.5, 1.5, 2])
 
     def extract(cmd, **kwargs):
         Image.new("RGB", (100, 50), (10, 20, 30)).save(cmd[-1])

@@ -16,10 +16,9 @@ from .output_document import (
 )
 from .project import load_project, project_paths
 from .time_ranges import parse_timestamp
+from .transcribe import project_transcript, source_segments
 from .trim_timeline import (
-    parse_trim_timeline_segments,
-    project_time,
-    segment_at_time,
+    parse_trim_timeline,
 )
 
 STALE_SECTIONS = (
@@ -58,8 +57,8 @@ def load_sections(project: Path) -> list[Section]:
     timeline = cfg.get("trim_timeline")
     if not isinstance(timeline, dict):
         raise ValidationError("Run vided trim before defining output sections")
-    segments = parse_trim_timeline_segments(timeline.get("segments"))
-    duration = segments[-1].output_end
+    segments = parse_trim_timeline(timeline.get("segments"))
+    duration = segments.output_duration
     starts = [parse_timestamp(item["start"]) for item in raw]
     if starts[0] != 0:
         raise ValidationError("first section start must be 0")
@@ -77,13 +76,8 @@ def load_sections(project: Path) -> list[Section]:
     if p.transcript_json.exists():
         transcript = read_document(p.transcript_json)
         try:
-            line_starts = []
-            for line in transcript["segments"]:
-                source_start = parse_timestamp(line["source_start"])
-                interval = segment_at_time(segments, source_start)
-                output_start = project_time(segments, source_start)
-                if output_start is not None and interval is not None and not interval.mute_audio:
-                    line_starts.append(output_start)
+            projected, _ = project_transcript(source_segments(transcript), segments)
+            line_starts = [line.start for line in projected]
         except (KeyError, TypeError) as exc:
             raise ValidationError("transcript.json must contain source-time segments") from exc
     for index, section in enumerate(sections, 1):

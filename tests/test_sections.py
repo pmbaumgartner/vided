@@ -3,13 +3,11 @@ from __future__ import annotations
 import pytest
 
 from helpers import write_sections
-
 from vided import cli
 from vided.errors import ValidationError
 from vided.project import project_paths, read_json, write_json
 from vided.sections import Section, format_sections, load_sections
-from vided.trim_timeline import timeline_fingerprint
-from vided.trimmer import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, build_trim_timeline, timeline_fingerprint
 
 
 @pytest.fixture
@@ -108,7 +106,18 @@ def test_warnings_use_audible_projected_line_starts(section_project, capsys):
     p = project_paths(section_project)
     write_json(
         p.transcript_json,
-        {"segments": [{"source_start": t} for t in [5, 10, 30, 50.5]]},
+        {
+            "segments": [
+                {
+                    "id": str(t),
+                    "chunk": "c1",
+                    "text": "Word",
+                    "source_start": t,
+                    "words": [{"text": "Word", "start": t}],
+                }
+                for t in [5, 10, 30, 50.5]
+            ]
+        },
     )
     assert len(load_sections(section_project)) == 4
     warnings = capsys.readouterr().err
@@ -159,14 +168,13 @@ def test_cli_formats_and_validation(section_project, capsys):
 
 @pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
 def test_trim_stale_warning_only_after_full_trim(basic_project, monkeypatch, capsys, mode):
-    from helpers import patch_probe_media, stub_trim_segments
+    from helpers import capture_media_commands, patch_probe_media, stub_trim_segments
     from vided import trimmer
 
     root = basic_project.root
     patch_probe_media(monkeypatch, trimmer, duration=120)
     stub_trim_segments(monkeypatch, TrimSegment(0, 120))
-    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(trimmer, "run_command", lambda *args, **kwargs: None)
+    capture_media_commands(monkeypatch, trimmer)
     plan = trimmer.plan_trim(root)
     path = project_paths(root).sections_json
     write_json(path, {"trim_timeline": "old"})
@@ -176,8 +184,6 @@ def test_trim_stale_warning_only_after_full_trim(basic_project, monkeypatch, cap
     warning = capsys.readouterr().err
     assert ("Review the sections against the new work/transcript.md" in warning) == (mode == "full")
     if mode == "full":
-        write_json(
-            path, {"trim_timeline": timeline_fingerprint(build_trim_timeline(plan.segments))}
-        )
-        trimmer.run_trim_plan(plan)
+        write_json(path, {"trim_timeline": timeline_fingerprint(plan.timeline.as_dict())})
+        trimmer.run_trim_plan(plan, overwrite=True)
         assert "Warning" not in capsys.readouterr().err

@@ -9,10 +9,10 @@ import pytest
 
 from helpers import patch_probe_media, stub_trim_segments
 from vided import cli, transcribe, trimmer
-from vided.project import load_project, save_project, write_json
-from vided.trim_timeline import timeline_fingerprint
 from vided._version import get_version
+from vided.project import load_project, save_project, write_json
 from vided.skill_installer import SkillInstallResult
+from vided.trim_timeline import build_trim_timeline, timeline_fingerprint
 
 
 @pytest.fixture
@@ -265,7 +265,7 @@ def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch)
     segments = [
         transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
     ]
-    old_timeline = trimmer.build_trim_timeline([trimmer.TrimSegment(start=0.0, end=10.0)])
+    old_timeline = build_trim_timeline([trimmer.TrimSegment(source_start=0.0, source_end=10.0)])
     cfg = load_project(project)
     cfg["trim_timeline"] = old_timeline
     save_project(project, cfg)
@@ -279,7 +279,7 @@ def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch)
     paths.transcript_md.write_text(old_markdown, encoding="utf-8")
 
     patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(start=2.0, end=10.0))
+    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=2.0, source_end=10.0))
     monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
 
     def render(cmd, **kwargs):

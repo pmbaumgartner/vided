@@ -123,29 +123,27 @@ def test_markdown_golden_pause_cut_and_mute() -> None:
     ]
     timeline = {
         "segments": [
-            {"source_start": 0, "source_end": 2, "output_start": 0, "output_end": 2},
+            {"source_start": 0, "source_end": 2},
             {
                 "source_start": 4,
                 "source_end": 6,
-                "output_start": 2,
-                "output_end": 3,
                 "speed": 2,
                 "mute_audio": True,
             },
-            {"source_start": 7, "source_end": 10, "output_start": 3, "output_end": 6},
+            {"source_start": 7, "source_end": 10},
         ]
     }
     assert t.transcript_markdown(segments, source_duration=10, trim_timeline=timeline) == (
         "# Transcript\n\nTimeline: trimmed output\nDuration: 6.0 s\n"
         f"Trim timeline: {t.timeline_fingerprint(timeline)}\n"
         f"Model: {t.MODEL_NAME} (int8)\nTimes are approximate (±0.2 s).\n"
-        "Left-out segments: 2\n\n[00:00:01.0] Hello.\n"
-        "(pause: 7 s in the source recording)\n[00:00:04.0] Again!\n"
+        "Left-out words: 2\n\n[00:00:01.0] Hello.\n"
+        "(source gap: 7 s between word starts)\n[00:00:04.0] Again!\n"
     )
     identity = t.transcript_markdown(segments, source_duration=10, trim_timeline=None)
     assert "Timeline: source (no trim)" in identity
     assert "Trim timeline: none" in identity
-    assert "Left-out segments: 0" in identity
+    assert "Left-out words: 0" in identity
 
 
 @pytest.mark.parametrize("profile,cap", [("fast", 60), ("low-memory", 20)])
@@ -176,3 +174,58 @@ def test_project_profiles_metadata_and_overwrite(basic_project, monkeypatch, pro
         t.transcribe_project(project)
     t.transcribe_project(project, overwrite=True, **kwargs)
     assert json_path == p.work_dir / "transcript.json"
+
+
+def test_word_first_projection_cut_mute_boundaries_and_speed():
+    timeline = {
+        "segments": [
+            {"source_start": 2, "source_end": 4, "speed": 2},
+            {"source_start": 5, "source_end": 6, "mute_audio": True},
+            {"source_start": 6, "source_end": 10},
+        ]
+    }
+    words = [
+        t.Word(text, start)
+        for text, start in [
+            ("Removed", 1),
+            ("Keep", 2),
+            ("this", 3),
+            ("cut", 4),
+            ("muted", 5),
+            ("Resume", 6),
+            ("now.", 7),
+            ("end", 10),
+        ]
+    ]
+    segments = [t.Segment("s1", "c1", 1, "stale full sentence", words)]
+    lines, omitted = t.project_transcript(segments, t.parse_trim_timeline(timeline["segments"]))
+    assert [(line.start, line.text) for line in lines] == [(0, "Keep this"), (2, "Resume now.")]
+    assert [word.start for line in lines for word in line.words] == [0, 0.5, 2, 3]
+    assert omitted == 4
+    markdown = t.transcript_markdown(segments, source_duration=11, trim_timeline=timeline)
+    assert "[00:00:00.0] Keep this" in markdown
+    assert "[00:00:02.0] Resume now." in markdown
+    assert "stale full sentence" not in markdown
+    assert [word.start for word in words] == [1, 2, 3, 4, 5, 6, 7, 10]
+
+
+@pytest.mark.parametrize("middle", [[], [{"source_start": 3, "source_end": 5, "mute_audio": True}]])
+def test_wordless_removed_or_muted_span_splits_line(middle):
+    timeline = t.parse_trim_timeline(
+        [
+            {"source_start": 0, "source_end": 3},
+            *middle,
+            {"source_start": 5, "source_end": 8},
+        ]
+    )
+    segment = t.Segment("s1", "c1", 1, "Before after", [t.Word("Before", 1), t.Word("after", 6)])
+    lines, omitted = t.project_transcript([segment], timeline)
+    assert [line.text for line in lines] == ["Before", "after"]
+    assert omitted == 0
+
+
+def test_invalid_transcript_timeline_rejected():
+    from vided.errors import ValidationError
+
+    with pytest.raises(ValidationError):
+        t.transcript_markdown([], source_duration=10, trim_timeline={"segments": []})

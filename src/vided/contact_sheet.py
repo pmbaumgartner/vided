@@ -8,12 +8,16 @@ from typing import Literal
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .errors import ValidationError
-from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
-from .frames import FrameExtractionOptions, resolve_frame_extraction_options
+from .ffmpeg import ensure_tool, probe_media, run_command
+from .frames import (
+    build_frame_extraction_command,
+    frame_timestamps,
+    resolve_frame_extraction_options,
+)
 from .image_badge import DARK_BADGE_STYLE, render_text_badge
 from .overlays import Overlay, composite_overlays, load_overlays, render_overlays
 from .project import load_project, project_paths
-from .redactions import Redaction, load_redactions, resolve_redactions
+from .redactions import Redaction, load_redactions, project_timeline, resolve_redactions
 
 BACKGROUND = "#101218"
 NORMAL_BORDER = "#303746"
@@ -80,7 +84,7 @@ def render_contact_sheet(
     ensure_tool("ffmpeg")
     options = resolve_frame_extraction_options(cfg, error_prefix="frames.")
     info = probe_media(video)
-    timestamps = _contact_sheet_timestamps(info.duration, options.interval_seconds)
+    timestamps = frame_timestamps(info.duration, options.interval_seconds)
 
     work_dir = p.work_dir / f"contact-sheet-{source}"
     frame_paths = [work_dir / f"frame_{index + 1:06d}.jpg" for index in range(len(timestamps))]
@@ -92,21 +96,26 @@ def render_contact_sheet(
         work_dir.mkdir(parents=True, exist_ok=True)
 
     for timestamp, frame_path in zip(timestamps, frame_paths, strict=True):
-        cmd = _build_contact_sheet_frame_command(
+        cmd = build_frame_extraction_command(
             video,
             frame_path,
             timestamp=timestamp,
             options=options,
+            overwrite=True,
         )
         run_command(cmd, dry_run=dry_run)
     if dry_run:
         return output
 
-    frames = sorted(work_dir.glob("frame_*.jpg"))
+    extracted = [
+        (path, time) for path, time in zip(frame_paths, timestamps, strict=True) if path.is_file()
+    ]
+    frames = [path for path, _ in extracted]
+    timestamps = [time for _, time in extracted]
     if not frames:
         raise ValidationError(f"No frames were extracted from {source} video: {video}")
 
-    redactions = resolve_redactions(load_redactions(project_root))
+    redactions = resolve_redactions(load_redactions(project_root), project_timeline(cfg))
     compose_contact_sheet(
         frames,
         timestamps=timestamps,
@@ -118,37 +127,6 @@ def render_contact_sheet(
         overlay_paths=overlay_paths,
     )
     return output
-
-
-def _contact_sheet_timestamps(duration: float, interval_seconds: float) -> list[float]:
-    sample_count = max(1, math.ceil(max(duration, 0.0) / interval_seconds))
-    return [round(index * interval_seconds, 6) for index in range(sample_count)]
-
-
-def _build_contact_sheet_frame_command(
-    source: Path,
-    output: Path,
-    *,
-    timestamp: float,
-    options: FrameExtractionOptions,
-) -> list[str]:
-    # Seek each tile by timestamp so labels, borders, and pixels describe the same instant.
-    return [
-        *ffmpeg_base_args(overwrite=True),
-        "-ss",
-        f"{timestamp:.6f}",
-        "-i",
-        str(source),
-        "-frames:v",
-        "1",
-        "-vf",
-        f"scale={options.thumbnail_width}:-2",
-        "-q:v",
-        "2",
-        "-update",
-        "1",
-        str(output),
-    ]
 
 
 def compose_contact_sheet(

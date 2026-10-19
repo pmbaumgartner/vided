@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 import json
+from typing import Any
 
 import pytest
 from playwright.sync_api import (
@@ -121,34 +122,38 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
     document = read_json(path)
     document["defaults"]["buffer_pre_seconds"] = 0.5
     document["defaults"]["buffer_post_seconds"] = 0.5
-    item = {
+    item: dict[str, Any] = {
         "id": "face",
         "selected_start_seconds": 2,
         "selected_end_seconds": 3,
         "rect": {"x": 20, "y": 20, "w": 100, "h": 80},
         "style": {"type": "solid", "color": "black"} if explicit else {"type": "blur"},
     }
-    if explicit:
-        item.update(effective_start_seconds=1, effective_end_seconds=4)
+    from vided.redactions import project_timeline
+
+    timeline = project_timeline(read_json(project / "project.json"))
+    item["source_start"] = timeline.inverse_point(2) if timeline is not None else 2
+    item["source_end"] = timeline.inverse_point(3, boundary="end") if timeline is not None else 3
+    del item["selected_start_seconds"], item["selected_end_seconds"]
     document["redactions"] = [item]
     write_json(path, document)
     generate_frames(project, interval_seconds=0.5, overwrite=True)
     initial_output = render_project(project, overwrite=True).path
     assert probe_media(initial_output).duration > 0
     initial_graph = (project / "work" / "filtergraph.txt").read_text()
-    expected = r"between(t\,1.000000\,4.000000)" if explicit else r"between(t\,1.500000\,3.500000)"
+    expected = r"between(t\,1.500000\,3.500000)"
     assert expected in initial_graph
 
     with served_ui(project) as base_url:
         page = browser_page
         page.goto(base_url)
         time = page.locator(".redaction-time")
-        expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
+        expect(time).to_have_text("0:01.50 → 0:03.50")
         thumbs = page.locator("#filmstrip .thumb")
         expect(thumbs.nth(3).locator(".thumb-rect-saved")).to_have_count(1)
         expect(thumbs.nth(0).locator(".thumb-rect-saved")).to_have_count(0)
         page.reload()
-        expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
+        expect(time).to_have_text("0:01.50 → 0:03.50")
         page.locator(".redaction-row").click()
         expect(page.locator("#bufferPreInput")).to_have_value("0.5")
         with expect_redactions_saved(page):
@@ -158,8 +163,8 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
         page.reload()
         expect(time).to_have_text("0:01.00 → 0:03.50")
         saved = read_json(path)["redactions"][0]
-        assert saved["selected_start_seconds"] == 2
-        assert saved["selected_end_seconds"] == 3
+        assert saved["source_start"] == item["source_start"]
+        assert saved["source_end"] == item["source_end"]
         assert saved["buffer_pre_seconds"] == 1
 
     result = render_project(project, overwrite=True)
@@ -310,3 +315,93 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         expect(page.locator("#redactionList")).to_have_text("No redactions yet.")
         assert document()["redactions"] == []
         assert len(puts) == 4
+
+
+@pytest.mark.e2e
+@pytest.mark.browser
+@pytest.mark.parametrize("completion", ["mouseup", "Escape", "Enter", "stop-edit"])
+def test_drag_preview_is_only_persisted_on_completion(
+    browser_page: Page, prepared_e2e_project, served_ui, completion: str
+) -> None:
+    project = prepared_e2e_project.root
+    path = project / "redactions.json"
+
+    def saved_rect():
+        return read_json(path)["redactions"][0]["rect"]
+
+    with served_ui(project) as base_url:
+        page = browser_page
+        page.goto(base_url)
+        expect(page.locator("#projectMeta")).to_contain_text("thumbnails")
+        page.wait_for_function("document.querySelector('#frameCanvas').width > 0")
+        canvas = page.locator("#frameCanvas")
+
+        def move(x, y):
+            box = canvas.bounding_box()
+            assert box is not None
+            page.mouse.move(box["x"] + box["width"] * x, box["y"] + box["height"] * y)
+
+        page.locator("#setStartButton").click()
+        move(0.25, 0.25)
+        page.mouse.down()
+        move(0.55, 0.55)
+        page.mouse.up()
+        page.locator("#filmstrip .thumb").nth(1).click()
+        with expect_redactions_saved(page):
+            page.locator("#saveDraftButton").click()
+        baseline = saved_rect()
+        page.get_by_role("button", name="Edit redaction", exact=True).click()
+        canvas.scroll_into_view_if_needed()
+        before = canvas.screenshot()
+        move(0.4, 0.4)
+        page.mouse.down()
+        move(0.5, 0.5)
+        assert canvas.screenshot() != before
+        # Even an explicit unrelated save during the gesture must not serialize preview geometry.
+        with expect_redactions_saved(page):
+            page.evaluate(
+                """() => {
+                  const input = document.querySelector('#bufferPostInput');
+                  input.value = Number(input.value) + 0.1;
+                  input.dispatchEvent(new Event('change'));
+                }"""
+            )
+        assert saved_rect() == baseline
+
+        if completion == "mouseup":
+            with expect_redactions_saved(page):
+                page.mouse.up()
+        elif completion == "Enter":
+            with expect_redactions_saved(page):
+                page.keyboard.press("Enter")
+            expect(page.locator("#draftStatus")).to_have_text("Ready")
+            page.mouse.up()
+        else:
+            if completion == "Escape":
+                page.keyboard.press("Escape")
+            else:
+                page.evaluate("document.querySelector('.redaction-edit-button').click()")
+            page.mouse.up()
+
+        expected = saved_rect()
+        if completion in {"mouseup", "Enter"}:
+            assert expected["x"] > baseline["x"]
+            assert expected["y"] > baseline["y"]
+            assert expected["w"] == baseline["w"]
+        else:
+            assert expected == baseline
+        with expect_redactions_saved(page):
+            page.evaluate(
+                """() => {
+                  const input = document.querySelector('#bufferPostInput');
+                  input.value = Number(input.value) + 0.1;
+                  input.dispatchEvent(new Event('change'));
+                }"""
+            )
+        page.reload()
+        expect(page.locator(".redaction-row")).to_have_count(1)
+        assert saved_rect() == expected
+        page.get_by_role("button", name="Edit redaction", exact=True).click()
+        expect(page.locator("#selectionPanel")).to_contain_text(
+            f"x {expected['x']}, y {expected['y']}"
+        )

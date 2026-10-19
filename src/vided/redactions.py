@@ -8,6 +8,7 @@ from typing import Any
 
 from .errors import ValidationError
 from .project import project_paths, read_json, write_json
+from .trim_timeline import TrimTimeline, parse_trim_timeline
 
 
 @dataclass(frozen=True)
@@ -76,7 +77,13 @@ class RedactionDocument:
 
 
 def load_redactions(project_root: Path) -> dict[str, Any]:
-    return read_json(project_paths(project_root).redactions_json, default={"redactions": []})
+    data = read_json(
+        project_paths(project_root).redactions_json,
+        default={"timeline": "source", "redactions": []},
+    )
+
+    validate_redaction_document(data)
+    return data
 
 
 def save_redactions(project_root: Path, data: dict[str, Any]) -> None:
@@ -110,23 +117,27 @@ def validate_redaction_document(data: dict[str, Any]) -> RedactionDocument:
     )
 
 
-def resolve_redactions(data: dict[str, Any]) -> list[Redaction]:
+def resolve_redactions(
+    data: dict[str, Any], timeline: TrimTimeline | None = None
+) -> list[Redaction]:
     if not isinstance(data, dict):
         raise ValidationError("redaction document must be a JSON object")
+    if data.get("timeline") != "source":
+        raise ValidationError("redaction timeline must be source")
     for key in ("video", "defaults"):
         if not isinstance(data.get(key, {}), dict):
             raise ValidationError(f"{key} must be an object")
     if not isinstance(data.get("redactions", []), list):
         raise ValidationError("redactions must be a list")
     try:
-        return _resolve_redactions(data)
+        return _resolve_redactions(data, timeline)
     except ValidationError:
         raise
-    except (ValueError, TypeError, OverflowError) as exc:
+    except (KeyError, ValueError, TypeError, OverflowError) as exc:
         raise ValidationError(f"invalid redaction value: {exc}") from exc
 
 
-def _resolve_redactions(data: dict[str, Any]) -> list[Redaction]:
+def _resolve_redactions(data: dict[str, Any], timeline: TrimTimeline | None) -> list[Redaction]:
     video = data.get("video", {})
     duration = float(video.get("duration") or 0.0)
     width = int(video.get("width") or 0)
@@ -151,42 +162,49 @@ def _resolve_redactions(data: dict[str, Any]) -> list[Redaction]:
             h=int(round(float(rect_raw.get("h", 0)))),
         )
 
-        selected_start = float(
-            item.get(
-                "selected_start_seconds",
-                item.get("start", item.get("effective_start_seconds", 0.0)),
-            )
+        unknown = item.keys() - {
+            "id",
+            "source_start",
+            "source_end",
+            "rect",
+            "style",
+            "buffer_pre_seconds",
+            "buffer_post_seconds",
+        }
+        if unknown:
+            raise ValidationError(f"unknown redaction fields: {', '.join(sorted(unknown))}")
+        selected_start = float(item["source_start"])
+        selected_end = float(item["source_end"])
+        validate_redaction(
+            str(item.get("id", index)),
+            selected_start,
+            selected_end,
+            rect,
+            width=width,
+            height=height,
         )
-        selected_end = float(
-            item.get(
-                "selected_end_seconds",
-                item.get("end", item.get("effective_end_seconds", selected_start)),
-            )
-        )
-        if (
-            not isfinite(selected_start)
-            or not isfinite(selected_end)
-            or selected_start < 0
-            or selected_end <= selected_start
-        ):
-            raise ValidationError(
-                "redaction selected times must be finite, non-negative and ordered"
-            )
 
         pre = float(item.get("buffer_pre_seconds", defaults.get("buffer_pre_seconds", 0.0)))
         post = float(item.get("buffer_post_seconds", defaults.get("buffer_post_seconds", 0.0)))
         if not isfinite(pre) or not isfinite(post) or pre < 0 or post < 0:
             raise ValidationError("redaction buffers must be finite and non-negative")
-        start = float(item.get("effective_start_seconds", max(0.0, selected_start - pre)))
-        end = float(item.get("effective_end_seconds", selected_end + post))
-        if not isfinite(start) or not isfinite(end) or start < 0:
-            raise ValidationError("redaction times must be finite and non-negative")
-        if duration > 0:
-            end = min(duration, end)
-
+        projected = (
+            timeline.project_interval(selected_start, selected_end)
+            if timeline is not None
+            else (selected_start, selected_end)
+        )
         style = item.get("style", default_style)
         if style == {}:
             style = default_style
+        _validate_style(style, f"{item.get('id', index)}: style")
+        if projected is None:
+            continue
+        start = max(0.0, projected[0] - pre)
+        end = projected[1] + post
+        limit = timeline.output_duration if timeline is not None else duration
+        if limit > 0:
+            end = min(limit, end)
+
         rid = str(item.get("id") or f"redaction_{index + 1:03d}")
 
         validate_redaction(rid, start, end, rect, width=width, height=height)
@@ -215,3 +233,13 @@ def validate_redaction(
         raise ValidationError(f"{redaction_id}: rectangle extends beyond video width")
     if height and rect.y + rect.h > height:
         raise ValidationError(f"{redaction_id}: rectangle extends beyond video height")
+
+
+def project_timeline(project: dict[str, Any]) -> TrimTimeline | None:
+    """Missing metadata is identity; malformed metadata is an error."""
+    if "trim_timeline" not in project:
+        return None
+    raw = project["trim_timeline"]
+    if not isinstance(raw, dict):
+        raise ValidationError("trim_timeline must be an object")
+    return parse_trim_timeline(raw.get("segments"))

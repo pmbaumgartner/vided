@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-import array
 import math
 from importlib import resources
-import sys
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -235,12 +233,9 @@ def read_wav_16k_mono_float32(audio_path: Path, *, np_module):
     if sample_width != 2:
         raise ValidationError(f"Expected 16-bit PCM VAD audio, got {sample_width * 8}-bit samples")
 
-    samples = array.array("h")
-    samples.frombytes(raw[: len(raw) - (len(raw) % 2)])
-    if sys.byteorder != "little":
-        samples.byteswap()
-    values = [max(-32768, min(32767, sample)) / 32768.0 for sample in samples]
-    return np_module.asarray(values, dtype=np_module.float32)
+    samples = np_module.frombuffer(raw, dtype="<i2").astype(np_module.float32)
+    samples /= 32768.0
+    return samples
 
 
 def speech_probabilities(samples, model: VadProbabilityModel) -> list[float]:

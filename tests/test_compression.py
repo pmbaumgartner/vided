@@ -7,12 +7,34 @@ import pytest
 from helpers import video_info
 from vided.compression import (
     choose_smart_compression,
+    render_config_with_compression,
+    video_filter_args,
     sample_windows,
     smart_audio_bitrate,
     smart_compression_candidates,
     smart_fps_cap,
 )
+from vided.encoding import video_encode_args
 from vided.errors import ValidationError
+
+
+def test_selected_candidate_clears_inherited_tag_and_fps(tmp_path) -> None:
+    inherited = {"video_tag": "hvc1", "max_fps": 12.0, "audio_preset": "speech"}
+    decision = choose_smart_compression(
+        tmp_path / "source.mp4",
+        video_info(tmp_path / "source.mp4", fps=24.0),
+        inherited,
+        dry_run=True,
+    )
+
+    effective = render_config_with_compression(inherited, decision)
+
+    assert effective["video_tag"] is None
+    assert effective["max_fps"] is None
+    assert "-tag:v" not in video_encode_args(effective)
+    assert video_filter_args(effective) == []
+    assert effective["audio_preset"] == "speech"
+    assert inherited["max_fps"] == 12.0
 
 
 def test_smart_fps_cap_only_caps_high_fps() -> None:

@@ -12,7 +12,7 @@ from vided.overlays import Overlay, load_overlays, render_overlays
 from vided.project import project_paths, read_json, write_json
 from vided.sections import Section
 from vided.trim_timeline import timeline_fingerprint
-from vided.trimmer import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, build_trim_timeline
 
 
 @pytest.fixture
@@ -301,10 +301,34 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
         project_paths(overlay_project).transcript_json,
         {
             "segments": [
-                {"source_start": 10, "words": [{"start": 14}]},
-                {"source_start": 21},
-                {"source_start": 35},
-                {"source_start": 43},
+                {
+                    "id": "s1",
+                    "chunk": "c1",
+                    "text": "Start Word",
+                    "source_start": 10,
+                    "words": [{"text": "Start", "start": 10}, {"text": "Word", "start": 14}],
+                },
+                {
+                    "id": "s21",
+                    "chunk": "c1",
+                    "text": "Word",
+                    "source_start": 21,
+                    "words": [{"text": "Word", "start": 21}],
+                },
+                {
+                    "id": "s35",
+                    "chunk": "c1",
+                    "text": "Word",
+                    "source_start": 35,
+                    "words": [{"text": "Word", "start": 35}],
+                },
+                {
+                    "id": "s43",
+                    "chunk": "c1",
+                    "text": "Word",
+                    "source_start": 43,
+                    "words": [{"text": "Word", "start": 43}],
+                },
             ]
         },
     )
@@ -320,14 +344,13 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
 @pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
 @pytest.mark.parametrize("contents", ['{"trim_timeline":"stale"}', "not json"])
 def test_trim_warns_without_failing(basic_project, monkeypatch, capsys, mode, contents):
-    from helpers import patch_probe_media, stub_trim_segments
+    from helpers import capture_media_commands, patch_probe_media, stub_trim_segments
     from vided import trimmer
 
     root = basic_project.root
     patch_probe_media(monkeypatch, trimmer, duration=20)
     stub_trim_segments(monkeypatch, TrimSegment(0, 20))
-    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(trimmer, "run_command", lambda *args, **kwargs: None)
+    capture_media_commands(monkeypatch, trimmer)
     (root / "overlays.json").write_text(contents)
     trimmer.run_trim_plan(
         trimmer.plan_trim(root),

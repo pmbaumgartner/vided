@@ -147,8 +147,8 @@ function setShortcutButton(button, label, shortcut, ariaShortcut, ariaLabel = la
 }
 
 function redactionDisplayInfo(redaction) {
-  const selectedStart = redaction.selected_start_seconds ?? redaction.start ?? resolvedRedaction(redaction).effective_start_seconds;
-  const selectedEnd = redaction.selected_end_seconds ?? redaction.end ?? resolvedRedaction(redaction).effective_end_seconds;
+  const selectedStart = redaction.selected_start_seconds ?? resolvedRedaction(redaction).effective_start_seconds;
+  const selectedEnd = redaction.selected_end_seconds ?? resolvedRedaction(redaction).effective_end_seconds;
   const r = redaction.rect || {};
   return {
     frames: displayFrameRange(selectedStart, selectedEnd),
@@ -447,7 +447,7 @@ function updateFilmstripState() {
       const selectedEntry = activeRedactions.find((entry) => entry.key === state.selectedRedactionId);
       if (selectedEntry) {
         const kind = selectedEntry.key === state.editingRedactionId ? "editing" : "selected";
-        appendThumbOverlay(overlayLayer, selectedEntry.redaction.rect, kind, activeRedactions.length);
+        appendThumbOverlay(overlayLayer, redactionPreviewRect(selectedEntry), kind, activeRedactions.length);
       }
       if (isFrameInDraftRange(time)) {
         appendThumbOverlay(overlayLayer, state.draft.rectVideo, "draft", activeRedactions.length);
@@ -551,7 +551,7 @@ function drawCanvas() {
   }
 
   if (selectedEntry) {
-    drawRedactionOverlay(videoRectToDisplay(selectedEntry.redaction.rect), {
+    drawRedactionOverlay(videoRectToDisplay(redactionPreviewRect(selectedEntry)), {
       selected: true,
       editing: state.editingRedactionId === selectedEntry.key,
     });
@@ -681,7 +681,7 @@ function renderSelectionPanel() {
   const selectedEntry = selectedRedactionEntry();
 
   if (editingEntry) {
-    const info = redactionDisplayInfo(editingEntry.redaction);
+    const info = redactionDisplayInfo({ ...editingEntry.redaction, rect: redactionPreviewRect(editingEntry) });
     title.textContent = `Editing redaction ${editingEntry.index + 1}`;
     details.appendChild(detailRow("Frames", info.frames));
     details.appendChild(detailRow("Time", info.time));
@@ -830,7 +830,7 @@ function startEditRedaction(key) {
   const entry = findRedactionEntry(key);
   if (!entry) return;
   setRedactionSelection(key, key);
-  jumpToTime(entry.redaction.selected_start_seconds ?? entry.redaction.start ?? resolvedRedaction(entry.redaction).effective_start_seconds);
+  jumpToTime(entry.redaction.selected_start_seconds ?? resolvedRedaction(entry.redaction).effective_start_seconds);
 }
 
 function stopEditRedaction() {
@@ -879,18 +879,25 @@ function displayRectFromEdit(point) {
   };
 }
 
+function redactionPreviewRect(entry) {
+  return state.redactionEdit?.key === entry.key
+    ? state.redactionEdit.previewRectVideo
+    : entry.redaction.rect;
+}
+
 function updateRedactionEdit(point) {
   if (!state.redactionEdit) return;
   const entry = findRedactionEntry(state.redactionEdit.key);
   if (!entry) return;
-  entry.redaction.rect = displayRectToVideo(displayRectFromEdit(point));
+  state.redactionEdit.previewRectVideo = displayRectToVideo(displayRectFromEdit(point));
   refreshEditor();
 }
 
 function finishRedactionEdit() {
   if (!state.redactionEdit) return;
   const entry = findRedactionEntry(state.redactionEdit.key);
-  if (entry && !rectsEqual(entry.redaction.rect, state.redactionEdit.startRectVideo)) {
+  if (entry && !rectsEqual(state.redactionEdit.previewRectVideo, state.redactionEdit.startRectVideo)) {
+    entry.redaction.rect = state.redactionEdit.previewRectVideo;
     commitRedactionsChange();
   }
   state.redactionEdit = null;
@@ -914,8 +921,8 @@ function updateDraftStatus() {
     const parts = [];
     if (entry) {
       const redaction = entry.redaction;
-      const selectedStart = redaction.selected_start_seconds ?? redaction.start ?? resolvedRedaction(redaction).effective_start_seconds;
-      const selectedEnd = redaction.selected_end_seconds ?? redaction.end ?? resolvedRedaction(redaction).effective_end_seconds;
+      const selectedStart = redaction.selected_start_seconds ?? resolvedRedaction(redaction).effective_start_seconds;
+      const selectedEnd = redaction.selected_end_seconds ?? resolvedRedaction(redaction).effective_end_seconds;
       parts.push(`Editing ${entry.index + 1}`);
       parts.push(`Frames ${displayFrameRange(selectedStart, selectedEnd)}`);
     } else {
@@ -1044,8 +1051,8 @@ function renderRedactionList() {
     const resolved = resolvedRedaction(redaction);
     const timeRange = effectiveTimeRange(redaction);
     const selectedFrameRange = displayFrameRange(
-      redaction.selected_start_seconds ?? redaction.start ?? resolved.effective_start_seconds,
-      redaction.selected_end_seconds ?? redaction.end ?? resolved.effective_end_seconds,
+      redaction.selected_start_seconds ?? resolved.effective_start_seconds,
+      redaction.selected_end_seconds ?? resolved.effective_end_seconds,
     );
     const effectiveFrameRange = state.resolvedRedactions.has(redaction)
       ? displayFrameRange(resolved.effective_start_seconds, resolved.effective_end_seconds)
@@ -1083,7 +1090,7 @@ function renderRedactionList() {
     const jump = makeIconButton("jump", "Jump to redaction");
     jump.addEventListener("click", (event) => {
       event.stopPropagation();
-      jumpToTime(redaction.selected_start_seconds ?? redaction.start ?? resolved.effective_start_seconds, key);
+      jumpToTime(redaction.selected_start_seconds ?? resolved.effective_start_seconds, key);
     });
 
     const remove = makeIconButton("trash", "Delete redaction", "danger");
@@ -1199,6 +1206,7 @@ els.canvas.addEventListener("mousedown", (event) => {
       handle: editHit.handle,
       startPoint: point,
       startRectVideo: { ...editHit.entry.redaction.rect },
+      previewRectVideo: { ...editHit.entry.redaction.rect },
       startRectDisplay: videoRectToDisplay(editHit.entry.redaction.rect),
     };
     refreshEditor();
@@ -1255,12 +1263,7 @@ for (const [input, field] of [[els.bufferPreInput, "buffer_pre_seconds"], [els.b
     const entry = findRedactionEntry(state.selectedRedactionId);
     if (!entry || !input.reportValidity()) return;
     const redaction = entry.redaction;
-    // Editing timing switches explicit overrides back to selected-times-plus-buffers.
-    redaction.selected_start_seconds ??= redaction.start ?? resolvedRedaction(redaction).effective_start_seconds;
-    redaction.selected_end_seconds ??= redaction.end ?? resolvedRedaction(redaction).effective_end_seconds;
     redaction[field] = Number(input.value);
-    delete redaction.effective_start_seconds;
-    delete redaction.effective_end_seconds;
     state.resolvedRedactions.delete(redaction);
     commitRedactionsChange();
     refreshEditor({ rebuildList: true });
@@ -1359,6 +1362,7 @@ window.addEventListener("keydown", (event) => {
   } else if (event.key === "Enter") {
     event.preventDefault();
     if (state.editingRedactionId) {
+      finishRedactionEdit();
       stopEditRedaction();
     } else {
       saveDraftAsRedaction();

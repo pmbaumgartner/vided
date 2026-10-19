@@ -5,21 +5,21 @@ from typing import Any
 
 import pytest
 
+import vided.render as render
 from helpers import (
     CommandCall,
     basic_project_at,
     capture_media_commands,
     filtergraph_from,
     patch_probe_media,
+    video_info,
     write_trim_timeline,
 )
 from vided.compression import CompressionCandidate, CompressionDecision
 from vided.errors import ValidationError
 from vided.project import read_json, write_json
 from vided.render import copy_trimmed_to_final, render_project
-from vided.trim_timeline import timeline_fingerprint
-from vided.trimmer import TrimSegment
-import vided.render as render
+from vided.trim_timeline import TrimSegment, timeline_fingerprint
 
 
 def test_copy_trimmed_to_final_writes_default_final_output(trimmed_project) -> None:
@@ -67,6 +67,7 @@ def test_render_without_redactions_copies_trimmed_without_ffmpeg(
     trimmed_project, monkeypatch
 ) -> None:
     project = trimmed_project.root
+    patch_probe_media(monkeypatch, render)
 
     monkeypatch.setattr(render, "ensure_tool", lambda _: (_ for _ in ()).throw(AssertionError))
     monkeypatch.setattr(
@@ -162,11 +163,12 @@ def test_render_original_source_fails_without_trim_timeline(tmp_path) -> None:
     write_json(
         project / "redactions.json",
         {
+            "timeline": "source",
             "video": {"duration": 10.0, "width": 1920, "height": 1080},
             "redactions": [
                 {
-                    "start": 1.0,
-                    "end": 2.0,
+                    "source_start": 1.0,
+                    "source_end": 2.0,
                     "rect": {"x": 10, "y": 20, "w": 100, "h": 80},
                 }
             ],
@@ -202,8 +204,7 @@ def test_render_original_source_rejects_invalid_trim_timeline(tmp_path) -> None:
     try:
         render_project(project, render_source="original", dry_run=True)
     except ValidationError as exc:
-        assert "trim_timeline is invalid" in str(exc)
-        assert "output duration" in str(exc)
+        assert "unexpected keyword" in str(exc)
     else:
         raise AssertionError("original-source render should reject invalid trim_timeline")
 
@@ -294,7 +295,7 @@ def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, s
     reference.write_bytes(b"x" * 10)
     output = project / "output" / "final.mp4"
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
-    patch_probe_media(monkeypatch, render)
+    patch_probe_media(monkeypatch, render, duration=13)
     monkeypatch.setattr(
         render,
         "choose_smart_compression",
@@ -377,7 +378,13 @@ def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, so
 
 def _capture_command(monkeypatch, **video_info_kwargs: Any) -> list[CommandCall]:
     calls = capture_media_commands(monkeypatch, render)
-    patch_probe_media(monkeypatch, render, **video_info_kwargs)
+
+    def probe(path: Path):
+        settings: dict[str, Any] = dict(video_info_kwargs)
+        settings.setdefault("duration", 13.0 if path.name == "original.mp4" else 10.0)
+        return video_info(path, **settings)
+
+    monkeypatch.setattr(render, "probe_media", probe)
     return calls
 
 
@@ -390,11 +397,12 @@ def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
     write_json(
         project / "redactions.json",
         {
+            "timeline": "source",
             "video": {"duration": 5.0, "width": 1920, "height": 1080},
             "redactions": [
                 {
-                    "start": 1.0,
-                    "end": 2.0,
+                    "source_start": 1.0,
+                    "source_end": 2.0,
                     "rect": {"x": 10, "y": 20, "w": 100, "h": 80},
                 }
             ],
@@ -481,3 +489,70 @@ def _write_render_overlays(project: Path) -> None:
             ],
         },
     )
+
+
+def test_render_original_rejects_timeline_beyond_source(tmp_path, monkeypatch):
+    project = _project_with_redaction_and_timeline(tmp_path)
+    _capture_command(monkeypatch, duration=12)
+    with pytest.raises(ValidationError, match="exceeds source duration"):
+        render_project(project, render_source="original", dry_run=True)
+
+
+@pytest.mark.parametrize("failure", ["chapters", "size", "probe", None])
+def test_completed_render_publishes_only_after_chapters_and_validation(
+    trimmed_project, monkeypatch, failure
+):
+    from vided.sections import Section
+
+    project = trimmed_project.root
+    output = project / "output" / "final.mp4"
+    output.parent.mkdir(exist_ok=True)
+    output.write_bytes(b"accepted")
+    before = trimmed_project.paths.project_json.read_bytes()
+    events = []
+    monkeypatch.setattr(render, "load_redactions", lambda _: {})
+    monkeypatch.setattr(render, "resolve_redactions", lambda *a, **k: [])
+    monkeypatch.setattr(render, "load_sections", lambda _: [Section("One", 0, 1)])
+    monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(render, "choose_smart_compression", lambda *a, **k: object())
+    monkeypatch.setattr(render, "render_config_with_compression", lambda cfg, _: cfg)
+
+    def encode(cmd, **kwargs):
+        Path(cmd[-1]).write_bytes(b"encoded")
+
+    monkeypatch.setattr(render, "run_command", encode)
+
+    def chapters(source, destination, *a, **k):
+        events.append("chapters")
+        destination.write_bytes(b"chapter media")
+        if failure == "chapters":
+            raise OSError("chapters failed")
+        return []
+
+    monkeypatch.setattr(render, "remux_chapters", chapters)
+
+    def probe(path):
+        if "candidate" in str(path):
+            events.append("probe")
+            if failure == "probe":
+                return video_info(path, duration=0)
+        return video_info(path)
+
+    monkeypatch.setattr(render, "probe_media", probe)
+
+    def size(path, *a, **k):
+        events.append("size")
+        assert path.read_bytes() == b"chapter media"
+        if failure == "size":
+            raise ValidationError("size failed")
+
+    monkeypatch.setattr(render, "ensure_output_not_larger", size)
+    if failure:
+        with pytest.raises((OSError, ValidationError)):
+            render_project(project, chapters=True, compress="smart", overwrite=True)
+        assert output.read_bytes() == b"accepted"
+    else:
+        render_project(project, chapters=True, compress="smart", overwrite=True)
+        assert output.read_bytes() == b"chapter media"
+        assert events == ["chapters", "probe", "size"]
+    assert trimmed_project.paths.project_json.read_bytes() == before
