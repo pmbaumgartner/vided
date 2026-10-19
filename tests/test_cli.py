@@ -394,6 +394,7 @@ def test_render_passes_audio_preset(monkeypatch) -> None:
         "audio_preset": "voice-safe",
         "render_source": "auto",
         "chapters": False,
+        "section_titles": False,
         "compress": "off",
         "compression_priority": "compatibility",
         "max_fps": None,

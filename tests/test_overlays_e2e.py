@@ -9,6 +9,7 @@ import subprocess
 from PIL import Image, ImageChops, ImageStat
 import pytest
 
+from helpers import write_sections
 from vided.ffmpeg import probe_media, run_command
 from vided.project import create_project, read_json, write_json
 from vided.render import RenderSource, render_project
@@ -150,3 +151,42 @@ def test_overlay_pixels_and_duration(
         # Redaction remains effective alongside the overlay (outside its window).
         patch = _frame(rendered, 0.5).crop((10, 10, 70, 70))
         assert max(ImageStat.Stat(patch).mean) < 5
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(("source", "sample"), [("trimmed", None), ("original", 6)])
+def test_section_titles_pixels_and_duration(
+    tmp_path: Path,
+    realistic_short_fixture: Path,
+    require_tools: Callable[..., None],
+    source: RenderSource,
+    sample: float | None,
+) -> None:
+    require_tools("ffmpeg", "ffprobe")
+    project = tmp_path / "project"
+    create_project(realistic_short_fixture, project, copy_input=False)
+    plan = replace(plan_trim(project), segments=[TrimSegment(2, 8)])
+    run_trim_plan(plan, overwrite=True)
+    baseline = render_project(
+        project, output=Path("output/baseline.mp4"), render_source=source
+    ).path
+    write_sections(project, [{"title": "NASA", "start": 0}, {"title": "Universe", "start": 5}])
+    rendered = render_project(
+        project,
+        output=Path("output/sections.mp4"),
+        render_source=source,
+        section_titles=True,
+        sample_duration=sample,
+    ).path
+    assert probe_media(rendered).duration == pytest.approx(6, abs=0.2)
+    assert _difference(_frame(baseline, 4.5), _frame(rendered, 4.5)) < 3
+    for index, seconds in [(1, 0.5), (2, 5.5)]:
+        with Image.open(project / f"work/overlays/{index:02d}.png") as badge:
+            bounds = badge.getchannel("A").getbbox()
+        assert bounds is not None
+        assert (
+            _difference(
+                _frame(baseline, seconds).crop(bounds), _frame(rendered, seconds).crop(bounds)
+            )
+            > 5
+        )

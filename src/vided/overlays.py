@@ -18,6 +18,7 @@ from .output_document import (
     warn_stale_document,
 )
 from .project import load_project, project_paths
+from .sections import Section
 from .time_ranges import parse_timestamp
 from .trim_timeline import (
     TrimTimelineSegment,
@@ -181,9 +182,29 @@ def _warn_overlays(overlays: list[Overlay], cfg: dict[str, Any], speech: list[fl
             )
 
 
-def load_overlays(project: Path) -> list[Overlay]:
-    """Load overlays.json, applying defaults/clipping and emitting advisory warnings."""
-    document = validate_envelope(read_document(project / "overlays.json"), "overlays.json")
+def section_overlays(sections: list[Section], *, font: Path | None = None) -> list[Overlay]:
+    """Build default four-second lower-thirds on the output timeline."""
+    return [
+        Overlay(
+            "lower-third",
+            section.title,
+            section.start,
+            min(section.start + 4, sections[-1].end),
+            position="bottom-left",
+            font=font,
+        )
+        for section in sections
+    ]
+
+
+def load_overlays(project: Path, *, sections: list[Section] | None = None) -> list[Overlay]:
+    """Load and merge overlays, applying defaults/clipping and advisory warnings."""
+    path = project / "overlays.json"
+    document = (
+        validate_envelope(read_document(path), "overlays.json")
+        if path.exists() or sections is None
+        else {"overlays": []}
+    )
     if set(document) - {"schema_version", "timeline", "trim_timeline", "font", "overlays"}:
         raise ValidationError("overlays.json has unknown keys")
     raw = document.get("overlays")
@@ -194,12 +215,18 @@ def load_overlays(project: Path) -> list[Overlay]:
     if not isinstance(timeline, dict):
         raise ValidationError("Run vided trim before defining output overlays")
     segments = parse_trim_timeline_segments(timeline.get("segments"))
-    validate_fingerprint(document, timeline, STALE_OVERLAYS)
+    if path.exists():
+        validate_fingerprint(document, timeline, STALE_OVERLAYS)
     font = _font_path(project, document)
     overlays = [
         _parse_overlay(item, index, segments[-1].output_end, font)
         for index, item in enumerate(raw, 1)
     ]
+    if sections:
+        generated = section_overlays(sections, font=font)
+        if any(overlay.type == "title" and overlay.start == 0 for overlay in overlays):
+            generated = generated[1:]
+        overlays.extend(generated)
     if overlays:
         width, height = _video_dimensions(cfg)
         for index, overlay in enumerate(overlays, 1):
@@ -217,9 +244,10 @@ def _video_dimensions(cfg: dict[str, Any]) -> tuple[int, int]:
     return width, height
 
 
-def render_overlays(project: Path) -> list[Path]:
-    """Validate and write full-frame RGBA PNGs to work/overlays/01.png, etc."""
-    overlays = load_overlays(project)
+def render_overlays(project: Path, *, overlays: list[Overlay] | None = None) -> list[Path]:
+    """Write validated overlays as full-frame RGBA PNGs to work/overlays/01.png, etc."""
+    if overlays is None:
+        overlays = load_overlays(project)
     if not overlays:
         return []
     width, height = _video_dimensions(load_project(project))

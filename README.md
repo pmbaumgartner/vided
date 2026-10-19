@@ -296,6 +296,11 @@ Pillow writes full-frame RGBA images to `work/overlays/NN.png`. Overlays fade in
 and appear after redactions, before compression scaling/fps. CLI previews are not
 yet wired up.
 
+Use `vided render my-video --section-titles` to burn in validated `sections.json`
+titles as four-second dark, bottom-left lower-thirds, including sample renders.
+No `overlays.json` is required. When present, its font is used and its overlays
+are merged; a title starting at 0 suppresses the first section's lower-third.
+
 ## Advanced Flags
 
 Render from the original input and trim timeline instead of `work/trimmed.mp4`.

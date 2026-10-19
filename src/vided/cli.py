@@ -365,6 +365,11 @@ def render(
         StoreTrue,
         Parameter(help="Embed validated sections.json as MP4 chapters (full renders only)."),
     ] = False,
+    section_titles: Annotated[
+        bool,
+        StoreTrue,
+        Parameter(help="Show validated sections.json titles as lower-thirds (including samples)."),
+    ] = False,
     compress: CompressionMode = "off",
     compression_priority: Annotated[
         CompressionPriority,
@@ -399,6 +404,7 @@ def render(
         audio_preset=audio_preset,
         render_source=render_source,
         chapters=chapters,
+        section_titles=section_titles,
         compress=compress,
         compression_priority=compression_priority,
         max_fps=max_fps,

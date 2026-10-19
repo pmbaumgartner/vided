@@ -193,6 +193,13 @@ for 0.25 seconds, appear after redactions and before compression scaling/fps, an
 work with trimmed/original sources, audio presets, and sample renders. They do not
 extend video duration. CLI previews are not yet integrated.
 
+Use `vided render project-dir --section-titles` to add four-second dark,
+bottom-left lower-thirds from validated `sections.json`, including sample renders.
+This works without `overlays.json`; when present, its font is inherited and its
+overlays are merged before fit checks and warnings. A title at output time 0
+suppresses the first section's lower-third. Titles are clipped at the output end;
+missing, invalid, or stale sections fail before rendering.
+
 ## Redaction contract
 
 `redactions.json.defaults` is authoritative for buffers and style. Selected times

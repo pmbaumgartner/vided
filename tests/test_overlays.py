@@ -9,6 +9,7 @@ import pytest
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, render_overlays
 from vided.project import project_paths, read_json, write_json
+from vided.sections import Section
 from vided.trim_timeline import timeline_fingerprint
 from vided.trimmer import TrimSegment, build_trim_timeline
 
@@ -173,11 +174,17 @@ def test_custom_font_resolved_and_loadable(overlay_project, absolute):
     change_document(
         overlay_project, font=str(target if absolute else target.relative_to(overlay_project))
     )
-    overlays = load_overlays(overlay_project)
+    overlays = load_overlays(
+        overlay_project, sections=[Section("Intro", 0, 10), Section("Ending", 10, 20)]
+    )
+    assert [o.text for o in overlays] == ["Universe\nNASA", "Light-years", "Ending"]
     assert all(o.font == target.resolve() for o in overlays)
     for overlay in overlays:
         layout = fit_overlay(overlay, 1280, 720)
-        assert all(Path(block.font.path) == target.resolve() for block in layout.blocks)
+        for block in layout.blocks:
+            assert isinstance(block.font, ImageFont.FreeTypeFont)
+            assert isinstance(block.font.path, str)
+            assert Path(block.font.path) == target.resolve()
     assert len(render_overlays(overlay_project)) == 2
 
 

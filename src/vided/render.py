@@ -101,6 +101,7 @@ def render_project(
     audio_preset: str | None = None,
     render_source: RenderSource = "auto",
     chapters: bool = False,
+    section_titles: bool = False,
     compress: CompressionMode = "off",
     compression_priority: CompressionPriority = "compatibility",
     max_fps: float | None = None,
@@ -119,11 +120,20 @@ def render_project(
 
     cfg = load_project(project_root)
     p = project_paths(project_root, config=cfg)
-    chapter_sections = load_sections(project_root) if chapters and sample_duration is None else None
+    sections = (
+        load_sections(project_root)
+        if section_titles or (chapters and sample_duration is None)
+        else None
+    )
+    chapter_sections = sections if chapters and sample_duration is None else None
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
     redaction_data = load_redactions(project_root)
     redactions = resolve_redactions(redaction_data)
-    overlays = load_overlays(p.root) if (p.root / "overlays.json").exists() else []
+    overlays = (
+        load_overlays(p.root, sections=sections if section_titles else None)
+        if section_titles or (p.root / "overlays.json").exists()
+        else []
+    )
     overlay_paths = [
         p.work_dir / "overlays" / f"{index:02d}.png" for index in range(1, len(overlays) + 1)
     ]
@@ -219,7 +229,7 @@ def render_project(
     reference = source if compression_decision is not None else None
 
     if overlays and not dry_run:
-        overlay_paths = render_overlays(p.root)
+        overlay_paths = render_overlays(p.root, overlays=overlays)
 
     if render_source == "original":
         rendered, command = _render_one_pass(
