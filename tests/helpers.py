@@ -7,9 +7,16 @@ from pathlib import Path
 from typing import Any
 
 import vided.trimmer as trimmer_module
+from vided.trim_timeline import timeline_fingerprint
 from vided.ffmpeg import VideoInfo
-from vided.project import ProjectPaths, project_paths, write_json
-from vided.trimmer import TrimOptions, TrimSegment, build_trim_command, plan_trim
+from vided.project import ProjectPaths, project_paths, read_json, write_json
+from vided.trimmer import (
+    TrimOptions,
+    TrimSegment,
+    build_trim_command,
+    build_trim_timeline,
+    plan_trim,
+)
 
 
 @dataclass(frozen=True)
@@ -206,3 +213,39 @@ def _deep_update(target: dict[str, Any], updates: Mapping[str, Any]) -> None:
             _deep_update(existing, value)
         else:
             target[key] = value
+
+
+@dataclass(frozen=True)
+class CommandCall:
+    command: list[str]
+    dry_run: bool
+
+
+def capture_media_commands(monkeypatch: Any, module: Any) -> list[CommandCall]:
+    calls: list[CommandCall] = []
+    monkeypatch.setattr(module, "ensure_tool", lambda _: "ffmpeg")
+
+    def run_command(command: list[str], *, dry_run: bool = False) -> None:
+        calls.append(CommandCall(command=list(command), dry_run=dry_run))
+
+    monkeypatch.setattr(module, "run_command", run_command)
+    return calls
+
+
+def write_trim_timeline(project: Path, segments: Sequence[TrimSegment]) -> None:
+    config = read_json(project / "project.json")
+    config["trim_timeline"] = build_trim_timeline(list(segments))
+    write_json(project / "project.json", config)
+
+
+def write_sections(project: Path, sections: Sequence[Mapping[str, Any]]) -> None:
+    config = read_json(project / "project.json")
+    write_json(
+        project / "sections.json",
+        {
+            "schema_version": 1,
+            "timeline": "output",
+            "trim_timeline": timeline_fingerprint(config["trim_timeline"]),
+            "sections": list(sections),
+        },
+    )

@@ -11,6 +11,15 @@ from vided.skill_installer import (
 )
 
 
+@pytest.fixture
+def installed_claude_skill(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    destination = skill_destination("claude")
+    destination.parent.mkdir(parents=True)
+    destination.write_text("existing\n", encoding="utf-8")
+    return destination
+
+
 def test_skill_destination_uses_agent_personal_directories(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -43,13 +52,8 @@ def test_install_skill_writes_packaged_skill(
     assert result.path.read_text(encoding="utf-8") == load_packaged_skill()
 
 
-def test_install_skill_refuses_existing_without_overwrite(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    destination = skill_destination("claude")
-    destination.parent.mkdir(parents=True)
-    destination.write_text("existing\n", encoding="utf-8")
+def test_install_skill_refuses_existing_without_overwrite(installed_claude_skill: Path) -> None:
+    destination = installed_claude_skill
 
     with pytest.raises(FileExistsError, match="Use --overwrite"):
         install_skill("claude")
@@ -57,11 +61,8 @@ def test_install_skill_refuses_existing_without_overwrite(
     assert destination.read_text(encoding="utf-8") == "existing\n"
 
 
-def test_install_skill_overwrites_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    destination = skill_destination("claude")
-    destination.parent.mkdir(parents=True)
-    destination.write_text("existing\n", encoding="utf-8")
+def test_install_skill_overwrites_existing(installed_claude_skill: Path) -> None:
+    destination = installed_claude_skill
 
     install_skill("claude", overwrite=True)
 

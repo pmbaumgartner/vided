@@ -73,6 +73,12 @@ def basic_project(tmp_path: Path) -> BasicProject:
 
 
 @pytest.fixture
+def trimmed_project(basic_project: BasicProject) -> BasicProject:
+    basic_project.paths.trimmed.write_bytes(b"trimmed video")
+    return basic_project
+
+
+@pytest.fixture
 def require_tools() -> Callable[..., None]:
     def _require(*names: str) -> None:
         for name in names:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from PIL import Image
 
 from helpers import BasicProject, video_info
@@ -167,14 +169,15 @@ def test_render_contact_sheet_refuses_existing_output(basic_project: BasicProjec
         raise AssertionError("existing contact sheet should fail without overwrite")
 
 
-def test_render_contact_sheet_extracts_from_final_video(
-    basic_project: BasicProject, monkeypatch
+@pytest.mark.parametrize("source", [None, "final"], ids=["preview-default", "final"])
+def test_render_contact_sheet_extracts_from_selected_video(
+    basic_project: BasicProject, monkeypatch, source
 ) -> None:
     project = basic_project.root
     p = basic_project.paths
-    p.output_dir.mkdir()
-    final = p.output_dir / "final.mp4"
-    final.write_bytes(b"final")
+    video = p.trimmed if source is None else p.output_dir / "final.mp4"
+    video.parent.mkdir(parents=True, exist_ok=True)
+    video.write_bytes(b"trimmed" if source is None else b"final")
     write_json(
         p.redactions_json,
         {
@@ -203,55 +206,14 @@ def test_render_contact_sheet_extracts_from_final_video(
 
     monkeypatch.setattr(contact_sheet, "run_command", fake_run_command)
 
-    output = render_contact_sheet(project, source="final", overwrite=True)
+    kwargs = {} if source is None else {"source": source}
+    output = render_contact_sheet(project, overwrite=True, **kwargs)
 
-    assert output == p.output_dir / "contact-sheet.jpg"
+    expected_name = "contact-sheet-preview.jpg" if source is None else "contact-sheet.jpg"
+    assert output == p.output_dir / expected_name
     assert output.exists()
     assert [cmd[cmd.index("-ss") + 1] for cmd, _ in calls] == ["0.000000", "1.000000"]
-    assert all(str(final) in cmd for cmd, _ in calls)
-    assert all(kwargs == {"dry_run": False} for _, kwargs in calls)
-
-
-def test_render_contact_sheet_preview_extracts_from_trimmed_video(
-    basic_project: BasicProject, monkeypatch
-) -> None:
-    project = basic_project.root
-    p = basic_project.paths
-    p.trimmed.write_bytes(b"trimmed")
-    write_json(
-        p.redactions_json,
-        {
-            "video": {"duration": 2.0, "width": 20, "height": 10},
-            "redactions": [
-                {
-                    "id": "r1",
-                    "effective_start_seconds": 0.0,
-                    "effective_end_seconds": 0.5,
-                    "rect": {"x": 1, "y": 1, "w": 4, "h": 4},
-                }
-            ],
-        },
-    )
-    calls: list[tuple[list[str], dict[str, object]]] = []
-
-    monkeypatch.setattr(contact_sheet, "ensure_tool", lambda tool: f"/usr/bin/{tool}")
-    monkeypatch.setattr(contact_sheet, "probe_media", lambda path: video_info(path, duration=2.0))
-
-    def fake_run_command(cmd: list[str], **kwargs: object) -> object:
-        calls.append((cmd, kwargs))
-        frame_path = Path(cmd[-1])
-        frame_path.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (20, 10), (10, 20, 30)).save(frame_path)
-        return object()
-
-    monkeypatch.setattr(contact_sheet, "run_command", fake_run_command)
-
-    output = render_contact_sheet(project, overwrite=True)
-
-    assert output == p.output_dir / "contact-sheet-preview.jpg"
-    assert output.exists()
-    assert [cmd[cmd.index("-ss") + 1] for cmd, _ in calls] == ["0.000000", "1.000000"]
-    assert all(str(p.trimmed) in cmd for cmd, _ in calls)
+    assert all(str(video) in cmd for cmd, _ in calls)
     assert all(kwargs == {"dry_run": False} for _, kwargs in calls)
 
 

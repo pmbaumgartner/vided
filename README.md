@@ -214,8 +214,8 @@ This writes `work/transcript.json` (source times) and `work/transcript.md`
 (output times). Existing transcripts require `--overwrite`. The default `fast`
 profile uses 60-second chunks; `low-memory` uses 20-second chunks. Both use the
 same int8 model; performance and memory vary by machine and recording, and
-neither promises better accuracy. A successful full trim (`vided trim` or Python
-`run_trim_plan`) refreshes the Markdown from the saved JSON using the new timeline,
+neither promises better accuracy. A successful full `vided trim` refreshes the
+Markdown from the saved JSON using the new timeline,
 without running the model or requiring the `transcribe` extra. Dry runs and samples
 leave it unchanged.
 

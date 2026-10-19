@@ -5,36 +5,10 @@ from typing import Any
 
 import pytest
 
-from helpers import basic_project_at, patch_probe_media
+from helpers import capture_media_commands, patch_probe_media, write_trim_timeline
 import vided.audio_preview as audio_preview
 from vided.project import read_json, write_json
-from vided.trimmer import TrimSegment, build_trim_timeline
-
-
-def _capture_audio_preview_command(monkeypatch) -> dict[str, Any]:
-    calls: dict[str, Any] = {}
-
-    monkeypatch.setattr(audio_preview, "ensure_tool", lambda _: "ffmpeg")
-
-    def fake_run_command(cmd: list[str], *, dry_run: bool = False):
-        calls["cmd"] = cmd
-        calls["dry_run"] = dry_run
-
-    monkeypatch.setattr(audio_preview, "run_command", fake_run_command)
-    return calls
-
-
-def _project_with_trimmed_video(tmp_path: Path, monkeypatch, *, duration: float = 30.0):
-    project = basic_project_at(tmp_path / "project").root
-    (project / "work" / "trimmed.mp4").write_bytes(b"video")
-    patch_probe_media(monkeypatch, audio_preview, duration=duration)
-    return project
-
-
-def _write_trim_timeline(project: Path, segments: list[TrimSegment]) -> None:
-    cfg = read_json(project / "project.json")
-    cfg["trim_timeline"] = build_trim_timeline(segments)
-    write_json(project / "project.json", cfg)
+from vided.trimmer import TrimSegment
 
 
 def _write_raw_trim_timeline(project: Path, segments: list[dict[str, Any]]) -> None:
@@ -44,10 +18,11 @@ def _write_raw_trim_timeline(project: Path, segments: list[dict[str, Any]]) -> N
 
 
 def test_audio_preview_defaults_to_longest_normal_unmuted_segment_start(
-    tmp_path, monkeypatch
+    trimmed_project, monkeypatch
 ) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=30.0)
-    _write_trim_timeline(
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=30.0)
+    write_trim_timeline(
         project,
         [
             TrimSegment(start=0.0, end=5.0),
@@ -55,7 +30,7 @@ def test_audio_preview_defaults_to_longest_normal_unmuted_segment_start(
             TrimSegment(start=13.0, end=33.0),
         ],
     )
-    calls = _capture_audio_preview_command(monkeypatch)
+    calls = capture_media_commands(monkeypatch, audio_preview)
 
     result = audio_preview.render_audio_preview(
         project,
@@ -65,7 +40,8 @@ def test_audio_preview_defaults_to_longest_normal_unmuted_segment_start(
     )
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert result.path == project / "output" / "audio-preview-voice-safe-6s.mp4"
     assert result.dry_run is True
     assert result.wrote_files is False
@@ -74,10 +50,11 @@ def test_audio_preview_defaults_to_longest_normal_unmuted_segment_start(
     assert cmd[cmd.index("-af") + 1] == audio_preview.audio_filter_for_preset("voice-safe")
 
 
-def test_audio_preview_caps_auto_duration_to_selected_segment(tmp_path, monkeypatch) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=30.0)
-    _write_trim_timeline(project, [TrimSegment(start=0.0, end=6.0)])
-    calls = _capture_audio_preview_command(monkeypatch)
+def test_audio_preview_caps_auto_duration_to_selected_segment(trimmed_project, monkeypatch) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=30.0)
+    write_trim_timeline(project, [TrimSegment(start=0.0, end=6.0)])
+    calls = capture_media_commands(monkeypatch, audio_preview)
 
     result = audio_preview.render_audio_preview(
         project,
@@ -87,14 +64,18 @@ def test_audio_preview_caps_auto_duration_to_selected_segment(tmp_path, monkeypa
     )
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd[cmd.index("-ss") + 1] == "0"
     assert cmd[cmd.index("-t") + 1] == "6"
 
 
-def test_audio_preview_manual_start_defaults_to_fifteen_seconds(tmp_path, monkeypatch) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=30.0)
-    calls = _capture_audio_preview_command(monkeypatch)
+def test_audio_preview_manual_start_defaults_to_fifteen_seconds(
+    trimmed_project, monkeypatch
+) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=30.0)
+    calls = capture_media_commands(monkeypatch, audio_preview)
 
     result = audio_preview.render_audio_preview(
         project,
@@ -104,30 +85,36 @@ def test_audio_preview_manual_start_defaults_to_fifteen_seconds(tmp_path, monkey
     )
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd[cmd.index("-ss") + 1] == "2.5"
     assert cmd[cmd.index("-t") + 1] == "15"
 
 
 def test_audio_preview_falls_back_when_no_normal_unmuted_segment(
-    tmp_path, monkeypatch, capsys
+    trimmed_project, monkeypatch, capsys
 ) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=30.0)
-    _write_trim_timeline(project, [TrimSegment(start=0.0, end=8.0, speed=8.0, mute_audio=True)])
-    calls = _capture_audio_preview_command(monkeypatch)
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=30.0)
+    write_trim_timeline(project, [TrimSegment(start=0.0, end=8.0, speed=8.0, mute_audio=True)])
+    calls = capture_media_commands(monkeypatch, audio_preview)
 
     result = audio_preview.render_audio_preview(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd[cmd.index("-ss") + 1] == "0"
     assert cmd[cmd.index("-t") + 1] == "15"
     assert "no normal-speed audio segment found" in capsys.readouterr().err
 
 
-def test_audio_preview_reconstructs_missing_timeline_from_trim_plan(tmp_path, monkeypatch) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=20.0)
-    calls = _capture_audio_preview_command(monkeypatch)
+def test_audio_preview_reconstructs_missing_timeline_from_trim_plan(
+    trimmed_project, monkeypatch
+) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=20.0)
+    calls = capture_media_commands(monkeypatch, audio_preview)
     monkeypatch.setattr(
         audio_preview,
         "plan_trim",
@@ -141,13 +128,17 @@ def test_audio_preview_reconstructs_missing_timeline_from_trim_plan(tmp_path, mo
     result = audio_preview.render_audio_preview(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd[cmd.index("-ss") + 1] == "3"
     assert cmd[cmd.index("-t") + 1] == "8"
 
 
-def test_audio_preview_reconstructs_invalid_timeline_from_trim_plan(tmp_path, monkeypatch) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=20.0)
+def test_audio_preview_reconstructs_invalid_timeline_from_trim_plan(
+    trimmed_project, monkeypatch
+) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=20.0)
     _write_raw_trim_timeline(
         project,
         [
@@ -161,7 +152,7 @@ def test_audio_preview_reconstructs_invalid_timeline_from_trim_plan(tmp_path, mo
             }
         ],
     )
-    calls = _capture_audio_preview_command(monkeypatch)
+    calls = capture_media_commands(monkeypatch, audio_preview)
     monkeypatch.setattr(
         audio_preview,
         "plan_trim",
@@ -175,13 +166,15 @@ def test_audio_preview_reconstructs_invalid_timeline_from_trim_plan(tmp_path, mo
     result = audio_preview.render_audio_preview(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd[cmd.index("-ss") + 1] == "3"
     assert cmd[cmd.index("-t") + 1] == "8"
 
 
-def test_audio_preview_rejects_invalid_manual_start(tmp_path, monkeypatch) -> None:
-    project = _project_with_trimmed_video(tmp_path, monkeypatch, duration=10.0)
+def test_audio_preview_rejects_invalid_manual_start(trimmed_project, monkeypatch) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, audio_preview, duration=10.0)
 
     with pytest.raises(ValueError, match="start must be before"):
         audio_preview.render_audio_preview(

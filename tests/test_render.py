@@ -5,18 +5,24 @@ from typing import Any
 
 import pytest
 
-from helpers import basic_project_at, filtergraph_from, patch_probe_media
+from helpers import (
+    CommandCall,
+    basic_project_at,
+    capture_media_commands,
+    filtergraph_from,
+    patch_probe_media,
+    write_trim_timeline,
+)
 from vided.compression import CompressionCandidate, CompressionDecision
 from vided.errors import ValidationError
 from vided.project import read_json, write_json
 from vided.render import copy_trimmed_to_final, render_project
+from vided.trimmer import TrimSegment
 import vided.render as render
 
 
-def test_copy_trimmed_to_final_writes_default_final_output(tmp_path) -> None:
-    project = basic_project_at(tmp_path / "project").root
-    trimmed = project / "work" / "trimmed.mp4"
-    trimmed.write_bytes(b"trimmed video")
+def test_copy_trimmed_to_final_writes_default_final_output(trimmed_project) -> None:
+    project = trimmed_project.root
 
     output = copy_trimmed_to_final(project)
 
@@ -24,10 +30,8 @@ def test_copy_trimmed_to_final_writes_default_final_output(tmp_path) -> None:
     assert output.read_bytes() == b"trimmed video"
 
 
-def test_copy_trimmed_to_final_respects_custom_output(tmp_path) -> None:
-    project = basic_project_at(tmp_path / "project").root
-    trimmed = project / "work" / "trimmed.mp4"
-    trimmed.write_bytes(b"trimmed video")
+def test_copy_trimmed_to_final_respects_custom_output(trimmed_project) -> None:
+    project = trimmed_project.root
 
     output = copy_trimmed_to_final(project, output=Path("output/auto-edited.mp4"))
 
@@ -35,10 +39,8 @@ def test_copy_trimmed_to_final_respects_custom_output(tmp_path) -> None:
     assert output.read_bytes() == b"trimmed video"
 
 
-def test_copy_trimmed_to_final_refuses_existing_output_without_overwrite(tmp_path) -> None:
-    project = basic_project_at(tmp_path / "project").root
-    trimmed = project / "work" / "trimmed.mp4"
-    trimmed.write_bytes(b"trimmed video")
+def test_copy_trimmed_to_final_refuses_existing_output_without_overwrite(trimmed_project) -> None:
+    project = trimmed_project.root
     output = project / "output" / "final.mp4"
     output.parent.mkdir()
     output.write_bytes(b"existing")
@@ -60,10 +62,10 @@ def test_copy_trimmed_to_final_dry_run_does_not_require_trimmed_video(tmp_path) 
     assert not output.exists()
 
 
-def test_render_without_redactions_copies_trimmed_without_ffmpeg(tmp_path, monkeypatch) -> None:
-    project = basic_project_at(tmp_path / "project").root
-    trimmed = project / "work" / "trimmed.mp4"
-    trimmed.write_bytes(b"trimmed video")
+def test_render_without_redactions_copies_trimmed_without_ffmpeg(
+    trimmed_project, monkeypatch
+) -> None:
+    project = trimmed_project.root
 
     monkeypatch.setattr(render, "ensure_tool", lambda _: (_ for _ in ()).throw(AssertionError))
     monkeypatch.setattr(
@@ -86,7 +88,7 @@ def test_render_auto_uses_trimmed_path_when_redactions_exist(tmp_path, monkeypat
     result = render_project(project, dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "work" / "trimmed.mp4") in cmd
@@ -103,7 +105,7 @@ def test_render_original_source_uses_original_when_trim_timeline_is_available(
     result = render_project(project, render_source="original", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "input" / "original.mp4") in cmd
@@ -123,27 +125,13 @@ def test_render_original_source_uses_original_when_trim_timeline_is_available(
 
 def test_render_original_source_works_without_redactions(tmp_path, monkeypatch) -> None:
     project = basic_project_at(tmp_path / "project").root
-    cfg = read_json(project / "project.json")
-    cfg["trim_timeline"] = {
-        "schema_version": 1,
-        "segments": [
-            {
-                "source_start": 0.0,
-                "source_end": 10.0,
-                "output_start": 0.0,
-                "output_end": 10.0,
-                "speed": 1.0,
-                "mute_audio": False,
-            }
-        ],
-    }
-    write_json(project / "project.json", cfg)
+    write_trim_timeline(project, [TrimSegment(0.0, 10.0)])
     calls = _capture_command(monkeypatch)
 
     result = render_project(project, render_source="original", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "input" / "original.mp4") in cmd
@@ -160,7 +148,7 @@ def test_render_trimmed_source_bypasses_original_source(tmp_path, monkeypatch) -
     result = render_project(project, render_source="trimmed", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "work" / "trimmed.mp4") in cmd
@@ -232,7 +220,7 @@ def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch, source) -
     result = render_project(project, render_source=source, compress="smart", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
@@ -251,7 +239,7 @@ def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, monkeypatc
 
     result = render_project(project, compress="smart", dry_run=True)
 
-    assert result.command == calls["cmd"]
+    assert result.command == calls[0].command
     assert result.command is not None
     graph = filtergraph_from(result.command)
     assert "fps=fps" not in graph
@@ -279,7 +267,7 @@ def test_render_sample_writes_sample_path_and_estimate(
     )
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
     assert cmd is not None
     suffix = "smart" if compress == "smart" else "current"
     assert result.path == project / "output" / f"final-sample-{suffix}.mp4"
@@ -386,39 +374,18 @@ def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, so
     assert {p: p.read_bytes() for p in preserved} == before
 
 
-def _capture_command(monkeypatch, **video_info_kwargs: Any) -> dict[str, Any]:
-    calls: dict[str, Any] = {}
-    monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(render, "run_command", lambda cmd, dry_run=False: calls.update(cmd=cmd))
+def _capture_command(monkeypatch, **video_info_kwargs: Any) -> list[CommandCall]:
+    calls = capture_media_commands(monkeypatch, render)
     patch_probe_media(monkeypatch, render, **video_info_kwargs)
     return calls
 
 
 def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
     project = basic_project_at(tmp_path / "project").root
-    cfg = read_json(project / "project.json")
-    cfg["trim_timeline"] = {
-        "schema_version": 1,
-        "segments": [
-            {
-                "source_start": 0.0,
-                "source_end": 4.0,
-                "output_start": 0.0,
-                "output_end": 4.0,
-                "speed": 1.0,
-                "mute_audio": False,
-            },
-            {
-                "source_start": 5.0,
-                "source_end": 13.0,
-                "output_start": 4.0,
-                "output_end": 5.0,
-                "speed": 8.0,
-                "mute_audio": True,
-            },
-        ],
-    }
-    write_json(project / "project.json", cfg)
+    write_trim_timeline(
+        project,
+        [TrimSegment(0.0, 4.0), TrimSegment(5.0, 13.0, speed=8.0, mute_audio=True)],
+    )
     write_json(
         project / "redactions.json",
         {

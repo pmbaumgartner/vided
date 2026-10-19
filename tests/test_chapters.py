@@ -6,29 +6,22 @@ import subprocess
 
 import pytest
 
-from helpers import basic_project_at, patch_probe_media
+from helpers import basic_project_at, patch_probe_media, write_sections
 from vided import chapters, cli
 from vided.errors import ValidationError
 from vided.project import read_json, write_json
 import vided.render as render
 from vided.sections import Section, load_sections
-from vided.trim_timeline import timeline_fingerprint
 from vided.trimmer import TrimSegment, build_trim_timeline
 
 
 def _write_sections(project: Path) -> None:
-    timeline = read_json(project / "project.json")["trim_timeline"]
-    write_json(
-        project / "sections.json",
-        {
-            "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(timeline),
-            "sections": [
-                {"title": "Intro = setup; #1 \\ path", "start": 0},
-                {"title": "Ending", "start": 3.17},
-            ],
-        },
+    write_sections(
+        project,
+        [
+            {"title": "Intro = setup; #1 \\ path", "start": 0},
+            {"title": "Ending", "start": 3.17},
+        ],
     )
 
 

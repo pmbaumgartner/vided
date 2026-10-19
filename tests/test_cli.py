@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -14,6 +15,18 @@ from vided._version import get_version
 from vided.skill_installer import SkillInstallResult
 
 
+@pytest.fixture
+def trim_cli_stubs(monkeypatch):
+    plan = object()
+    plan_trim = Mock(return_value=plan)
+    run_trim_plan = Mock(
+        return_value=SimpleNamespace(path=Path("project-dir/work/trimmed.mp4"), sample=None)
+    )
+    monkeypatch.setattr(cli, "plan_trim", plan_trim)
+    monkeypatch.setattr(cli, "run_trim_plan", run_trim_plan)
+    return SimpleNamespace(plan=plan, plan_trim=plan_trim, run_trim_plan=run_trim_plan)
+
+
 def test_default_project_dir_is_derived_from_source_filename() -> None:
     assert cli._default_project_dir(Path("Meeting Recording (Final)_v2.mov")) == Path(
         "meeting-recording-final-v2"
@@ -21,36 +34,24 @@ def test_default_project_dir_is_derived_from_source_filename() -> None:
 
 
 def test_init_uses_derived_project_dir_when_only_source_is_given(monkeypatch) -> None:
-    calls = {}
+    create_project = Mock(return_value={"original_path": "input/original.mp4"})
 
-    def fake_create_project(source: Path, root: Path, **kwargs) -> dict[str, str]:
-        calls["source"] = source
-        calls["root"] = root
-        calls["kwargs"] = kwargs
-        return {"original_path": "input/original.mp4"}
-
-    monkeypatch.setattr(cli, "create_project", fake_create_project)
+    monkeypatch.setattr(cli, "create_project", create_project)
 
     assert cli.main(["init", "Meeting Recording.mov"]) == 0
-    assert calls["source"] == Path("Meeting Recording.mov")
-    assert calls["root"] == Path("meeting-recording")
-    assert calls["kwargs"]["copy_input"] is True
+    assert create_project.call_args.args[0] == Path("Meeting Recording.mov")
+    assert create_project.call_args.args[1] == Path("meeting-recording")
+    assert create_project.call_args.kwargs["copy_input"] is True
 
 
 def test_init_accepts_explicit_output_dir_option(monkeypatch, capsys) -> None:
-    calls = {}
+    create_project = Mock(return_value={"original_path": "input/original.mp4"})
 
-    def fake_create_project(source: Path, root: Path, **kwargs) -> dict[str, str]:
-        calls["source"] = source
-        calls["root"] = root
-        calls["kwargs"] = kwargs
-        return {"original_path": "input/original.mp4"}
-
-    monkeypatch.setattr(cli, "create_project", fake_create_project)
+    monkeypatch.setattr(cli, "create_project", create_project)
 
     assert cli.main(["init", "input.mp4", "--output-dir", "custom-project"]) == 0
-    assert calls["source"] == Path("input.mp4")
-    assert calls["root"] == Path("custom-project")
+    assert create_project.call_args.args[0] == Path("input.mp4")
+    assert create_project.call_args.args[1] == Path("custom-project")
     output = capsys.readouterr().out
     assert "Next: uvx vided trim <project>" in output
     assert "uv run vided" not in output
@@ -205,23 +206,7 @@ def test_sample_output_requires_duration_before_work(
     assert after == before
 
 
-def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
-    calls = {}
-    plan = object()
-
-    def fake_plan_trim(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return plan
-
-    def fake_run_trim_plan(trim_plan, **kwargs):
-        calls["plan"] = trim_plan
-        calls["run_kwargs"] = kwargs
-        return SimpleNamespace(path=Path("project-dir/work/trimmed.mp4"), sample=None)
-
-    monkeypatch.setattr(cli, "plan_trim", fake_plan_trim)
-    monkeypatch.setattr(cli, "run_trim_plan", fake_run_trim_plan)
-
+def test_trim_passes_detector_and_vad_options(trim_cli_stubs) -> None:
     assert (
         cli.main(
             [
@@ -250,8 +235,8 @@ def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
         )
         == 0
     )
-    assert calls["project"] == Path("project-dir")
-    options = calls["kwargs"]["options"]
+    assert trim_cli_stubs.plan_trim.call_args.args[0] == Path("project-dir")
+    options = trim_cli_stubs.plan_trim.call_args.kwargs["options"]
     assert options.detector == "vad"
     assert options.vad.threshold == 0.4
     assert options.vad.min_speech_duration_ms == 200
@@ -262,16 +247,16 @@ def test_trim_passes_detector_and_vad_options(monkeypatch) -> None:
     assert options.speed_indicator_corner == "bottom-right"
     assert options.speed_indicator_style == "light"
     assert options.speed_indicator_min_display_seconds == 1.25
-    assert calls["kwargs"]["allow_vad_detection"] is True
-    assert calls["kwargs"]["compress"] == "off"
-    assert calls["kwargs"]["compression_priority"] == "compatibility"
-    assert calls["kwargs"]["max_fps"] is None
-    assert calls["plan"] is plan
-    assert calls["run_kwargs"]["overwrite"] is False
-    assert calls["run_kwargs"]["dry_run"] is False
-    assert calls["run_kwargs"]["allow_larger"] is False
-    assert calls["run_kwargs"]["sample_duration"] is None
-    assert calls["run_kwargs"]["sample_output"] is None
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["allow_vad_detection"] is True
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["compress"] == "off"
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["compression_priority"] == "compatibility"
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["max_fps"] is None
+    assert trim_cli_stubs.run_trim_plan.call_args.args[0] is trim_cli_stubs.plan
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs["overwrite"] is False
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs["dry_run"] is False
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs["allow_larger"] is False
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs["sample_duration"] is None
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs["sample_output"] is None
 
 
 def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch) -> None:
@@ -323,28 +308,10 @@ def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch)
     assert "[00:00:03.0] Hello." in markdown
 
 
-def test_trim_can_publish_final_video(monkeypatch, capsys) -> None:
-    calls = {}
-    plan = object()
+def test_trim_can_publish_final_video(trim_cli_stubs, monkeypatch, capsys) -> None:
+    copy_trimmed_to_final = Mock(return_value=Path("project-dir/output/auto-edited.mp4"))
 
-    def fake_plan_trim(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return plan
-
-    def fake_run_trim_plan(trim_plan, **kwargs):
-        calls["plan"] = trim_plan
-        calls["run_kwargs"] = kwargs
-        return SimpleNamespace(path=Path("project-dir/work/trimmed.mp4"), sample=None)
-
-    def fake_copy_trimmed_to_final(project: Path, **kwargs) -> Path:
-        calls["final_project"] = project
-        calls["final_kwargs"] = kwargs
-        return Path("project-dir/output/auto-edited.mp4")
-
-    monkeypatch.setattr(cli, "plan_trim", fake_plan_trim)
-    monkeypatch.setattr(cli, "run_trim_plan", fake_run_trim_plan)
-    monkeypatch.setattr(cli, "copy_trimmed_to_final", fake_copy_trimmed_to_final)
+    monkeypatch.setattr(cli, "copy_trimmed_to_final", copy_trimmed_to_final)
 
     assert (
         cli.main(
@@ -359,18 +326,18 @@ def test_trim_can_publish_final_video(monkeypatch, capsys) -> None:
         )
         == 0
     )
-    assert calls["project"] == Path("project-dir")
-    assert calls["kwargs"]["allow_vad_detection"] is False
-    assert calls["plan"] is plan
-    assert calls["run_kwargs"] == {
+    assert trim_cli_stubs.plan_trim.call_args.args[0] == Path("project-dir")
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["allow_vad_detection"] is False
+    assert trim_cli_stubs.run_trim_plan.call_args.args[0] is trim_cli_stubs.plan
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs == {
         "overwrite": True,
         "dry_run": True,
         "allow_larger": False,
         "sample_duration": None,
         "sample_output": None,
     }
-    assert calls["final_project"] == Path("project-dir")
-    assert calls["final_kwargs"] == {
+    assert copy_trimmed_to_final.call_args.args[0] == Path("project-dir")
+    assert copy_trimmed_to_final.call_args.kwargs == {
         "source": Path("project-dir/work/trimmed.mp4"),
         "output": Path("output/auto-edited.mp4"),
         "overwrite": True,
@@ -379,26 +346,15 @@ def test_trim_can_publish_final_video(monkeypatch, capsys) -> None:
     assert "Final video: project-dir/output/auto-edited.mp4" in capsys.readouterr().out
 
 
-def test_trim_passes_sample_options(monkeypatch, capsys) -> None:
-    calls = {}
-    plan = object()
+def test_trim_passes_sample_options(trim_cli_stubs, capsys) -> None:
     sample = SimpleNamespace(
         sample_size_bytes=1024,
         estimated_full_size_bytes=4096,
     )
 
-    def fake_plan_trim(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return plan
-
-    def fake_run_trim_plan(trim_plan, **kwargs):
-        calls["plan"] = trim_plan
-        calls["run_kwargs"] = kwargs
-        return SimpleNamespace(path=Path("project-dir/output/trim-sample.mp4"), sample=sample)
-
-    monkeypatch.setattr(cli, "plan_trim", fake_plan_trim)
-    monkeypatch.setattr(cli, "run_trim_plan", fake_run_trim_plan)
+    trim_cli_stubs.run_trim_plan.return_value = SimpleNamespace(
+        path=Path("project-dir/output/trim-sample.mp4"), sample=sample
+    )
 
     assert (
         cli.main(
@@ -415,7 +371,7 @@ def test_trim_passes_sample_options(monkeypatch, capsys) -> None:
         )
         == 0
     )
-    assert calls["run_kwargs"] == {
+    assert trim_cli_stubs.run_trim_plan.call_args.kwargs == {
         "overwrite": True,
         "dry_run": False,
         "allow_larger": True,
@@ -426,18 +382,15 @@ def test_trim_passes_sample_options(monkeypatch, capsys) -> None:
 
 
 def test_render_passes_audio_preset(monkeypatch) -> None:
-    calls = {}
+    render_project = Mock(
+        return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
+    )
 
-    def fake_render_project(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return SimpleNamespace(path=project / "output" / "final.mp4", sample=None)
-
-    monkeypatch.setattr(cli, "render_project", fake_render_project)
+    monkeypatch.setattr(cli, "render_project", render_project)
 
     assert cli.main(["render", "project-dir", "--audio-preset", "voice-safe"]) == 0
-    assert calls["project"] == Path("project-dir")
-    assert calls["kwargs"] == {
+    assert render_project.call_args.args[0] == Path("project-dir")
+    assert render_project.call_args.kwargs == {
         "audio_preset": "voice-safe",
         "render_source": "auto",
         "chapters": False,
@@ -454,14 +407,11 @@ def test_render_passes_audio_preset(monkeypatch) -> None:
 
 
 def test_render_passes_render_source(monkeypatch) -> None:
-    calls = {}
+    render_project = Mock(
+        return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
+    )
 
-    def fake_render_project(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return SimpleNamespace(path=project / "output" / "final.mp4", sample=None)
-
-    monkeypatch.setattr(cli, "render_project", fake_render_project)
+    monkeypatch.setattr(cli, "render_project", render_project)
 
     assert (
         cli.main(
@@ -474,20 +424,17 @@ def test_render_passes_render_source(monkeypatch) -> None:
         )
         == 0
     )
-    assert calls["kwargs"]["render_source"] == "original"
-    assert calls["kwargs"]["compress"] == "off"
-    assert calls["kwargs"]["allow_larger"] is False
+    assert render_project.call_args.kwargs["render_source"] == "original"
+    assert render_project.call_args.kwargs["compress"] == "off"
+    assert render_project.call_args.kwargs["allow_larger"] is False
 
 
 def test_render_passes_smart_compression_options(monkeypatch) -> None:
-    calls = {}
+    render_project = Mock(
+        return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
+    )
 
-    def fake_render_project(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return SimpleNamespace(path=project / "output" / "final.mp4", sample=None)
-
-    monkeypatch.setattr(cli, "render_project", fake_render_project)
+    monkeypatch.setattr(cli, "render_project", render_project)
 
     assert (
         cli.main(
@@ -504,25 +451,12 @@ def test_render_passes_smart_compression_options(monkeypatch) -> None:
         )
         == 0
     )
-    assert calls["kwargs"]["compress"] == "smart"
-    assert calls["kwargs"]["compression_priority"] == "size"
-    assert calls["kwargs"]["max_fps"] == 24.0
+    assert render_project.call_args.kwargs["compress"] == "smart"
+    assert render_project.call_args.kwargs["compression_priority"] == "size"
+    assert render_project.call_args.kwargs["max_fps"] == 24.0
 
 
-def test_trim_passes_smart_compression_options(monkeypatch) -> None:
-    calls = {}
-
-    def fake_plan_trim(project: Path, **kwargs):
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return object()
-
-    def fake_run_trim_plan(trim_plan, **kwargs):
-        return SimpleNamespace(path=Path("project-dir/work/trimmed.mp4"), sample=None)
-
-    monkeypatch.setattr(cli, "plan_trim", fake_plan_trim)
-    monkeypatch.setattr(cli, "run_trim_plan", fake_run_trim_plan)
-
+def test_trim_passes_smart_compression_options(trim_cli_stubs) -> None:
     assert (
         cli.main(
             [
@@ -538,9 +472,9 @@ def test_trim_passes_smart_compression_options(monkeypatch) -> None:
         )
         == 0
     )
-    assert calls["kwargs"]["compress"] == "smart"
-    assert calls["kwargs"]["compression_priority"] == "size"
-    assert calls["kwargs"]["max_fps"] == 24.0
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["compress"] == "smart"
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["compression_priority"] == "size"
+    assert trim_cli_stubs.plan_trim.call_args.kwargs["max_fps"] == 24.0
 
 
 def test_render_sample_prints_sample_estimate(monkeypatch, capsys) -> None:
@@ -576,18 +510,13 @@ def test_render_sample_prints_sample_estimate(monkeypatch, capsys) -> None:
 
 
 def test_contact_sheet_defaults_to_preview_source(monkeypatch) -> None:
-    calls = {}
+    render_contact_sheet = Mock(return_value=Path("project-dir/output/contact-sheet-preview.jpg"))
 
-    def fake_render_contact_sheet(project: Path, **kwargs) -> Path:
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return project / "output" / "contact-sheet-preview.jpg"
-
-    monkeypatch.setattr(cli, "render_contact_sheet", fake_render_contact_sheet)
+    monkeypatch.setattr(cli, "render_contact_sheet", render_contact_sheet)
 
     assert cli.main(["contact-sheet", "project-dir"]) == 0
-    assert calls["project"] == Path("project-dir")
-    assert calls["kwargs"] == {
+    assert render_contact_sheet.call_args.args[0] == Path("project-dir")
+    assert render_contact_sheet.call_args.kwargs == {
         "source": "preview",
         "final_video": None,
         "output": None,
@@ -597,14 +526,9 @@ def test_contact_sheet_defaults_to_preview_source(monkeypatch) -> None:
 
 
 def test_contact_sheet_passes_final_source_options(monkeypatch) -> None:
-    calls = {}
+    render_contact_sheet = Mock(return_value=Path("project-dir/output/sheet.png"))
 
-    def fake_render_contact_sheet(project: Path, **kwargs) -> Path:
-        calls["project"] = project
-        calls["kwargs"] = kwargs
-        return project / "output" / "sheet.png"
-
-    monkeypatch.setattr(cli, "render_contact_sheet", fake_render_contact_sheet)
+    monkeypatch.setattr(cli, "render_contact_sheet", render_contact_sheet)
 
     assert (
         cli.main(
@@ -623,8 +547,8 @@ def test_contact_sheet_passes_final_source_options(monkeypatch) -> None:
         )
         == 0
     )
-    assert calls["project"] == Path("project-dir")
-    assert calls["kwargs"] == {
+    assert render_contact_sheet.call_args.args[0] == Path("project-dir")
+    assert render_contact_sheet.call_args.kwargs == {
         "source": "final",
         "final_video": Path("output/custom-final.mp4"),
         "output": Path("output/sheet.png"),

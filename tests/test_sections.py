@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import pytest
 
+from helpers import write_sections
+
 from vided import cli
 from vided.errors import ValidationError
 from vided.project import project_paths, read_json, write_json
@@ -14,17 +16,12 @@ from vided.trimmer import TrimSegment, build_trim_timeline
 def section_project(tmp_path):
     timeline = build_trim_timeline([TrimSegment(0, 120)])
     write_json(tmp_path / "project.json", {"trim_timeline": timeline})
-    write_json(
-        tmp_path / "sections.json",
-        {
-            "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(timeline),
-            "sections": [
-                {"title": "Introduction", "start": "00:00:00.0"},
-                {"title": "Token setup", "start": 102.0},
-            ],
-        },
+    write_sections(
+        tmp_path,
+        [
+            {"title": "Introduction", "start": "00:00:00.0"},
+            {"title": "Token setup", "start": 102.0},
+        ],
     )
     return tmp_path
 

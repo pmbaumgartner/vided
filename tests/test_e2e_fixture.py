@@ -96,9 +96,9 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
             method="PUT",
         )
         with urlopen(request, timeout=5) as response:
-            assert len(json.loads(response.read().decode("utf-8"))["redactions"]) == 3
+            assert json.loads(response.read().decode("utf-8"))["redactions"] == payload
 
-        redactions = _read_json(f"{base_url}/api/redactions")
+        redactions = _read_json(f"{base_url}/api/redactions")["redactions"]
         assert [redaction["id"] for redaction in redactions["redactions"]] == [
             "e2e-redaction-early",
             "e2e-redaction-middle",

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
 
-from helpers import basic_project_at, filtergraph_from, patch_probe_media
+from helpers import capture_media_commands, filtergraph_from, patch_probe_media
 from vided.audio_presets import audio_filter_for_preset
 from vided.ffmpeg import (
     audio_config_args,
@@ -17,40 +16,29 @@ from vided.project import write_json
 import vided.render as render
 
 
-def _capture_render_command(monkeypatch, *, has_audio: bool = True) -> dict[str, Any]:
-    calls: dict[str, Any] = {}
-    monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(render, "run_command", lambda cmd, dry_run=False: calls.update(cmd=cmd))
-    patch_probe_media(monkeypatch, render, has_audio=has_audio)
-    return calls
-
-
-def _project_with_trimmed_video(tmp_path: Path) -> Path:
-    project = basic_project_at(tmp_path / "project").root
-    (project / "work" / "trimmed.mp4").write_bytes(b"video")
-    return project
-
-
-def test_render_audio_preset_none_uses_copy_fast_path(tmp_path, monkeypatch) -> None:
-    project = _project_with_trimmed_video(tmp_path)
-    calls = _capture_render_command(monkeypatch)
+def test_render_audio_preset_none_uses_copy_fast_path(trimmed_project, monkeypatch) -> None:
+    project = trimmed_project.root
+    calls = capture_media_commands(monkeypatch, render)
+    patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="none", dry_run=True)
 
     assert result.command is None
-    assert calls == {}
+    assert calls == []
 
 
 def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
-    tmp_path, monkeypatch
+    trimmed_project, monkeypatch
 ) -> None:
-    project = _project_with_trimmed_video(tmp_path)
-    calls = _capture_render_command(monkeypatch)
+    project = trimmed_project.root
+    calls = capture_media_commands(monkeypatch, render)
+    patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd is not None
     assert "-filter_complex" not in cmd
     assert cmd[cmd.index("-map") + 1] == "0:v:0"
@@ -60,9 +48,9 @@ def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
 
 
 def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
-    tmp_path, monkeypatch
+    trimmed_project, monkeypatch
 ) -> None:
-    project = _project_with_trimmed_video(tmp_path)
+    project = trimmed_project.root
     write_json(
         project / "redactions.json",
         {
@@ -77,12 +65,14 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
             ],
         },
     )
-    calls = _capture_render_command(monkeypatch)
+    calls = capture_media_commands(monkeypatch, render)
+    patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="voice-safe", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert "drawbox" in graph
@@ -92,15 +82,17 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
 
 
 def test_render_audio_preset_warns_and_renders_video_only_without_audio(
-    tmp_path, monkeypatch, capsys
+    trimmed_project, monkeypatch, capsys
 ) -> None:
-    project = _project_with_trimmed_video(tmp_path)
-    calls = _capture_render_command(monkeypatch, has_audio=False)
+    project = trimmed_project.root
+    calls = capture_media_commands(monkeypatch, render)
+    patch_probe_media(monkeypatch, render, has_audio=False)
 
     result = render.render_project(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls["cmd"]
+    assert cmd == calls[0].command
+    assert calls[0].dry_run is True
     assert cmd is not None
     assert "-c:a" not in cmd
     assert "audio preset requested but trimmed video has no audio stream" in capsys.readouterr().err

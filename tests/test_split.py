@@ -4,10 +4,11 @@ from pathlib import Path
 
 import pytest
 
+from helpers import write_sections
+
 from vided import cli, split
 from vided.project import project_paths, read_json, write_json
 from vided.sections import load_sections
-from vided.trim_timeline import timeline_fingerprint
 from vided.trimmer import TrimSegment, build_trim_timeline
 
 
@@ -44,17 +45,12 @@ def split_project(tmp_path):
             },
         },
     )
-    write_json(
-        tmp_path / "sections.json",
-        {
-            "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(timeline),
-            "sections": [
-                {"title": "Intro", "start": 0},
-                {"title": "Intro", "start": 10.125},
-            ],
-        },
+    write_sections(
+        tmp_path,
+        [
+            {"title": "Intro", "start": 0},
+            {"title": "Intro", "start": 10.125},
+        ],
     )
     final = tmp_path / "output" / "final.mp4"
     final.parent.mkdir()
@@ -181,19 +177,13 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
         default.parent.mkdir(parents=True, exist_ok=True)
         default.write_bytes(b"older unusable final video")
     assert cli.main(render_args) == 0
-    timeline = read_json(project / "project.json")["trim_timeline"]
-    write_json(
-        project / "sections.json",
-        {
-            "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(timeline),
-            "sections": [
-                {"title": "Introduction", "start": 0},
-                {"title": "Middle", "start": 3.17},
-                {"title": "Ending", "start": 9.61},
-            ],
-        },
+    write_sections(
+        project,
+        [
+            {"title": "Introduction", "start": 0},
+            {"title": "Middle", "start": 3.17},
+            {"title": "Ending", "start": 9.61},
+        ],
     )
     assert cli.main(split_args) == 0
     outputs = sorted((project_paths(project).output_dir / "sections").glob("*.mp4"))

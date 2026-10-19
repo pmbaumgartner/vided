@@ -293,7 +293,8 @@ uvx vided doctor
 ## Agent Guidance
 
 - Prefer the README and `uvx vided <command> --help` over guessing flags or file layout.
-- Treat Vided as a CLI tool, not as a Python library dependency.
+- Treat Vided as a CLI tool, not as a Python library dependency. Python modules
+  are internal implementation details, not a supported library API.
 - FFmpeg media commands show warnings and errors only; routine encoding logs and progress
   statistics are suppressed.
 - Invalid media settings, time ranges, and redaction geometry are validation errors. Use finite,

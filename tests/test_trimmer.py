@@ -16,10 +16,11 @@ from helpers import (
     stub_trim_segments,
     video_info,
     write_basic_project,
+    write_trim_timeline,
 )
 from vided.errors import ValidationError
 from vided import transcribe, trimmer
-from vided.project import default_project_config, load_project, save_project, write_json
+from vided.project import default_project_config, load_project, write_json
 from vided.trim_timeline import parse_trim_timeline_segments, timeline_fingerprint
 
 
@@ -32,10 +33,8 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     segments = [
         transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
     ]
-    old_timeline = trimmer.build_trim_timeline([trimmer.TrimSegment(start=0.0, end=10.0)])
-    cfg = load_project(project)
-    cfg["trim_timeline"] = old_timeline
-    save_project(project, cfg)
+    write_trim_timeline(project, [trimmer.TrimSegment(start=0.0, end=10.0)])
+    old_timeline = load_project(project)["trim_timeline"]
     write_json(
         paths.transcript_json, {"source_duration": 10.0, "segments": [asdict(s) for s in segments]}
     )

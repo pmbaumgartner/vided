@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 import json
 
 import pytest
 from playwright.sync_api import (
-    Browser,
-    BrowserContext,
     BrowserType,
     Error as PlaywrightError,
     Page,
@@ -18,7 +18,8 @@ from vided.project import read_json, write_json
 from vided.render import render_project
 
 
-def _new_page(browser_type: BrowserType) -> tuple[Browser, BrowserContext, Page]:
+@pytest.fixture
+def browser_page(browser_type: BrowserType) -> Iterator[Page]:
     try:
         browser = browser_type.launch()
     except PlaywrightError as exc:
@@ -29,62 +30,68 @@ def _new_page(browser_type: BrowserType) -> tuple[Browser, BrowserContext, Page]
             )
         raise
 
-    context = browser.new_context(viewport={"width": 1280, "height": 800})
-    page = context.new_page()
-    return browser, context, page
+    try:
+        context = browser.new_context(viewport={"width": 1280, "height": 800})
+        try:
+            yield context.new_page()
+        finally:
+            context.close()
+    finally:
+        browser.close()
+
+
+@contextmanager
+def expect_redactions_saved(page: Page) -> Iterator[None]:
+    with page.expect_response(
+        lambda response: (
+            response.url.endswith("/api/redactions")
+            and response.request.method == "PUT"
+            and response.status == 200
+        )
+    ):
+        yield
+    expect(page.locator("#saveState")).to_have_text("Saved")
 
 
 @pytest.mark.e2e
 @pytest.mark.browser
 def test_short_fixture_browser_workflow_renders_final_output(
-    browser_type: BrowserType,
+    browser_page: Page,
     prepared_e2e_project,
     served_ui,
 ) -> None:
     project = prepared_e2e_project.root
 
     with served_ui(project) as base_url:
-        browser, context, page = _new_page(browser_type)
+        page = browser_page
 
-        try:
-            page.goto(base_url)
-            expect(page.locator("#projectMeta")).to_contain_text("thumbnails")
-            page.wait_for_function(
-                """
-                () => {
-                  const canvas = document.querySelector("#frameCanvas");
-                  return canvas && canvas.width > 0 && canvas.height > 0;
-                }
-                """
-            )
+        page.goto(base_url)
+        expect(page.locator("#projectMeta")).to_contain_text("thumbnails")
+        page.wait_for_function(
+            """
+            () => {
+              const canvas = document.querySelector("#frameCanvas");
+              return canvas && canvas.width > 0 && canvas.height > 0;
+            }
+            """
+        )
 
-            page.locator("#setStartButton").click()
-            canvas = page.locator("#frameCanvas")
-            box = canvas.bounding_box()
-            assert box is not None
-            page.mouse.move(box["x"] + box["width"] * 0.25, box["y"] + box["height"] * 0.25)
-            page.mouse.down()
-            page.mouse.move(box["x"] + box["width"] * 0.65, box["y"] + box["height"] * 0.65)
-            page.mouse.up()
+        page.locator("#setStartButton").click()
+        canvas = page.locator("#frameCanvas")
+        box = canvas.bounding_box()
+        assert box is not None
+        page.mouse.move(box["x"] + box["width"] * 0.25, box["y"] + box["height"] * 0.25)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * 0.65, box["y"] + box["height"] * 0.65)
+        page.mouse.up()
 
-            page.locator("#filmstrip .thumb").nth(1).click()
-            expect(page.locator("#currentFrameLabel")).to_have_text("Frame 2")
-            add_button = page.locator("#saveDraftButton")
-            expect(add_button).to_be_enabled()
-            with page.expect_response(
-                lambda response: (
-                    response.url.endswith("/api/redactions")
-                    and response.request.method == "PUT"
-                    and response.status == 200
-                )
-            ):
-                add_button.click()
-
-            expect(page.locator("#saveState")).to_have_text("Saved")
-            expect(page.locator(".redaction-row")).to_have_count(1)
-        finally:
-            context.close()
-            browser.close()
+        page.locator("#filmstrip .thumb").nth(1).click()
+        expect(page.locator("#currentFrameLabel")).to_have_text("Frame 2")
+        add_button = page.locator("#saveDraftButton")
+        expect(add_button).to_be_enabled()
+        with expect_redactions_saved(page):
+            add_button.click()
+        expect(page.locator(".redaction-row")).to_have_count(1)
 
     redactions = json.loads((project / "redactions.json").read_text(encoding="utf-8"))
     assert len(redactions["redactions"]) == 1
@@ -107,7 +114,7 @@ def test_short_fixture_browser_workflow_renders_final_output(
 @pytest.mark.browser
 @pytest.mark.parametrize("explicit", [False, True])
 def test_buffered_redactions_display_save_reload_and_render_consistently(
-    browser_type: BrowserType, prepared_e2e_project, served_ui, explicit: bool
+    browser_page: Page, prepared_e2e_project, served_ui, explicit: bool
 ) -> None:
     project = prepared_e2e_project.root
     path = project / "redactions.json"
@@ -133,38 +140,27 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
     assert expected in initial_graph
 
     with served_ui(project) as base_url:
-        browser, context, page = _new_page(browser_type)
-        try:
-            page.goto(base_url)
-            time = page.locator(".redaction-time")
-            expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
-            thumbs = page.locator("#filmstrip .thumb")
-            expect(thumbs.nth(3).locator(".thumb-rect-saved")).to_have_count(1)
-            expect(thumbs.nth(0).locator(".thumb-rect-saved")).to_have_count(0)
-            page.reload()
-            expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
-            page.locator(".redaction-row").click()
-            expect(page.locator("#bufferPreInput")).to_have_value("0.5")
-            with page.expect_response(
-                lambda response: (
-                    response.url.endswith("/api/redactions")
-                    and response.request.method == "PUT"
-                    and response.status == 200
-                )
-            ):
-                page.locator("#bufferPreInput").fill("1")
-                page.locator("#bufferPreInput").press("Tab")
-            expect(page.locator("#saveState")).to_have_text("Saved")
-            expect(time).to_have_text("0:01.00 → 0:03.50")
-            page.reload()
-            expect(time).to_have_text("0:01.00 → 0:03.50")
-            saved = read_json(path)["redactions"][0]
-            assert saved["selected_start_seconds"] == 2
-            assert saved["selected_end_seconds"] == 3
-            assert saved["buffer_pre_seconds"] == 1
-        finally:
-            context.close()
-            browser.close()
+        page = browser_page
+        page.goto(base_url)
+        time = page.locator(".redaction-time")
+        expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
+        thumbs = page.locator("#filmstrip .thumb")
+        expect(thumbs.nth(3).locator(".thumb-rect-saved")).to_have_count(1)
+        expect(thumbs.nth(0).locator(".thumb-rect-saved")).to_have_count(0)
+        page.reload()
+        expect(time).to_have_text("0:01.00 → 0:04.00" if explicit else "0:01.50 → 0:03.50")
+        page.locator(".redaction-row").click()
+        expect(page.locator("#bufferPreInput")).to_have_value("0.5")
+        with expect_redactions_saved(page):
+            page.locator("#bufferPreInput").fill("1")
+            page.locator("#bufferPreInput").press("Tab")
+        expect(time).to_have_text("0:01.00 → 0:03.50")
+        page.reload()
+        expect(time).to_have_text("0:01.00 → 0:03.50")
+        saved = read_json(path)["redactions"][0]
+        assert saved["selected_start_seconds"] == 2
+        assert saved["selected_end_seconds"] == 3
+        assert saved["buffer_pre_seconds"] == 1
 
     result = render_project(project, overwrite=True)
     assert probe_media(result.path).duration > 0
@@ -176,7 +172,7 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
 @pytest.mark.e2e
 @pytest.mark.browser
 def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
-    browser_type: BrowserType,
+    browser_page: Page,
     prepared_e2e_project,
     served_ui,
 ) -> None:
@@ -187,7 +183,7 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         return json.loads(document_path.read_text(encoding="utf-8"))
 
     with served_ui(project) as base_url:
-        browser, context, page = _new_page(browser_type)
+        page = browser_page
         puts = []
         page.on(
             "request",
@@ -197,131 +193,120 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
                 else None
             ),
         )
-        try:
-            page.goto(base_url)
-            canvas = page.locator("#frameCanvas")
-            expect(page.locator("#projectMeta")).to_contain_text("thumbnails")
-            page.wait_for_function("document.querySelector('#frameCanvas').width > 0")
-            panel = page.locator("#selectionPanel")
-            status = page.locator("#draftStatus")
-            row = page.locator(".redaction-row")
-            first_thumb = page.locator("#filmstrip .thumb").first
+        page.goto(base_url)
+        canvas = page.locator("#frameCanvas")
+        expect(page.locator("#projectMeta")).to_contain_text("thumbnails")
+        page.wait_for_function("document.querySelector('#frameCanvas').width > 0")
+        panel = page.locator("#selectionPanel")
+        status = page.locator("#draftStatus")
+        row = page.locator(".redaction-row")
+        first_thumb = page.locator("#filmstrip .thumb").first
 
-            def point(x, y):
-                box = canvas.bounding_box()
-                assert box is not None
-                return box["x"] + box["width"] * x, box["y"] + box["height"] * y
+        def point(x, y):
+            box = canvas.bounding_box()
+            assert box is not None
+            return box["x"] + box["width"] * x, box["y"] + box["height"] * y
 
-            def drag(start, end):
-                page.mouse.move(*point(*start))
-                page.mouse.down()
-                page.mouse.move(*point(*end), steps=5)
-                page.mouse.up()
+        def drag(start, end):
+            page.mouse.move(*point(*start))
+            page.mouse.down()
+            page.mouse.move(*point(*end), steps=5)
+            page.mouse.up()
 
-            def saved_action(action):
-                with page.expect_response(
-                    lambda response: (
-                        response.url.endswith("/api/redactions")
-                        and response.request.method == "PUT"
-                        and response.status == 200
-                    )
-                ):
-                    action()
-                expect(page.locator("#saveState")).to_have_text("Saved")
+        def saved_action(action):
+            with expect_redactions_saved(page):
+                action()
 
-            page.locator("#setStartButton").click()
-            drag((0.25, 0.25), (0.55, 0.55))
-            page.locator("#filmstrip .thumb").nth(1).click()
-            saved_action(page.locator("#saveDraftButton").click)
-            baseline = document()["redactions"][0]["rect"]
-            expect(row).to_have_count(1)
-            page.locator("#filmstrip .thumb").first.click()
-            expect(first_thumb.locator(".thumb-rect-saved")).to_have_count(1)
-            unselected_canvas = canvas.screenshot()
+        page.locator("#setStartButton").click()
+        drag((0.25, 0.25), (0.55, 0.55))
+        page.locator("#filmstrip .thumb").nth(1).click()
+        saved_action(page.locator("#saveDraftButton").click)
+        baseline = document()["redactions"][0]["rect"]
+        expect(row).to_have_count(1)
+        page.locator("#filmstrip .thumb").first.click()
+        expect(first_thumb.locator(".thumb-rect-saved")).to_have_count(1)
+        unselected_canvas = canvas.screenshot()
 
-            row.click()
-            expect(panel).to_contain_text("Selected redaction 1")
-            expect(row).to_have_class("redaction-row selected")
-            expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
-            assert canvas.screenshot() != unselected_canvas
-            page.mouse.click(*point(0.85, 0.85))
-            expect(panel).to_have_text("No active selection.")
-            expect(row).to_have_class("redaction-row")
-            expect(status).to_have_text("Ready")
-            expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(0)
-            expect(first_thumb.locator(".thumb-rect-saved")).to_have_count(1)
-            page.keyboard.press("Escape")  # Clear the tiny, unsaved canvas draft.
+        row.click()
+        expect(panel).to_contain_text("Selected redaction 1")
+        expect(row).to_have_class("redaction-row selected")
+        expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
+        assert canvas.screenshot() != unselected_canvas
+        page.mouse.click(*point(0.85, 0.85))
+        expect(panel).to_have_text("No active selection.")
+        expect(row).to_have_class("redaction-row")
+        expect(status).to_have_text("Ready")
+        expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(0)
+        expect(first_thumb.locator(".thumb-rect-saved")).to_have_count(1)
+        page.keyboard.press("Escape")  # Clear the tiny, unsaved canvas draft.
 
-            # A start-only draft survives selecting, editing, and finishing an edit.
-            page.locator("#setStartButton").click()
-            row.click()
-            expect(panel).to_contain_text("Draft redaction")
-            expect(first_thumb).to_have_class("thumb active draft-start")
-            expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
-            row.get_by_role("button", name="Edit redaction", exact=True).click()
-            expect(panel).to_contain_text("Editing redaction 1")
-            expect(status).to_contain_text("Editing 1")
-            expect(first_thumb.locator(".thumb-rect-editing")).to_have_count(1)
-            expect(page.locator("#setStartButton")).to_have_attribute("hidden", "")
-            canvas.scroll_into_view_if_needed()
-            page.mouse.move(*point(0.39, 0.39))
-            page.mouse.move(*point(0.4, 0.4))
-            expect(canvas).to_have_css("cursor", "move")
-            page.get_by_role("button", name="Done editing redaction").click()
-            expect(panel).to_contain_text("Draft redaction")
-            expect(status).to_contain_text("Draw rectangle")
-            expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
-            page.keyboard.press("Escape")
-            expect(panel).to_contain_text("Selected redaction 1")
-            expect(status).to_have_text("Ready")
-            assert len(puts) == 1
+        # A start-only draft survives selecting, editing, and finishing an edit.
+        page.locator("#setStartButton").click()
+        row.click()
+        expect(panel).to_contain_text("Draft redaction")
+        expect(first_thumb).to_have_class("thumb active draft-start")
+        expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
+        row.get_by_role("button", name="Edit redaction", exact=True).click()
+        expect(panel).to_contain_text("Editing redaction 1")
+        expect(status).to_contain_text("Editing 1")
+        expect(first_thumb.locator(".thumb-rect-editing")).to_have_count(1)
+        expect(page.locator("#setStartButton")).to_have_attribute("hidden", "")
+        canvas.scroll_into_view_if_needed()
+        page.mouse.move(*point(0.39, 0.39))
+        page.mouse.move(*point(0.4, 0.4))
+        expect(canvas).to_have_css("cursor", "move")
+        page.get_by_role("button", name="Done editing redaction").click()
+        expect(panel).to_contain_text("Draft redaction")
+        expect(status).to_contain_text("Draw rectangle")
+        expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
+        page.keyboard.press("Escape")
+        expect(panel).to_contain_text("Selected redaction 1")
+        expect(status).to_have_text("Ready")
+        assert len(puts) == 1
 
-            row.get_by_role("button", name="Edit redaction", exact=True).click()
-            saved_action(lambda: drag((0.4, 0.4), (0.5, 0.5)))
-            moved = document()["redactions"][0]["rect"]
-            assert moved["x"] > baseline["x"] and moved["y"] > baseline["y"]
-            assert moved["w"] == baseline["w"] and moved["h"] == baseline["h"]
-            video = document()["video"]
-            corner = (
-                (moved["x"] + moved["w"]) / video["width"],
-                (moved["y"] + moved["h"]) / video["height"],
-            )
-            page.mouse.move(*point(*corner))
-            expect(canvas).to_have_css("cursor", "nwse-resize")
-            saved_action(lambda: drag(corner, (corner[0] + 0.1, corner[1] + 0.1)))
-            resized = document()["redactions"][0]["rect"]
-            assert resized["x"] == moved["x"] and resized["y"] == moved["y"]
-            assert resized["w"] > moved["w"] and resized["h"] > moved["h"]
-            expect(panel).to_contain_text(f"{resized['w']}x{resized['h']}")
-            page.keyboard.press("Escape")
-            expect(panel).to_contain_text("Selected redaction 1")
-            expect(status).to_have_text("Ready")
-            expect(canvas).not_to_have_css("cursor", "nwse-resize")
-            expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
-            assert len(puts) == 3
+        row.get_by_role("button", name="Edit redaction", exact=True).click()
+        saved_action(lambda: drag((0.4, 0.4), (0.5, 0.5)))
+        moved = document()["redactions"][0]["rect"]
+        assert moved["x"] > baseline["x"] and moved["y"] > baseline["y"]
+        assert moved["w"] == baseline["w"] and moved["h"] == baseline["h"]
+        video = document()["video"]
+        corner = (
+            (moved["x"] + moved["w"]) / video["width"],
+            (moved["y"] + moved["h"]) / video["height"],
+        )
+        page.mouse.move(*point(*corner))
+        expect(canvas).to_have_css("cursor", "nwse-resize")
+        saved_action(lambda: drag(corner, (corner[0] + 0.1, corner[1] + 0.1)))
+        resized = document()["redactions"][0]["rect"]
+        assert resized["x"] == moved["x"] and resized["y"] == moved["y"]
+        assert resized["w"] > moved["w"] and resized["h"] > moved["h"]
+        expect(panel).to_contain_text(f"{resized['w']}x{resized['h']}")
+        page.keyboard.press("Escape")
+        expect(panel).to_contain_text("Selected redaction 1")
+        expect(status).to_have_text("Ready")
+        expect(canvas).not_to_have_css("cursor", "nwse-resize")
+        expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
+        assert len(puts) == 3
 
-            page.reload()
-            expect(row).to_have_count(1)
-            expect(panel).to_have_text("No active selection.")
-            assert document()["redactions"][0]["rect"] == resized
-            expect(row).to_contain_text("1")
-            label = row.get_attribute("aria-label")
-            assert label is not None
-            assert f"{resized['w']}×{resized['h']}" in label
-            row.get_by_role("button", name="Edit redaction", exact=True).click()
-            expect(panel).to_contain_text(f"{resized['w']}x{resized['h']}")
-            saved_action(row.get_by_role("button", name="Delete redaction", exact=True).click)
-            expect(row).to_have_count(0)
-            expect(panel).to_have_text("No active selection.")
-            expect(status).to_have_text("Ready")
-            expect(page.locator(".thumb-rect")).to_have_count(0)
-            expect(page.locator("#setStartButton")).to_be_visible()
-            page.mouse.move(*point(0.5, 0.5))
-            expect(canvas).not_to_have_css("cursor", "move")
-            page.reload()
-            expect(page.locator("#redactionList")).to_have_text("No redactions yet.")
-            assert document()["redactions"] == []
-            assert len(puts) == 4
-        finally:
-            context.close()
-            browser.close()
+        page.reload()
+        expect(row).to_have_count(1)
+        expect(panel).to_have_text("No active selection.")
+        assert document()["redactions"][0]["rect"] == resized
+        expect(row).to_contain_text("1")
+        label = row.get_attribute("aria-label")
+        assert label is not None
+        assert f"{resized['w']}×{resized['h']}" in label
+        row.get_by_role("button", name="Edit redaction", exact=True).click()
+        expect(panel).to_contain_text(f"{resized['w']}x{resized['h']}")
+        saved_action(row.get_by_role("button", name="Delete redaction", exact=True).click)
+        expect(row).to_have_count(0)
+        expect(panel).to_have_text("No active selection.")
+        expect(status).to_have_text("Ready")
+        expect(page.locator(".thumb-rect")).to_have_count(0)
+        expect(page.locator("#setStartButton")).to_be_visible()
+        page.mouse.move(*point(0.5, 0.5))
+        expect(canvas).not_to_have_css("cursor", "move")
+        page.reload()
+        expect(page.locator("#redactionList")).to_have_text("No redactions yet.")
+        assert document()["redactions"] == []
+        assert len(puts) == 4

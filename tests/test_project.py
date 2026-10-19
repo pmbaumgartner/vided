@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from helpers import video_info
+from helpers import patch_probe_media
 from vided import project as project_module
 
 
@@ -9,11 +9,7 @@ def test_project_paths_uses_configured_original_extension(tmp_path, monkeypatch)
     source.write_bytes(b"video")
     project_root = tmp_path / "project"
 
-    monkeypatch.setattr(
-        project_module,
-        "probe_media",
-        lambda path: video_info(path, duration=3.0),
-    )
+    patch_probe_media(monkeypatch, project_module, duration=3)
 
     project_module.create_project(source, project_root)
 

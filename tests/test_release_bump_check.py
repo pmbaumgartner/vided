@@ -151,9 +151,9 @@ def release_repo(tmp_path: Path) -> ReleaseRepo:
     return repo
 
 
-def run_check(repo: Path) -> subprocess.CompletedProcess[str]:
+def run_check(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        ["python", str(SCRIPT)],
+        ["python", str(SCRIPT), *args],
         cwd=repo,
         check=False,
         stdout=subprocess.PIPE,
@@ -165,14 +165,7 @@ def run_check(repo: Path) -> subprocess.CompletedProcess[str]:
 def run_ci_check(
     repo: Path, base_ref: str, head_ref: str = "HEAD"
 ) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["python", str(SCRIPT), "--ci", "--base-ref", base_ref, "--head-ref", head_ref],
-        cwd=repo,
-        check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
+    return run_check(repo, "--ci", "--base-ref", base_ref, "--head-ref", head_ref)
 
 
 def test_source_files_require_staged_zerover_bump(release_repo: ReleaseRepo) -> None:
