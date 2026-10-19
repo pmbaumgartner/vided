@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+from io import BytesIO
+from pathlib import Path
+import subprocess
+
+from PIL import Image, ImageChops, ImageStat
+import pytest
+
+from vided.ffmpeg import probe_media, run_command
+from vided.project import create_project, read_json, write_json
+from vided.render import RenderSource, render_project
+from vided.trim_timeline import timeline_fingerprint
+from vided.trimmer import TrimSegment, plan_trim, run_trim_plan
+
+
+def _frame(path: Path, seconds: float) -> Image.Image:
+    result = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            str(seconds),
+            "-i",
+            str(path),
+            "-frames:v",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    with Image.open(BytesIO(result.stdout)) as image:
+        return image.convert("RGB")
+
+
+def _difference(left: Image.Image, right: Image.Image) -> float:
+    return sum(ImageStat.Stat(ImageChops.difference(left, right)).mean) / 3
+
+
+@pytest.mark.e2e
+@pytest.mark.parametrize(
+    ("source", "kind", "preset", "has_audio", "redact"),
+    [
+        ("trimmed", "title", "none", True, False),
+        ("original", "lower-third", "level", True, True),
+        ("trimmed", "lower-third", "voice-safe", False, True),
+        ("original", "title", "none", False, False),
+    ],
+)
+def test_overlay_pixels_and_duration(
+    tmp_path: Path,
+    realistic_short_fixture: Path,
+    require_tools: Callable[..., None],
+    source: RenderSource,
+    kind: str,
+    preset: str,
+    has_audio: bool,
+    redact: bool,
+) -> None:
+    require_tools("ffmpeg", "ffprobe")
+    media = realistic_short_fixture
+    if not has_audio:
+        media = tmp_path / "silent.mp4"
+        run_command(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(realistic_short_fixture),
+                "-map",
+                "0:v:0",
+                "-c:v",
+                "copy",
+                "-an",
+                str(media),
+            ]
+        )
+    project = tmp_path / "project"
+    create_project(media, project, copy_input=False)
+    # Two non-contiguous source ranges ensure overlay times refer to output,
+    # not the original media. Keep real rendering fast and deterministic.
+    plan = replace(plan_trim(project), segments=[TrimSegment(2, 4), TrimSegment(6, 8)])
+    trimmed = run_trim_plan(plan, overwrite=True).path
+    expected_duration = probe_media(trimmed).duration
+    assert expected_duration == pytest.approx(4, abs=0.15)
+    if redact:
+        write_json(
+            project / "redactions.json",
+            {
+                "redactions": [
+                    {
+                        "id": "private",
+                        "start": 0,
+                        "end": 4,
+                        "rect": {"x": 0, "y": 0, "w": 80, "h": 80},
+                        "style": {"type": "solid", "color": "black"},
+                    }
+                ],
+            },
+        )
+    baseline = render_project(
+        project,
+        output=Path("output/baseline.mp4"),
+        audio_preset=preset,
+        render_source=source,
+        overwrite=True,
+    ).path
+    config = read_json(project / "project.json")
+    write_json(
+        project / "overlays.json",
+        {
+            "schema_version": 1,
+            "timeline": "output",
+            "trim_timeline": timeline_fingerprint(config["trim_timeline"]),
+            "overlays": [{"type": kind, "text": "NASA", "start": 1, "duration": 2}],
+        },
+    )
+    rendered = render_project(
+        project,
+        output=Path("output/overlay.mp4"),
+        audio_preset=preset,
+        render_source=source,
+        overwrite=True,
+    ).path
+    info = probe_media(rendered)
+    assert info.duration == pytest.approx(expected_duration, abs=0.2)
+    assert info.has_audio is has_audio
+    # Sample both sides, well away from frame-boundary rounding. Outside
+    # windows allow small H.264 generation loss, but not a lingering overlay.
+    for seconds in (0.5, 3.5):
+        assert _difference(_frame(baseline, seconds), _frame(rendered, seconds)) < 3
+    # Measure where the badge actually paints, rather than diluting a small
+    # lower-third across the entire frame.
+    with Image.open(project / "work/overlays/01.png") as badge:
+        bounds = badge.getchannel("A").getbbox()
+    assert bounds is not None
+    assert _difference(_frame(baseline, 1.5).crop(bounds), _frame(rendered, 1.5).crop(bounds)) > 5
+    if redact:
+        # Redaction remains effective alongside the overlay (outside its window).
+        patch = _frame(rendered, 0.5).crop((10, 10, 70, 70))
+        assert max(ImageStat.Stat(patch).mean) < 5

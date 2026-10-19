@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from .overlays import Overlay
 from .redactions import Redaction
 
 
@@ -11,6 +12,40 @@ def _expr_between(start: float, end: float) -> str:
 
 
 def build_final_filtergraph(
+    redactions: list[Redaction],
+    *,
+    overlays: list[Overlay] | None = None,
+    overlay_input_start: int = 1,
+    input_label: str = "0:v",
+    output_label: str = "vout",
+) -> str:
+    """Composite overlays after redactions, at the pre-compression resolution."""
+    if not overlays:
+        return _build_redaction_filtergraph(
+            redactions, input_label=input_label, output_label=output_label
+        )
+    current = "redacted"
+    parts = [
+        _build_redaction_filtergraph(redactions, input_label=input_label, output_label=current)
+    ]
+    for index, overlay in enumerate(overlays):
+        image_input = overlay_input_start + index
+        out = output_label if index == len(overlays) - 1 else f"composite{index}"
+        parts.append(
+            f"[{image_input}:v]format=rgba,"
+            f"fade=in:st={overlay.start:.6f}:d=0.25:alpha=1,"
+            f"fade=out:st={max(0, overlay.end - 0.25):.6f}:d=0.25:alpha=1[ov{index}]"
+        )
+        # End with the finite main video, including when it has no audio stream.
+        parts.append(
+            f"[{current}][ov{index}]overlay=0:0:eof_action=pass:shortest=1:"
+            f"enable='{_expr_between(overlay.start, overlay.end)}'[{out}]"
+        )
+        current = out
+    return ";\n".join(parts)
+
+
+def _build_redaction_filtergraph(
     redactions: list[Redaction],
     *,
     input_label: str = "0:v",

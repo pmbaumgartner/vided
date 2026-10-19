@@ -1,4 +1,5 @@
 from vided.filtergraph import build_final_filtergraph
+from vided.overlays import Overlay
 from vided.redactions import Rect, Redaction
 
 
@@ -72,3 +73,25 @@ def test_solid_style_uses_safe_color_and_timing() -> None:
     assert "enable='between(t\\,1.000000\\,2.000000)'" in graph
     assert "boxblur" not in graph
     assert "null[vout]" in graph
+
+
+def test_overlays_follow_redactions_with_input_indices_and_windows() -> None:
+    graph = build_final_filtergraph(
+        [
+            Redaction("solid", 1, 2, Rect(0, 0, 100, 80), {"type": "solid"}),
+            Redaction("blur", 1, 2, Rect(0, 0, 100, 80), {}),
+        ],
+        overlays=[Overlay("title", "Title", 1, 3), Overlay("lower-third", "Name", 4, 8)],
+        overlay_input_start=2,
+        input_label="trimv",
+        output_label="done",
+    )
+    assert graph.index("drawbox=") < graph.index("boxblur=") < graph.index("[2:v]")
+    assert "[2:v]format=rgba,fade=in:st=1.000000:d=0.25:alpha=1" in graph
+    assert "fade=out:st=2.750000:d=0.25:alpha=1[ov0]" in graph
+    assert "[redacted][ov0]overlay=0:0:eof_action=pass:shortest=1:" in graph
+    assert "enable='between(t\\,1.000000\\,3.000000)'[composite0]" in graph
+    assert "[3:v]format=rgba,fade=in:st=4.000000:d=0.25:alpha=1" in graph
+    assert "fade=out:st=7.750000:d=0.25:alpha=1[ov1]" in graph
+    assert "[composite0][ov1]overlay=" in graph
+    assert "enable='between(t\\,4.000000\\,8.000000)'[done]" in graph

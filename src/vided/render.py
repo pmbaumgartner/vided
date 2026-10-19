@@ -41,6 +41,7 @@ from .ffmpeg import (
     run_command,
 )
 from .filtergraph import build_final_filtergraph, write_filtergraph
+from .overlays import Overlay, load_overlays, render_overlays
 from .project import load_project, project_paths
 from .redactions import Redaction, load_redactions, resolve_redactions
 from .sections import load_sections
@@ -122,6 +123,10 @@ def render_project(
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
     redaction_data = load_redactions(project_root)
     redactions = resolve_redactions(redaction_data)
+    overlays = load_overlays(p.root) if (p.root / "overlays.json").exists() else []
+    overlay_paths = [
+        p.work_dir / "overlays" / f"{index:02d}.png" for index in range(1, len(overlays) + 1)
+    ]
 
     render_cfg_raw = cfg.get("render", {})
     render_cfg: dict[str, Any] = render_cfg_raw if isinstance(render_cfg_raw, dict) else {}
@@ -155,6 +160,7 @@ def render_project(
     if (
         render_source != "original"
         and not redactions
+        and not overlays
         and audio_filter is None
         and compress == "off"
         and sample_duration is None
@@ -212,12 +218,17 @@ def render_project(
         render_cfg = render_config_with_compression(render_cfg, compression_decision)
     reference = source if compression_decision is not None else None
 
+    if overlays and not dry_run:
+        overlay_paths = render_overlays(p.root)
+
     if render_source == "original":
         rendered, command = _render_one_pass(
             source,
             output,
             segments=segments,
             redactions=redactions,
+            overlays=overlays,
+            overlay_paths=overlay_paths,
             render_cfg=render_cfg,
             audio_filter=audio_filter,
             filtergraph_path=p.work_dir / "filtergraph.txt",
@@ -229,12 +240,14 @@ def render_project(
         )
     else:
         force_video_encode = compression_decision is not None or (
-            sample_duration is not None and not redactions and audio_filter is None
+            sample_duration is not None and not redactions and not overlays and audio_filter is None
         )
         rendered, command = _render_from_trimmed(
             source,
             output,
             redactions=redactions,
+            overlays=overlays,
+            overlay_paths=overlay_paths,
             render_cfg=render_cfg,
             audio_filter=audio_filter,
             filtergraph_path=p.work_dir / "filtergraph.txt",
@@ -261,6 +274,8 @@ def _render_from_trimmed(
     output: Path,
     *,
     redactions: list[Redaction],
+    overlays: list[Overlay],
+    overlay_paths: list[Path],
     render_cfg: dict[str, Any],
     audio_filter: str | None,
     filtergraph_path: Path,
@@ -276,14 +291,18 @@ def _render_from_trimmed(
     if not trimmed.exists():
         raise FileNotFoundError(f"Trimmed video not found: {trimmed}. Run `vided trim` first.")
 
-    graph = build_final_filtergraph(redactions)
+    graph = build_final_filtergraph(redactions, overlays=overlays)
     video_label = "vout"
     graph, video_label = append_output_video_filter(graph, render_cfg, input_label=video_label)
     if not dry_run:
         write_filtergraph(filtergraph_path, graph)
         output.parent.mkdir(parents=True, exist_ok=True)
 
-    base_cmd = [*ffmpeg_base_args(overwrite=overwrite), *ffmpeg_input_args(trimmed)]
+    base_cmd = [
+        *ffmpeg_base_args(overwrite=overwrite),
+        *ffmpeg_input_args(trimmed),
+        *_overlay_input_args(overlay_paths),
+    ]
     if audio_filter is None:
         cmd = [
             *base_cmd,
@@ -304,7 +323,7 @@ def _render_from_trimmed(
                 file=sys.stderr,
             )
 
-        if redactions:
+        if redactions or overlays:
             graph_for_render = graph
             cmd = [
                 *base_cmd,
@@ -349,6 +368,8 @@ def _render_one_pass(
     *,
     segments: list[TrimSegment],
     redactions: list[Redaction],
+    overlays: list[Overlay],
+    overlay_paths: list[Path],
     render_cfg: dict[str, Any],
     audio_filter: str | None,
     filtergraph_path: Path,
@@ -367,13 +388,16 @@ def _render_one_pass(
         video_output_label="trimv",
         audio_output_label="trima",
     )
-    final_graph = build_final_filtergraph(redactions, input_label="trimv", output_label="vout")
+    final_graph = build_final_filtergraph(
+        redactions, overlays=overlays, input_label="trimv", output_label="vout"
+    )
     graph_parts = [trim_graph, final_graph]
     video_label = "vout"
 
     cmd = [
         *ffmpeg_base_args(overwrite=overwrite),
         *ffmpeg_input_args(original),
+        *_overlay_input_args(overlay_paths),
         "-filter_complex",
         "",
         "-map",
@@ -422,6 +446,10 @@ def _render_one_pass(
             dry_run=dry_run,
         )
     return output, cmd
+
+
+def _overlay_input_args(paths: list[Path]) -> list[str]:
+    return [arg for path in paths for arg in ("-loop", "1", "-i", str(path))]
 
 
 def _one_pass_segments(cfg: dict[str, Any], original: Path) -> tuple[list[TrimSegment], str | None]:

@@ -185,10 +185,13 @@ covering audible transcript line/word starts (speech end times are unavailable).
 Loading validates text fit against project video dimensions. Text wraps and shrinks
 (to a 12 px main font minimum): up to three lines per title/subtitle block or two
 per lower-third block. Unfittable text raises an error identifying the overlay.
-Internal Pillow rendering writes full-frame RGBA PNGs to `work/overlays/NN.png`.
+`vided render` automatically loads `overlays.json` when present, validates it, and
+writes full-frame RGBA PNGs to `work/overlays/NN.png` before compositing them.
 Solid titles are opaque, dim titles have a semi-transparent full-frame background,
-and corner banners are transparent outside their rounded box. Video composition
-and CLI previews are not yet integrated; do not promise overlays in final video.
+and corner banners are transparent outside their rounded box. Overlays fade in/out
+for 0.25 seconds, appear after redactions and before compression scaling/fps, and
+work with trimmed/original sources, audio presets, and sample renders. They do not
+extend video duration. CLI previews are not yet integrated.
 
 ## Redaction contract
 

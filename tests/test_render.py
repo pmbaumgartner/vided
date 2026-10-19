@@ -17,6 +17,7 @@ from vided.compression import CompressionCandidate, CompressionDecision
 from vided.errors import ValidationError
 from vided.project import read_json, write_json
 from vided.render import copy_trimmed_to_final, render_project
+from vided.trim_timeline import timeline_fingerprint
 from vided.trimmer import TrimSegment
 import vided.render as render
 
@@ -405,3 +406,78 @@ def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
 def test_render_rejects_invalid_source_before_loading_project(tmp_path) -> None:
     with pytest.raises(ValidationError, match="render source"):
         render_project(tmp_path, render_source="invalid")  # ty: ignore[invalid-argument-type]
+
+
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+@pytest.mark.parametrize("audio_preset", [None, "voice-safe"])
+@pytest.mark.parametrize("has_audio", [True, False])
+@pytest.mark.parametrize("with_redaction", [True, False])
+def test_render_overlays_map_video_and_audio(
+    tmp_path, monkeypatch, source, audio_preset, has_audio, with_redaction
+) -> None:
+    project = _project_with_redaction_and_timeline(tmp_path)
+    if not with_redaction:
+        (project / "redactions.json").unlink()
+    (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
+    _write_render_overlays(project)
+    _capture_command(monkeypatch, has_audio=has_audio)
+
+    result = render_project(project, render_source=source, audio_preset=audio_preset, dry_run=True)
+
+    cmd = result.command
+    assert cmd is not None
+    assert cmd.count("-i") == 3
+    assert cmd.count("-loop") == 2
+    assert str(project / "work/overlays/01.png") in cmd
+    assert str(project / "work/overlays/02.png") in cmd
+    assert cmd[cmd.index("-c:v") + 1] == "libx264"
+    graph = filtergraph_from(cmd)
+    assert "[1:v]format=rgba" in graph
+    assert "[2:v]format=rgba" in graph
+    assert cmd[cmd.index("-map") + 1] == "[vout]"
+    if audio_preset and has_audio:
+        assert "[aout]" in cmd
+        assert "[0:a]" in graph if source == "trimmed" else "[trima]" in graph
+    elif source == "original" and has_audio:
+        assert "[trima]" in cmd
+    elif source == "trimmed" and audio_preset is None:
+        assert "0:a?" in cmd
+    assert not (project / "work/overlays").exists()
+    assert not (project / "work/filtergraph.txt").exists()
+
+
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+def test_render_overlay_samples_keep_compositing_before_compression(
+    tmp_path, monkeypatch, source
+) -> None:
+    project = _project_with_redaction_and_timeline(tmp_path)
+    (project / "work/trimmed.mp4").write_bytes(b"trimmed")
+    _write_render_overlays(project)
+    _capture_command(monkeypatch)
+
+    result = render_project(
+        project, render_source=source, sample_duration=2, compress="smart", dry_run=True
+    )
+    assert result.command is not None
+    graph = filtergraph_from(result.command)
+    assert graph.index("[2:v]format=rgba") < graph.index("fps=fps=30")
+    assert "[voutfps]" in result.command
+    assert result.command[result.command.index("-t") + 1] == "2"
+
+
+def _write_render_overlays(project: Path) -> None:
+    cfg = read_json(project / "project.json")
+    cfg["video"] = {"width": 1920, "height": 1080}
+    write_json(project / "project.json", cfg)
+    write_json(
+        project / "overlays.json",
+        {
+            "schema_version": 1,
+            "timeline": "output",
+            "trim_timeline": timeline_fingerprint(cfg["trim_timeline"]),
+            "overlays": [
+                {"type": "title", "text": "Title", "start": 0, "duration": 2},
+                {"type": "lower-third", "text": "Name", "start": 2, "duration": 2},
+            ],
+        },
+    )
