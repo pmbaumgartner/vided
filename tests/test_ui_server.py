@@ -191,6 +191,24 @@ def test_output_inverse_boundaries_and_geometry_roundtrip() -> None:
     saved = _source_document(view, source, project)
     assert saved["redactions"][0]["source_end"] == 4
 
+    # A newly drawn selection uses the later side of the cut and traverses
+    # the sped-up segment. Reloading must show the exact authored interval.
+    view["redactions"] = [
+        {
+            "id": "new",
+            "selected_start_seconds": 2,
+            "selected_end_seconds": 4,
+            "rect": {"w": 3, "h": 3},
+        }
+    ]
+    saved = _source_document(view, source, project)
+    assert (saved["redactions"][0]["source_start"], saved["redactions"][0]["source_end"]) == (
+        8,
+        12,
+    )
+    reloaded = _redaction_payload(saved, project)["redactions"]["redactions"][0]
+    assert (reloaded["selected_start_seconds"], reloaded["selected_end_seconds"]) == (2, 4)
+
 
 def test_frames_reuse_requires_timeline_fingerprint(basic_project, monkeypatch) -> None:
     from vided.trim_timeline import timeline_fingerprint

@@ -665,6 +665,9 @@ def test_trim_failed_candidate_preserves_accepted_media_and_timeline(
         ([(0, 5, 1)], [(0, 8, 1)], True),
         ([(0, 5, 1)], [(0, 5, 2)], False),
         ([(0, 5, 1)], [(1, 4, 1)], False),
+        # Equal output duration can still restore previously unseen source.
+        ([(0, 5, 1)], [(3, 8, 1)], True),
+        ([(0, 2, 1), (4, 6, 1)], [(0, 6, 1)], True),
     ],
 )
 def test_restored_notice_compares_source_coverage(
@@ -714,6 +717,7 @@ def test_restored_notice_only_after_accepted_full_trim(basic_project, monkeypatc
             assert result.path.read_bytes() == b"completed"
     captured = capsys.readouterr()
     assert ("Restored 6.00s" in captured.out) is (mode == "full")
+    assert (f"vided ui {project}" in captured.out) is (mode == "full")
     assert ("derived metadata refresh failed" in captured.err) is (mode == "full")
     if mode != "full":
         assert basic_project.paths.project_json.read_bytes() == before
