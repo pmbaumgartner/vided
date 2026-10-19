@@ -347,7 +347,8 @@ only when a larger quality-focused output is intentional. Trim/render publish va
 sibling candidates only after encoding and requested chapter remuxing. Failed replacements
 preserve accepted media and trim metadata; optional derived refresh failures warn after
 success. Recovery covers caught failures, not crashes or concurrent writers. Failed rollback
-reports retained backup paths.
+reports retained backup paths. `trim --final` also stages and validates its copy before
+replacing the final destination; copy/probe failure leaves the prior final usable.
 
 For a short sample, use `--sample-duration SECONDS` with `trim` or `render`.
 An optional `--sample-output output/probe.mp4` chooses the sample path and requires

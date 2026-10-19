@@ -91,7 +91,10 @@ def copy_trimmed_to_final(
             )
         output.parent.mkdir(parents=True, exist_ok=True)
         if not same_file:
-            shutil.copy2(trimmed, output)
+            with media_candidate(output) as candidate:
+                shutil.copy2(trimmed, candidate)
+                validate_completed_media(probe_media(candidate))
+                publish_media(candidate, output)
 
     return output
 

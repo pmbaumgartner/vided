@@ -22,8 +22,9 @@ from vided.render import copy_trimmed_to_final, render_project
 from vided.trim_timeline import TrimSegment, timeline_fingerprint
 
 
-def test_copy_trimmed_to_final_writes_default_final_output(trimmed_project) -> None:
+def test_copy_trimmed_to_final_writes_default_final_output(trimmed_project, monkeypatch) -> None:
     project = trimmed_project.root
+    patch_probe_media(monkeypatch, render)
 
     output = copy_trimmed_to_final(project)
 
@@ -31,8 +32,9 @@ def test_copy_trimmed_to_final_writes_default_final_output(trimmed_project) -> N
     assert output.read_bytes() == b"trimmed video"
 
 
-def test_copy_trimmed_to_final_respects_custom_output(trimmed_project) -> None:
+def test_copy_trimmed_to_final_respects_custom_output(trimmed_project, monkeypatch) -> None:
     project = trimmed_project.root
+    patch_probe_media(monkeypatch, render)
 
     output = copy_trimmed_to_final(project, output=Path("output/auto-edited.mp4"))
 
@@ -52,6 +54,30 @@ def test_copy_trimmed_to_final_refuses_existing_output_without_overwrite(trimmed
         assert "Use --overwrite" in str(exc)
     else:
         raise AssertionError("existing final output should fail without overwrite")
+
+
+@pytest.mark.parametrize("failure", ["copy", "probe"])
+def test_copy_final_failure_preserves_accepted_output(trimmed_project, monkeypatch, failure):
+    project = trimmed_project.root
+    output = project / "output" / "final.mp4"
+    output.parent.mkdir()
+    output.write_bytes(b"accepted")
+    metadata = trimmed_project.paths.project_json.read_bytes()
+    candidates = []
+
+    def copy(source, destination):
+        candidates.append(destination)
+        destination.write_bytes(b"partial")
+        if failure == "copy":
+            raise OSError("copy failed")
+
+    monkeypatch.setattr(render.shutil, "copy2", copy)
+    monkeypatch.setattr(render, "probe_media", lambda path: video_info(path, duration=0))
+    with pytest.raises((OSError, ValidationError)):
+        copy_trimmed_to_final(project, overwrite=True)
+    assert output.read_bytes() == b"accepted"
+    assert trimmed_project.paths.project_json.read_bytes() == metadata
+    assert candidates and all(not path.exists() for path in candidates)
 
 
 def test_copy_trimmed_to_final_dry_run_does_not_require_trimmed_video(tmp_path) -> None:
@@ -498,7 +524,7 @@ def test_render_original_rejects_timeline_beyond_source(tmp_path, monkeypatch):
         render_project(project, render_source="original", dry_run=True)
 
 
-@pytest.mark.parametrize("failure", ["chapters", "size", "probe", None])
+@pytest.mark.parametrize("failure", ["encode", "chapters", "size", "probe", None])
 def test_completed_render_publishes_only_after_chapters_and_validation(
     trimmed_project, monkeypatch, failure
 ):
@@ -519,6 +545,8 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
 
     def encode(cmd, **kwargs):
         Path(cmd[-1]).write_bytes(b"encoded")
+        if failure == "encode":
+            raise OSError("encoder failed")
 
     monkeypatch.setattr(render, "run_command", encode)
 

@@ -517,7 +517,8 @@ retrim restores previously cut footage, Vided prints a notice to review it with
 changes, even if the duration stays the same.
 
 Trim and render encode to temporary sibling candidates, attach requested chapters,
-probe and validate, then publish. Caught replacement/metadata failures roll back to
+probe and validate, then publish. The `trim --final` copy also stages and validates
+before replacing an existing final video. Caught replacement/metadata failures roll back to
 the last accepted media and trim metadata. This is not crash-atomic across files or
 safe for concurrent writers; failed rollback reports retained recovery backups.
 Optional transcript/annotation refresh failures warn after successful publication.
