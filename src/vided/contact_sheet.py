@@ -11,6 +11,7 @@ from .errors import ValidationError
 from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
 from .frames import FrameExtractionOptions, resolve_frame_extraction_options
 from .image_badge import DARK_BADGE_STYLE, render_text_badge
+from .overlays import Overlay, composite_overlays, load_overlays, render_overlays
 from .project import load_project, project_paths
 from .redactions import Redaction, load_redactions, resolve_redactions
 
@@ -71,6 +72,11 @@ def render_contact_sheet(
             f"Contact sheet already exists: {output}. Use --overwrite to replace it."
         )
 
+    overlays = (
+        load_overlays(p.root) if source == "preview" and (p.root / "overlays.json").exists() else []
+    )
+    overlay_paths = render_overlays(p.root, overlays=overlays) if not dry_run else []
+
     ensure_tool("ffmpeg")
     options = resolve_frame_extraction_options(cfg, error_prefix="frames.")
     info = probe_media(video)
@@ -108,6 +114,8 @@ def render_contact_sheet(
         output=output,
         draw_redaction_rectangles=source == "preview",
         video_size=(info.width, info.height),
+        overlays=overlays,
+        overlay_paths=overlay_paths,
     )
     return output
 
@@ -151,6 +159,8 @@ def compose_contact_sheet(
     output: Path,
     draw_redaction_rectangles: bool = False,
     video_size: tuple[int, int] | None = None,
+    overlays: list[Overlay] | None = None,
+    overlay_paths: list[Path] | None = None,
 ) -> Path:
     if len(frame_paths) != len(timestamps):
         raise ValidationError("frame_paths and timestamps must have the same length")
@@ -190,6 +200,11 @@ def compose_contact_sheet(
                 image,
                 active_redactions,
                 video_size=video_size,
+            )
+
+        if overlays:
+            display_image = composite_overlays(
+                display_image, timestamp, overlays, overlay_paths or []
             )
 
         draw.rectangle(

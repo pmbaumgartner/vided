@@ -11,6 +11,7 @@ import pytest
 
 from helpers import write_sections
 from vided.ffmpeg import probe_media, run_command
+from vided.overlays import preview_overlays
 from vided.project import create_project, read_json, write_json
 from vided.render import RenderSource, render_project
 from vided.trim_timeline import timeline_fingerprint
@@ -147,6 +148,10 @@ def test_overlay_pixels_and_duration(
         bounds = badge.getchannel("A").getbbox()
     assert bounds is not None
     assert _difference(_frame(baseline, 1.5).crop(bounds), _frame(rendered, 1.5).crop(bounds)) > 5
+    previews = preview_overlays(project)
+    assert len(previews) == 1
+    with Image.open(previews[0]) as preview:
+        assert _difference(preview.crop(bounds), _frame(rendered, 2).crop(bounds)) < 4
     if redact:
         # Redaction remains effective alongside the overlay (outside its window).
         patch = _frame(rendered, 0.5).crop((10, 10, 70, 70))

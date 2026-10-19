@@ -191,7 +191,21 @@ Solid titles are opaque, dim titles have a semi-transparent full-frame backgroun
 and corner banners are transparent outside their rounded box. Overlays fade in/out
 for 0.25 seconds, appear after redactions and before compression scaling/fps, and
 work with trimmed/original sources, audio presets, and sample renders. They do not
-extend video duration. CLI previews are not yet integrated.
+extend video duration.
+
+Inspect or preview overlays before rendering:
+
+```bash
+uvx vided overlays project-dir
+uvx vided overlays project-dir --preview --overwrite
+```
+
+`vided overlays PROJECT` validates overlays, including text fit, and prints a
+`# Type Start End Text` table; warnings go to stderr. `--preview` writes one
+midpoint JPG per overlay to `output/overlay-previews/NN.jpg`, using
+`work/trimmed.mp4` and the same `work/overlays/NN.png` source as render. Existing
+outputs require `--overwrite`. Preview contact sheets also composite active
+overlays; final contact sheets do not composite them again.
 
 Use `vided render project-dir --section-titles` to add four-second dark,
 bottom-left lower-thirds from validated `sections.json`, including sample renders.

@@ -293,8 +293,21 @@ fingerprint as `sections.json`. Full trims warn if either sidecar is stale;
 review its times before updating the fingerprint. `vided render` automatically burns
 in its titles and lower-thirds, including sample renders. Text-fit checks run before
 Pillow writes full-frame RGBA images to `work/overlays/NN.png`. Overlays fade in/out
-and appear after redactions, before compression scaling/fps. CLI previews are not
-yet wired up.
+and appear after redactions, before compression scaling/fps.
+
+Inspect or preview overlays before rendering:
+
+```bash
+uvx vided overlays my-video
+uvx vided overlays my-video --preview --overwrite
+```
+
+`vided overlays PROJECT` validates overlays, including text fit, and prints a
+`# Type Start End Text` table; warnings go to stderr. `--preview` writes one
+midpoint JPG per overlay to `output/overlay-previews/NN.jpg`, using
+`work/trimmed.mp4` and the same `work/overlays/NN.png` source as render. Existing
+outputs require `--overwrite`. Preview contact sheets also composite active
+overlays; final contact sheets do not composite them again.
 
 Use `vided render my-video --section-titles` to burn in validated `sections.json`
 titles as four-second dark, bottom-left lower-thirds, including sample renders.

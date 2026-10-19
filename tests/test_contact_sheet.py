@@ -16,6 +16,7 @@ from vided.contact_sheet import (
     redactions_at_timestamp,
     render_contact_sheet,
 )
+from vided.overlays import Overlay
 from vided.project import write_json
 from vided.redactions import Rect, Redaction
 
@@ -215,6 +216,45 @@ def test_render_contact_sheet_extracts_from_selected_video(
     assert [cmd[cmd.index("-ss") + 1] for cmd, _ in calls] == ["0.000000", "1.000000"]
     assert all(str(video) in cmd for cmd, _ in calls)
     assert all(kwargs == {"dry_run": False} for _, kwargs in calls)
+
+
+@pytest.mark.parametrize("source", ["preview", "final"])
+def test_contact_sheet_composites_active_overlays_only_in_preview(
+    basic_project, monkeypatch, source
+):
+    p = basic_project.paths
+    p.output_dir.mkdir(exist_ok=True)
+    p.trimmed.touch()
+    (p.output_dir / "final.mp4").touch()
+    (p.root / "overlays.json").write_text("{}")
+    png = p.work_dir / "overlay.png"
+    Image.new("RGBA", (200, 100), (220, 40, 60, 255)).save(png)
+    overlay = Overlay("title", "NASA", 1, 2, background="solid")
+    loaded = []
+
+    def load(project):
+        loaded.append(project)
+        return [overlay]
+
+    monkeypatch.setattr(contact_sheet, "load_overlays", load)
+    monkeypatch.setattr(contact_sheet, "render_overlays", lambda *a, **kw: [png])
+    monkeypatch.setattr(contact_sheet, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(contact_sheet, "probe_media", lambda p: video_info(p, duration=3))
+    monkeypatch.setattr(contact_sheet, "_contact_sheet_timestamps", lambda *a: [0.5, 1.5, 2])
+
+    def extract(cmd, **kwargs):
+        Image.new("RGB", (100, 50), (10, 20, 30)).save(cmd[-1])
+
+    monkeypatch.setattr(contact_sheet, "run_command", extract)
+    output = render_contact_sheet(p.root, source=source, output=Path("sheet.png"))
+    with Image.open(output) as sheet:
+        rgb = sheet.convert("RGB")
+        # Sample the top-right of each tile, away from timestamp chips/borders.
+        assert rgb.getpixel((110, 25)) == (10, 20, 30)
+        expected = (220, 40, 60) if source == "preview" else (10, 20, 30)
+        assert rgb.getpixel((234, 25)) == expected
+        assert rgb.getpixel((358, 25)) == (10, 20, 30)
+    assert len(loaded) == (1 if source == "preview" else 0)
 
 
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:

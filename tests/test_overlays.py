@@ -3,9 +3,10 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 
-from PIL import Image, ImageFont
+from PIL import Image, ImageChops, ImageFont, ImageStat
 import pytest
 
+from vided import cli, overlays as overlay_module
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, render_overlays
 from vided.project import project_paths, read_json, write_json
@@ -54,6 +55,65 @@ def test_render_overlays_writes_full_frame_pngs(overlay_project):
             assert image.mode == "RGBA"
             assert image.size == (1280, 720)
             assert image.format == "PNG"
+
+
+def test_overlays_cli_preview_and_overwrite(overlay_project, monkeypatch, capsys):
+    p = project_paths(overlay_project)
+    p.work_dir.mkdir()
+    p.trimmed.touch()
+    calls = []
+    background = (30, 90, 160)
+
+    def extract(cmd):
+        calls.append(cmd)
+        Image.new("RGB", (1280, 720), background).save(cmd[-1])
+
+    monkeypatch.setattr(overlay_module, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(overlay_module, "run_command", extract)
+    command = ["overlays", str(overlay_project), "--preview"]
+    assert cli.main(command) == 0
+    output = capsys.readouterr()
+    assert "#\tType\tStart\tEnd\tText" in output.out
+    assert "1\ttitle\t0.000\t3.000\tUniverse NASA" in output.out
+    assert "2\tlower-third\t5.000\t9.000\tLight-years" in output.out
+    assert output.err == ""
+    assert [cmd[cmd.index("-ss") + 1] for cmd in calls] == ["1.500000", "7.000000"]
+    assert all(cmd[cmd.index("-i") + 1] == str(p.trimmed) for cmd in calls)
+    previews = sorted((p.output_dir / "overlay-previews").glob("*.jpg"))
+    assert [path.name for path in previews] == ["01.jpg", "02.jpg"]
+    for index, path in enumerate(previews, 1):
+        with Image.open(p.work_dir / f"overlays/{index:02d}.png") as png:
+            expected = Image.new("RGBA", png.size, background)
+            expected.alpha_composite(png)
+        with Image.open(path) as image:
+            assert image.size == expected.size
+            # JPEG encoding should be the only material difference from render's PNG.
+            difference = ImageChops.difference(image, expected.convert("RGB"))
+            assert sum(ImageStat.Stat(difference).mean) < 10
+    saved = [path.read_bytes() for path in previews]
+    assert cli.main(command) == 1
+    assert "Use --overwrite" in capsys.readouterr().err
+    assert len(calls) == 2
+    assert [path.read_bytes() for path in previews] == saved
+    assert cli.main([*command, "--overwrite"]) == 0
+    assert len(calls) == 4
+
+
+def test_overlays_cli_warnings_and_validation(overlay_project, capsys):
+    change_document(
+        overlay_project,
+        overlays=[{"type": "title", "text": "NASA", "start": 0, "duration": 0.5}],
+    )
+    command = ["overlays", str(overlay_project)]
+    assert cli.main(command) == 0
+    result = capsys.readouterr()
+    assert "NASA" in result.out
+    assert "Warning: overlay 1 duration is shorter" in result.err
+    assert not (overlay_project / "work/overlays").exists()
+    change_document(overlay_project, trim_timeline="stale")
+    assert cli.main(command) == 1
+    assert "Review the overlays against the new work/transcript.md" in capsys.readouterr().err
+    assert not (overlay_project / "output/overlay-previews").exists()
 
 
 def test_load_rejects_unfittable_overlay(overlay_project):

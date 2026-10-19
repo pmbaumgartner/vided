@@ -298,6 +298,24 @@ def sections(
     return 0
 
 
+@app.command(help="Validate overlays and optionally write midpoint preview stills.", sort_key=2)
+def overlays(
+    project: Path,
+    /,
+    *,
+    preview: Annotated[bool, StoreTrue] = False,
+    overwrite: Annotated[bool, StoreTrue] = False,
+) -> int:
+    from .overlays import format_overlays, load_overlays, preview_overlays
+
+    items = load_overlays(project)
+    print(format_overlays(items))
+    if preview:
+        for path in preview_overlays(project, overlays=items, overwrite=overwrite):
+            print(f"Overlay preview: {path}")
+    return 0
+
+
 @app.command(help="Split the final video into one file per section.", sort_key=5)
 def split(
     project: Path,

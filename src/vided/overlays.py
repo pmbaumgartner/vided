@@ -5,11 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
 
-from PIL import ImageFont
+from PIL import Image, ImageFont
 
 from .errors import ValidationError
+from .ffmpeg import ensure_tool, ffmpeg_base_args, run_command
 from .image_badge import fit_overlay, render_lower_third, render_title_card
 from .output_document import (
     read_document,
@@ -261,6 +263,87 @@ def render_overlays(project: Path, *, overlays: list[Overlay] | None = None) -> 
         image.save(path, "PNG")
         paths.append(path)
     return paths
+
+
+def format_overlays(overlays: list[Overlay]) -> str:
+    lines = ["#\tType\tStart\tEnd\tText"]
+    lines.extend(
+        f"{index}\t{overlay.type}\t{overlay.start:.3f}\t{overlay.end:.3f}\t"
+        + " ".join(overlay.text.split())
+        for index, overlay in enumerate(overlays, 1)
+    )
+    return "\n".join(lines)
+
+
+def composite_overlays(
+    image: Image.Image,
+    timestamp: float,
+    overlays: list[Overlay],
+    paths: list[Path],
+) -> Image.Image:
+    """Composite render PNGs in render order, including its quarter-second fades."""
+    result = image.convert("RGBA")
+    for overlay, path in zip(overlays, paths, strict=True):
+        if not overlay.start <= timestamp < overlay.end:
+            continue
+        fade_in = min(1.0, (timestamp - overlay.start) / 0.25)
+        fade_out = min(1.0, max(0.0, 1 - (timestamp - max(0, overlay.end - 0.25)) / 0.25))
+        with Image.open(path) as png:
+            layer = png.convert("RGBA")
+        opacity = fade_in * fade_out
+        if opacity < 1:
+            layer.putalpha(layer.getchannel("A").point(lambda value: round(value * opacity)))
+        if layer.size != result.size:
+            layer = layer.resize(result.size, Image.Resampling.LANCZOS)
+        result = Image.alpha_composite(result, layer)
+    return result
+
+
+def preview_overlays(
+    project: Path, *, overlays: list[Overlay] | None = None, overwrite: bool = False
+) -> list[Path]:
+    """Extract midpoint stills from trimmed video and composite the render PNGs."""
+    if overlays is None:
+        overlays = load_overlays(project)
+    if not overlays:
+        return []
+    p = project_paths(project)
+    if not p.trimmed.is_file():
+        raise FileNotFoundError(f"Trimmed video not found: {p.trimmed}. Run `vided trim` first.")
+    directory = p.output_dir / "overlay-previews"
+    outputs = [directory / f"{index:02d}.jpg" for index in range(1, len(overlays) + 1)]
+    for output in outputs:
+        if output.exists() and not overwrite:
+            raise FileExistsError(
+                f"Overlay preview already exists: {output}. Use --overwrite to replace it."
+            )
+    ensure_tool("ffmpeg")
+    paths = render_overlays(project, overlays=overlays)
+    directory.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="overlay-previews-", dir=p.work_dir) as temporary:
+        frame = Path(temporary) / "frame.png"
+        for overlay, output in zip(overlays, outputs, strict=True):
+            timestamp = (overlay.start + overlay.end) / 2
+            frame.unlink(missing_ok=True)
+            run_command(
+                [
+                    *ffmpeg_base_args(overwrite=True),
+                    "-ss",
+                    f"{timestamp:.6f}",
+                    "-i",
+                    str(p.trimmed),
+                    "-frames:v",
+                    "1",
+                    "-update",
+                    "1",
+                    str(frame),
+                ]
+            )
+            with Image.open(frame) as image:
+                composite_overlays(image, timestamp, overlays, paths).convert("RGB").save(
+                    output, "JPEG", quality=92
+                )
+    return outputs
 
 
 def warn_stale_overlays(project: Path, timeline: dict[str, Any]) -> None:
