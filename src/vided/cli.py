@@ -303,12 +303,20 @@ def overlays(
     project: Path,
     /,
     *,
+    section_titles: Annotated[
+        bool,
+        StoreTrue,
+        Parameter(
+            help="Include section lower-thirds as in render; an opening title at 0 replaces the first."
+        ),
+    ] = False,
     preview: Annotated[bool, StoreTrue] = False,
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
     from .overlays import format_overlays, load_overlays, preview_overlays
+    from .sections import load_sections
 
-    items = load_overlays(project)
+    items = load_overlays(project, sections=load_sections(project) if section_titles else None)
     print(format_overlays(items))
     if preview:
         for path in preview_overlays(project, overlays=items, overwrite=overwrite):

@@ -288,8 +288,33 @@ uvx vided split my-video --final-video output/custom-final.mp4
 be a final render matching the current output timeline; split does not infer or
 adjust its timeline. A missing explicit file fails without falling back to the default.
 
-An optional `overlays.json` sidecar uses the same output-timeline envelope and
-fingerprint as `sections.json`. Full trims warn if either sidecar is stale;
+## Titles and Text Overlays
+
+Create an optional `my-video/overlays.json` using the same output-timeline
+fingerprint as `sections.json`:
+
+```json
+{
+  "schema_version": 1,
+  "timeline": "output",
+  "trim_timeline": "0123456789ab",
+  "font": "fonts/DejaVuSans.ttf",
+  "overlays": [
+    {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
+    {"type": "lower-third", "text": "Light-years", "start": 12, "position": "bottom-left"}
+  ]
+}
+```
+
+Copy the current fingerprint from `work/transcript.md` and choose text and starts
+from your transcript. `font` must point to an existing TTF/OTF file (project-relative
+or absolute); omit it to use built-in font fallback. Starts and durations accept
+seconds or `HH:MM:SS.sss`; duration defaults to 3 seconds for titles and 4 for
+lower-thirds, clipped at the trimmed end. Optional `theme` is `dark` (default) or
+`light`. Titles use `background: "solid"` (default) or `"dim"`; lower-thirds use
+`position` in any of the four corners (default `bottom-left`).
+
+Overlays cover existing video; they do not add time. Full trims warn if either sidecar is stale;
 review its times before updating the fingerprint. `vided render` automatically burns
 in its titles and lower-thirds, including sample renders. Text-fit checks run before
 Pillow writes full-frame RGBA images to `work/overlays/NN.png`. Overlays fade in/out
@@ -300,6 +325,8 @@ Inspect or preview overlays before rendering:
 ```bash
 uvx vided overlays my-video
 uvx vided overlays my-video --preview --overwrite
+# Include generated section banners, matching render --section-titles:
+uvx vided overlays my-video --section-titles --preview --overwrite
 ```
 
 `vided overlays PROJECT` validates overlays, including text fit, and prints a
@@ -455,6 +482,7 @@ frames, redaction data, and rendered outputs together:
 my-video/
   project.json
   redactions.json
+  overlays.json            # optional titles and lower-thirds
   input/original.mp4
   work/trimmed.mp4
   work/frames/
@@ -477,6 +505,7 @@ uvx vided --help
 uvx vided init --help
 uvx vided trim --help
 uvx vided transcribe --help
+uvx vided overlays --help
 uvx vided ui --help
 uvx vided contact-sheet --help
 uvx vided render --help
@@ -489,6 +518,7 @@ Main commands:
 init            create a one-video project
 trim            remove or speed up silence
 transcribe      optionally transcribe original audio locally
+overlays        validate overlays and optionally write preview stills
 ui              open the local redaction UI
 contact-sheet   render a preview or final contact sheet
 render          render final video output

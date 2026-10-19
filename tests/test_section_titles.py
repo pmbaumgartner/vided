@@ -6,7 +6,7 @@ from PIL import Image
 import pytest
 
 from helpers import basic_project_at, capture_media_commands, patch_probe_media, write_sections
-from vided import cli
+from vided import cli, overlays as overlay_module
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, section_overlays
 from vided.project import read_json, write_json
@@ -74,6 +74,50 @@ def test_cli_section_titles_without_sidecar(section_project, monkeypatch, sample
     graph = (section_project / "work/filtergraph.txt").read_text()
     assert "[1:v]format=rgba" in graph
     assert "[2:v]format=rgba" in graph
+
+
+@pytest.mark.parametrize("opening_title", [False, True])
+def test_section_title_preview_matches_render(section_project, monkeypatch, capsys, opening_title):
+    if opening_title:
+        cfg = read_json(section_project / "project.json")
+        write_json(
+            section_project / "overlays.json",
+            {
+                "schema_version": 1,
+                "timeline": "output",
+                "trim_timeline": timeline_fingerprint(cfg["trim_timeline"]),
+                "overlays": [{"type": "title", "text": "Opening", "start": 0}],
+            },
+        )
+    timestamps = []
+
+    def extract(cmd):
+        timestamps.append(cmd[cmd.index("-ss") + 1])
+        Image.new("RGB", (1280, 720), "navy").save(cmd[-1])
+
+    monkeypatch.setattr(overlay_module, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(overlay_module, "run_command", extract)
+    assert cli.main(["overlays", str(section_project), "--section-titles", "--preview"]) == 0
+    table = capsys.readouterr().out
+    first = (
+        "1\ttitle\t0.000\t3.000\tOpening"
+        if opening_title
+        else ("1\tlower-third\t0.000\t4.000\tIntro")
+    )
+    assert first in table
+    assert "2\tlower-third\t18.000\t20.000\tEnd" in table
+    assert timestamps == ["1.500000" if opening_title else "2.000000", "19.000000"]
+    previews = sorted((section_project / "output/overlay-previews").glob("*.jpg"))
+    assert len(previews) == 2
+    for path in previews:
+        with Image.open(path) as image:
+            assert image.size == (1280, 720)
+    pngs = sorted((section_project / "work/overlays").glob("*.png"))
+    preview_assets = [path.read_bytes() for path in pngs]
+    capture_media_commands(monkeypatch, render)
+    patch_probe_media(monkeypatch, render, duration=20)
+    assert cli.main(["render", str(section_project), "--section-titles"]) == 0
+    assert [path.read_bytes() for path in pngs] == preview_assets
 
 
 @pytest.mark.parametrize("invalid", ["stale", "nonzero-start", "missing"])

@@ -1,6 +1,6 @@
 ---
 name: vided
-description: Use when working with vided, a local CLI for speeding up silent video sections, annotating rectangular blur redactions, rendering final videos, audio preset previews, and producing contact sheets.
+description: Use when working with vided, a local CLI for speeding up silent video sections, annotating rectangular blur redactions, adding titles and text overlays, rendering final videos, audio preset previews, and producing contact sheets.
 ---
 
 # Vided
@@ -65,8 +65,11 @@ uvx vided ui project-dir
 uvx vided contact-sheet project-dir --overwrite
 ```
 
-6. Render the final video after trimming and redactions are ready. Vided copies when no video work
-   is needed; otherwise it renders from `work/trimmed.mp4`. When the user wants a smaller screen
+6. For transcript-driven titles, follow transcribe → sections → overlays below and get approval
+   before rendering. Otherwise skip those optional steps.
+
+7. Render the final video after trimming, redactions, and any requested overlays are ready.
+   Vided copies when no video work is needed; otherwise it renders from `work/trimmed.mp4`. When the user wants a smaller screen
    recording, use smart compression as the final-render variant.
 
 ```bash
@@ -74,7 +77,7 @@ uvx vided render project-dir --overwrite
 uvx vided render project-dir --compress smart --overwrite
 ```
 
-7. Optional: render a contact sheet from the final video.
+8. Optional: render a contact sheet from the final video.
 
 ```bash
 uvx vided contact-sheet project-dir --source final --overwrite
@@ -126,8 +129,9 @@ uvx vided sections project-dir --format youtube
 ```
 
 Run `vided sections` and fix validation errors before proceeding. Present the
-proposed sections and get user approval before rendering or splitting. After
-any re-trim, regenerate the Markdown transcript, review section boundaries and
+proposed sections and get user approval before rendering or splitting. If overlays
+are requested, complete their preview and approval below before either operation.
+After any re-trim, regenerate the Markdown transcript, review section boundaries and
 the fingerprint against the new timeline, and validate again; do not simply
 replace the fingerprint to bypass a stale-timeline error.
 
@@ -166,13 +170,28 @@ The selected file must be a final render matching the current output timeline;
 split does not infer or adjust its timeline. Paths may be project-relative or
 absolute. A missing explicit file fails without falling back to `output/final.mp4`.
 
-## Overlay sidecars
+## Titles and text overlays
+
+When overlays are requested, work from `work/transcript.md` after transcription
+and section planning; use its output-timeline line starts, not source times.
+Propose:
+
+- One opening `title` at `0` naming the subject. Add a subtitle with the speaker
+  and/or date only when the transcript names them; do not invent attribution.
+- `--section-titles` for videos at least 10 minutes long, using the proposed
+  sections instead of duplicating their lower-thirds manually.
+- A few lower-thirds for terms or steps when first spoken. Use 2–6 words, not
+  sentences, and place each at the corresponding transcript line start.
+
+Overlays cover existing video; they do not add time. Check warnings about titles
+covering speech and adjust placement, duration, or background as appropriate.
 
 `overlays.json` uses the sections envelope (`schema_version: 1`, `timeline: "output"`,
 current `trim_timeline` fingerprint) with an `overlays` list. Entries require `type`
 (`title` or `lower-third`), non-empty `text` (newlines allowed), and `start` in output
-seconds or `HH:MM:SS.sss`. Optional `subtitle` is text. Durations default to 3 s for
-titles and 4 s for lower-thirds and clip to the trimmed end. `theme` is `dark`
+seconds or `HH:MM:SS.sss`. Optional `subtitle` is text. Optional `duration` accepts
+seconds or the same timestamp format, must be positive, and defaults to 3 s for
+titles and 4 s for lower-thirds. Durations clip to the trimmed end. `theme` is `dark`
 (default) or `light`; title-only `background` is `solid` (default) or `dim`;
 lower-third-only `position` is one of the four corners (default `bottom-left`).
 Unknown keys are rejected. Optional top-level `font` is a loadable TTF/OTF path,
@@ -198,6 +217,8 @@ Inspect or preview overlays before rendering:
 ```bash
 uvx vided overlays project-dir
 uvx vided overlays project-dir --preview --overwrite
+# When section titles are proposed:
+uvx vided overlays project-dir --section-titles --preview --overwrite
 ```
 
 `vided overlays PROJECT` validates overlays, including text fit, and prints a
@@ -206,6 +227,17 @@ midpoint JPG per overlay to `output/overlay-previews/NN.jpg`, using
 `work/trimmed.mp4` and the same `work/overlays/NN.png` source as render. Existing
 outputs require `--overwrite`. Preview contact sheets also composite active
 overlays; final contact sheets do not composite them again.
+
+Run `vided overlays project-dir --preview`, fix validation errors, and review
+warnings. Open the generated `output/overlay-previews/NN.jpg` images; do not rely
+on the table alone. Present the overlay table and proposed `--section-titles`
+choice to the user and get approval before rendering. Include `--section-titles`
+in the preview command when proposing section banners: it uses the same merge,
+opening-title suppression, fit checks, and warnings as render, even without
+`overlays.json`.
+After approval, render with `--section-titles` if agreed; sidecar overlays apply
+automatically. After re-trimming, review and re-preview against the refreshed
+transcript before updating the fingerprint or rendering again.
 
 Use `vided render project-dir --section-titles` to add four-second dark,
 bottom-left lower-thirds from validated `sections.json`, including sample renders.
