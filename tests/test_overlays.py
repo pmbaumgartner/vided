@@ -3,11 +3,11 @@ from __future__ import annotations
 from pathlib import Path
 import shutil
 
-from PIL import ImageFont
+from PIL import Image, ImageFont
 import pytest
 
 from vided.errors import ValidationError
-from vided.overlays import Overlay, load_overlays
+from vided.overlays import Overlay, load_overlays, render_overlays
 from vided.project import project_paths, read_json, write_json
 from vided.trim_timeline import timeline_fingerprint
 from vided.trimmer import TrimSegment, build_trim_timeline
@@ -16,7 +16,10 @@ from vided.trimmer import TrimSegment, build_trim_timeline
 @pytest.fixture
 def overlay_project(tmp_path):
     timeline = build_trim_timeline([TrimSegment(0, 20)])
-    write_json(tmp_path / "project.json", {"trim_timeline": timeline})
+    write_json(
+        tmp_path / "project.json",
+        {"trim_timeline": timeline, "video": {"width": 1280, "height": 720}},
+    )
     write_json(
         tmp_path / "overlays.json",
         {
@@ -37,6 +40,30 @@ def change_document(project, **changes):
     document = read_json(path)
     document.update(changes)
     write_json(path, document)
+
+
+def test_render_overlays_writes_full_frame_pngs(overlay_project):
+    paths = render_overlays(overlay_project)
+    assert paths == [
+        overlay_project / "work/overlays/01.png",
+        overlay_project / "work/overlays/02.png",
+    ]
+    for path in paths:
+        with Image.open(path) as image:
+            assert image.mode == "RGBA"
+            assert image.size == (1280, 720)
+            assert image.format == "PNG"
+
+
+def test_load_rejects_unfittable_overlay(overlay_project):
+    change_document(
+        overlay_project, overlays=[{"type": "title", "text": "Overflow" * 1000, "start": 0}]
+    )
+    with pytest.raises(ValidationError, match="overlay 1.*does not fit"):
+        load_overlays(overlay_project)
+    with pytest.raises(ValidationError, match="overlay 1.*does not fit"):
+        render_overlays(overlay_project)
+    assert not (overlay_project / "work/overlays").exists()
 
 
 def test_defaults_and_clipping(overlay_project, capsys):
@@ -126,7 +153,7 @@ def test_bad_font_rejected(overlay_project, filename):
 
 @pytest.mark.parametrize("absolute", [False, True])
 def test_custom_font_resolved_and_loadable(overlay_project, absolute):
-    from vided.trimmer import _FONT_CANDIDATES
+    from vided.image_badge import _FONT_CANDIDATES, fit_overlay
 
     for candidate in _FONT_CANDIDATES:
         try:
@@ -146,7 +173,12 @@ def test_custom_font_resolved_and_loadable(overlay_project, absolute):
     change_document(
         overlay_project, font=str(target if absolute else target.relative_to(overlay_project))
     )
-    assert all(o.font == target.resolve() for o in load_overlays(overlay_project))
+    overlays = load_overlays(overlay_project)
+    assert all(o.font == target.resolve() for o in overlays)
+    for overlay in overlays:
+        layout = fit_overlay(overlay, 1280, 720)
+        assert all(Path(block.font.path) == target.resolve() for block in layout.blocks)
+    assert len(render_overlays(overlay_project)) == 2
 
 
 def test_advisories_and_half_open_overlap(overlay_project, capsys):
@@ -184,7 +216,10 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
             TrimSegment(40, 50),
         ]
     )
-    write_json(overlay_project / "project.json", {"trim_timeline": timeline})
+    write_json(
+        overlay_project / "project.json",
+        {"trim_timeline": timeline, "video": {"width": 1280, "height": 720}},
+    )
     change_document(
         overlay_project,
         trim_timeline=timeline_fingerprint(timeline),

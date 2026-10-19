@@ -204,7 +204,6 @@ def test_parse_trim_timeline_rejects_invalid_entries() -> None:
 
 def test_speed_indicator_badge_generates_rgba_png(tmp_path) -> None:
     assert trimmer._speed_indicator_display_label("8x") == "\u25b6\u25b6 8x"
-    assert all(not Path(candidate).is_absolute() for candidate in trimmer._FONT_CANDIDATES)
 
     for style in ["dark", "light"]:
         small = tmp_path / f"{style}-small.png"

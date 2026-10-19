@@ -10,6 +10,7 @@ from typing import Any, Literal, cast
 from PIL import ImageFont
 
 from .errors import ValidationError
+from .image_badge import fit_overlay, render_lower_third, render_title_card
 from .output_document import (
     read_document,
     validate_envelope,
@@ -199,9 +200,39 @@ def load_overlays(project: Path) -> list[Overlay]:
         _parse_overlay(item, index, segments[-1].output_end, font)
         for index, item in enumerate(raw, 1)
     ]
+    if overlays:
+        width, height = _video_dimensions(cfg)
+        for index, overlay in enumerate(overlays, 1):
+            fit_overlay(overlay, width, height, name=f"overlay {index} ({overlay.text!r})")
     speech = _speech_starts(project, segments) if any(o.type == "title" for o in overlays) else []
     _warn_overlays(overlays, cfg, speech)
     return overlays
+
+
+def _video_dimensions(cfg: dict[str, Any]) -> tuple[int, int]:
+    video = cfg.get("video", {})
+    width, height = video.get("width"), video.get("height")
+    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
+        raise ValidationError("Overlay fit requires positive project video width and height")
+    return width, height
+
+
+def render_overlays(project: Path) -> list[Path]:
+    """Validate and write full-frame RGBA PNGs to work/overlays/01.png, etc."""
+    overlays = load_overlays(project)
+    if not overlays:
+        return []
+    width, height = _video_dimensions(load_project(project))
+    directory = project / "work" / "overlays"
+    directory.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for index, overlay in enumerate(overlays, 1):
+        render = render_title_card if overlay.type == "title" else render_lower_third
+        image = render(overlay, width, height)
+        path = directory / f"{index:02d}.png"
+        image.save(path, "PNG")
+        paths.append(path)
+    return paths
 
 
 def warn_stale_overlays(project: Path, timeline: dict[str, Any]) -> None:

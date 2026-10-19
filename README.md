@@ -291,7 +291,9 @@ adjust its timeline. A missing explicit file fails without falling back to the d
 An optional `overlays.json` sidecar uses the same output-timeline envelope and
 fingerprint as `sections.json`. Full trims warn if either sidecar is stale;
 review its times before updating the fingerprint. Overlay loading/validation is
-available internally; rendering and CLI previews are not yet wired up.
+available internally, including text-fit checks. Pillow rendering writes full-frame
+RGBA images to `work/overlays/NN.png`; video composition and CLI previews are not
+yet wired up.
 
 ## Advanced Flags
 

@@ -7,8 +7,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from PIL import ImageFont
-
 from .compression import (
     CompressionDecision,
     CompressionMode,
@@ -41,7 +39,7 @@ from .ffmpeg import (
     probe_media,
     run_command,
 )
-from .image_badge import DARK_BADGE_STYLE, LIGHT_BADGE_STYLE, render_text_badge
+from .image_badge import DARK_BADGE_STYLE, LIGHT_BADGE_STYLE, load_badge_font, render_text_badge
 from .project import (
     default_redactions,
     load_project,
@@ -159,23 +157,6 @@ def build_trim_timeline(segments: list[TrimSegment]) -> dict[str, Any]:
 _SPEED_INDICATOR_CORNERS = {"top-left", "top-right", "bottom-left", "bottom-right"}
 _SPEED_INDICATOR_STYLES = {"dark", "light"}
 _SPEED_INDICATOR_ICON = "\u25b6\u25b6"
-_FONT_CANDIDATES = [
-    "Arial Unicode.ttf",
-    "DejaVuSans-Bold.ttf",
-    "DejaVuSans.ttf",
-    "NotoSansSymbols2-Regular.ttf",
-    "NotoSansSymbols-Regular.ttf",
-    "Segoe UI Symbol.ttf",
-    "Apple Symbols.ttf",
-    "Arial Bold.ttf",
-    "Arial.ttf",
-    "Helvetica.ttf",
-    "Helvetica.ttc",
-    "DejaVuSans-Bold.ttf",
-    "DejaVuSans.ttf",
-    "LiberationSans-Bold.ttf",
-    "LiberationSans-Regular.ttf",
-]
 
 
 def _parse_float(value: Any) -> float:
@@ -243,15 +224,6 @@ def _safe_indicator_label(label: str) -> str:
     return safe or "speed"
 
 
-def _load_badge_font(size: int) -> Any:
-    for candidate in _FONT_CANDIDATES:
-        try:
-            return ImageFont.truetype(candidate, size)
-        except OSError:
-            continue
-    return ImageFont.load_default(size=size)
-
-
 def _clamp_int(value: float, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, int(round(value))))
 
@@ -274,7 +246,7 @@ def _write_speed_indicator_badge(
 
     short_edge = max(1, min(video_width, video_height))
     font_size = _clamp_int(short_edge * 0.04, 14, 52)
-    font = _load_badge_font(font_size)
+    font = load_badge_font(font_size)
     display_label = _speed_indicator_display_label(label)
     badge_style = DARK_BADGE_STYLE if style == "dark" else LIGHT_BADGE_STYLE
     image = render_text_badge(display_label, font, style=badge_style)

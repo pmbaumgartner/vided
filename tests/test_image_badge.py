@@ -1,6 +1,11 @@
 from __future__ import annotations
 
 from PIL import ImageFont
+import pytest
+
+from vided.errors import ValidationError
+from vided.image_badge import fit_overlay, render_lower_third, render_title_card
+from vided.overlays import Overlay
 
 from vided.image_badge import DARK_BADGE_STYLE, LIGHT_BADGE_STYLE, render_text_badge
 
@@ -27,3 +32,53 @@ def test_render_text_badge_applies_style_and_scales_with_font() -> None:
     assert dark.tobytes() != light.tobytes()
     assert large.size[0] > dark.size[0]
     assert large.size[1] > dark.size[1]
+
+
+@pytest.mark.parametrize("corner", ["top-left", "top-right", "bottom-left", "bottom-right"])
+def test_lower_third_corner_and_transparency(corner):
+    overlay = Overlay("lower-third", "Renée — café", 0, 4, subtitle="NASA", position=corner)
+    image = render_lower_third(overlay, 1280, 720)
+    assert image.mode == "RGBA"
+    assert image.size == (1280, 720)
+    alpha = image.getchannel("A")
+    left, top, right, bottom = alpha.getbbox()
+    inset = round(720 * 0.035)
+    assert (left == inset) if corner.endswith("left") else (right == 1280 - inset)
+    assert (top == inset) if corner.startswith("top") else (bottom == 720 - inset)
+    assert alpha.getpixel((640, 360)) == 0
+
+
+@pytest.mark.parametrize(
+    "kind,renderer", [("title", render_title_card), ("lower-third", render_lower_third)]
+)
+def test_unfittable_text_identifies_overlay(kind, renderer):
+    overlay = Overlay(kind, "Impossible" * 100, 0, 3)
+    with pytest.raises(ValidationError, match="overlay.*Impossible.*does not fit"):
+        renderer(overlay, 640, 360)
+    with pytest.raises(ValidationError, match="overlay.*subtitle.*does not fit"):
+        fit_overlay(
+            Overlay(kind, "Short", 0, 3, subtitle="subtitle" * 100),
+            640,
+            360,
+            name="overlay with subtitle",
+        )
+
+
+@pytest.mark.parametrize("background,alpha", [("solid", 255), ("dim", 166)])
+def test_title_background_and_frame(background, alpha):
+    image = render_title_card(
+        Overlay("title", "NASA", 0, 3, subtitle="Universe", background=background), 640, 360
+    )
+    assert image.size == (640, 360)
+    assert image.mode == "RGBA"
+    assert image.getpixel((0, 0)) == (0, 0, 0, alpha)
+
+
+def test_long_title_wraps_and_shrinks():
+    overlay = Overlay("title", "Exploring the universe and distant galaxies " * 5, 0, 3)
+    layout = fit_overlay(overlay, 640, 360)
+    main = layout.blocks[0]
+    assert 1 < len(main.text.splitlines()) <= 3
+    assert 12 <= main.font.size < round(360 * 0.075)
+    assert layout.width <= 640 - 2 * layout.inset
+    assert layout.height <= 360 - 2 * layout.inset

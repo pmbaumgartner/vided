@@ -166,7 +166,7 @@ The selected file must be a final render matching the current output timeline;
 split does not infer or adjust its timeline. Paths may be project-relative or
 absolute. A missing explicit file fails without falling back to `output/final.mp4`.
 
-## Overlay sidecars (validation foundation)
+## Overlay sidecars
 
 `overlays.json` uses the sections envelope (`schema_version: 1`, `timeline: "output"`,
 current `trim_timeline` fingerprint) with an `overlays` list. Entries require `type`
@@ -182,7 +182,13 @@ Full trims warn without failing when this sidecar is stale. Review times against
 `work/transcript.md` before updating its fingerprint. Validation advises on short
 durations, same-position overlaps, speed-indicator corner conflicts, and titles
 covering audible transcript line/word starts (speech end times are unavailable).
-Rendering and CLI previews are not yet integrated; do not promise overlay output.
+Loading validates text fit against project video dimensions. Text wraps and shrinks
+(to a 12 px main font minimum): up to three lines per title/subtitle block or two
+per lower-third block. Unfittable text raises an error identifying the overlay.
+Internal Pillow rendering writes full-frame RGBA PNGs to `work/overlays/NN.png`.
+Solid titles are opaque, dim titles have a semi-transparent full-frame background,
+and corner banners are transparent outside their rounded box. Video composition
+and CLI previews are not yet integrated; do not promise overlays in final video.
 
 ## Redaction contract
 
