@@ -18,6 +18,7 @@ from .project import load_project, project_paths
 from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
 from .trim_timeline import (
+    TrimTimeline,
     parse_trim_timeline,
 )
 
@@ -67,7 +68,7 @@ def load_sections(project: Path) -> list[Section]:
             raise ValidationError("section starts must strictly increase")
         if start >= duration:
             raise ValidationError("section starts must be less than the trimmed duration")
-    validate_fingerprint(document, timeline, STALE_SECTIONS)
+    validate_fingerprint(document, segments, STALE_SECTIONS)
     sections = [
         Section(title, start, end)
         for title, start, end in zip(titles, starts, [*starts[1:], duration], strict=True)
@@ -95,7 +96,7 @@ def load_sections(project: Path) -> list[Section]:
     return sections
 
 
-def warn_stale_sections(project: Path, timeline: dict[str, Any]) -> None:
+def warn_stale_sections(project: Path, timeline: TrimTimeline | dict[str, Any]) -> None:
     """A successful trim must not fail because an optional sections file is stale."""
     warn_stale_document(project_paths(project).sections_json, timeline, STALE_SECTIONS)
 

@@ -262,7 +262,7 @@ def transcript_markdown(
         lines.append(f"[{_timestamp(line.start)}] {line.text}")
         previous = line
     duration = timeline.output_duration if timeline else source_duration
-    fingerprint = timeline_fingerprint(trim_timeline) if trim_timeline is not None else "none"
+    fingerprint = timeline_fingerprint(timeline) if timeline is not None else "none"
     header = [
         "# Transcript",
         "",

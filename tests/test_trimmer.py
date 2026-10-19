@@ -591,6 +591,14 @@ def test_trim_parsers_normalize_numeric_errors(parser) -> None:
         parser("invalid")
 
 
+def test_plan_trim_diagnoses_zero_duration_source(basic_project, monkeypatch):
+    patch_probe_media(monkeypatch, trimmer, duration=0)
+    with pytest.raises(
+        ValidationError, match="source duration must be finite and greater than zero"
+    ):
+        trimmer.plan_trim(basic_project.root)
+
+
 def test_plan_trim_rejects_segments_beyond_source(basic_project, monkeypatch):
     patch_probe_media(monkeypatch, trimmer, duration=10)
     stub_trim_segments(monkeypatch, trimmer.TrimSegment(0, 11))

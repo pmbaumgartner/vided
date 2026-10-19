@@ -9,7 +9,7 @@ from typing import Any
 
 from .errors import ValidationError
 from .project import read_json
-from .trim_timeline import timeline_fingerprint
+from .trim_timeline import TrimTimeline, timeline_fingerprint
 
 
 def read_document(path: Path) -> Any:
@@ -30,13 +30,15 @@ def validate_envelope(document: Any, filename: str) -> dict[str, Any]:
 
 
 def validate_fingerprint(
-    document: dict[str, Any], timeline: dict[str, Any], stale_message: str
+    document: dict[str, Any], timeline: TrimTimeline | dict[str, Any], stale_message: str
 ) -> None:
     if document.get("trim_timeline") != timeline_fingerprint(timeline):
         raise ValidationError(stale_message)
 
 
-def warn_stale_document(path: Path, timeline: dict[str, Any], stale_message: str) -> None:
+def warn_stale_document(
+    path: Path, timeline: TrimTimeline | dict[str, Any], stale_message: str
+) -> None:
     """Optional sidecars must never make an otherwise successful trim fail."""
     if not path.exists():
         return

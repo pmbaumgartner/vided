@@ -410,7 +410,11 @@ uvx vided doctor
   is separate from measured encoded duration. Intervals must be finite, positive, ordered, and
   non-overlapping. Invalid metadata is not an identity mapping.
   Internal projection uses half-open source intervals; cut times have no output time, while
-  muted times still project. Without a trim timeline, use source times (no trim). Fingerprints
+  muted times still project. Output-point inverse projection also uses half-open spans: a cut
+  boundary selects the following retained source span, and the final output endpoint is excluded.
+  Interval-end projection explicitly selects the preceding span instead. Source intervals crossing
+  cuts project to one contiguous output interval, or nothing when fully cut.
+  Without a trim timeline, use source times (no trim). Fingerprints
   identify normalized segment decisions, not media paths or arbitrary JSON formatting.
 - Preserve the project directory as the source of truth: input media, work files, redaction JSON,
   final video, and contact sheets are all organized under that project.

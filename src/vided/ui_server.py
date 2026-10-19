@@ -241,7 +241,7 @@ def ensure_ui_frames(
     has_frame_options = interval_seconds is not None or thumbnail_width is not None
     project = read_json(p.project_json)
     timeline = project_timeline(project)
-    fingerprint = timeline_fingerprint(timeline.as_dict()) if timeline is not None else None
+    fingerprint = timeline_fingerprint(timeline) if timeline is not None else None
     frames = read_json(p.frames_json, default={})
     same_timeline = frames.get("trim_timeline") == fingerprint
     if (

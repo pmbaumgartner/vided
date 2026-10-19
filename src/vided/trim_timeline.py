@@ -42,9 +42,24 @@ class TrimSegment:
 
 @dataclass(frozen=True)
 class TimelineSpan:
-    segment: TrimSegment
-    output_start: float
-    output_end: float
+    timeline: TrimTimeline = field(repr=False)
+    index: int
+
+    def __post_init__(self) -> None:
+        if not 0 <= self.index < len(self.timeline.segments):
+            raise ValidationError("trim span index is out of range")
+
+    @property
+    def segment(self) -> TrimSegment:
+        return self.timeline.segments[self.index]
+
+    @property
+    def output_start(self) -> float:
+        return self.timeline._output_ends[self.index - 1] if self.index else 0.0
+
+    @property
+    def output_end(self) -> float:
+        return self.timeline._output_ends[self.index]
 
     @property
     def source_start(self) -> float:
@@ -70,11 +85,12 @@ class TimelineSpan:
 @dataclass(frozen=True)
 class TrimTimeline:
     segments: tuple[TrimSegment, ...]
-    spans: tuple[TimelineSpan, ...] = field(init=False)
+    spans: tuple[TimelineSpan, ...] = field(init=False, compare=False, repr=False)
+    _output_ends: tuple[float, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "segments", tuple(self.segments))
-        spans = []
+        output_ends = []
         output = 0.0
         previous_end = 0.0
         for segment in self.segments:
@@ -83,10 +99,13 @@ class TrimTimeline:
             end = output + segment.source_duration / segment.speed
             if not math.isfinite(end) or end <= output:
                 raise ValidationError("trim output spans must be finite and advancing")
-            spans.append(TimelineSpan(segment, output, end))
+            output_ends.append(end)
             output = end
             previous_end = segment.source_end
-        object.__setattr__(self, "spans", tuple(spans))
+        object.__setattr__(self, "_output_ends", tuple(output_ends))
+        object.__setattr__(
+            self, "spans", tuple(TimelineSpan(self, index) for index in range(len(self.segments)))
+        )
 
     @property
     def output_duration(self) -> float:
@@ -124,9 +143,18 @@ class TrimTimeline:
         _validate_point(t)
         if boundary not in ("start", "end"):
             raise ValidationError("boundary must be start or end")
-        for s in self.spans if boundary == "end" else reversed(self.spans):
-            if s.output_start <= t <= s.output_end:
-                return s.source_start + (t - s.output_start) * s.speed
+        if boundary == "end":
+            # Interval ends select the preceding span, including the final endpoint.
+            for span in self.spans:
+                if span.output_start < t <= span.output_end:
+                    if t == span.output_end:
+                        return span.source_end
+                    return span.source_start + (t - span.output_start) * span.speed
+            return None
+        index = bisect_right(self._output_ends, t)
+        if index < len(self.spans) and t >= 0:
+            span = self.spans[index]
+            return span.source_start + (t - span.output_start) * span.speed
         return None
 
     def as_dict(self) -> dict[str, Any]:
@@ -168,7 +196,12 @@ def build_trim_timeline(segments: Sequence[TrimSegment]) -> dict[str, Any]:
     return TrimTimeline(tuple(segments)).as_dict()
 
 
-def timeline_fingerprint(trim_timeline: Mapping[str, Any]) -> str:
-    normalized = parse_trim_timeline(trim_timeline.get("segments")).as_dict()["segments"]
+def timeline_fingerprint(trim_timeline: TrimTimeline | Mapping[str, Any]) -> str:
+    timeline = (
+        trim_timeline
+        if isinstance(trim_timeline, TrimTimeline)
+        else parse_trim_timeline(trim_timeline.get("segments"))
+    )
+    normalized = timeline.as_dict()["segments"]
     canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]

@@ -931,8 +931,8 @@ def run_trim_plan(
                 from .sections import warn_stale_sections
                 from .transcribe import refresh_transcript_markdown
 
-                warn_stale_sections(plan.project_root, plan.timeline.as_dict())
-                warn_stale_overlays(plan.project_root, plan.timeline.as_dict())
+                warn_stale_sections(plan.project_root, plan.timeline)
+                warn_stale_overlays(plan.project_root, plan.timeline)
                 refresh_transcript_markdown(plan.project_root)
             except Exception as exc:
                 print(

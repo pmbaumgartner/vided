@@ -207,7 +207,7 @@ def load_overlays(project: Path, *, sections: list[Section] | None = None) -> li
         raise ValidationError("Run vided trim before defining output overlays")
     segments = parse_trim_timeline(timeline.get("segments"))
     if path.exists():
-        validate_fingerprint(document, timeline, STALE_OVERLAYS)
+        validate_fingerprint(document, segments, STALE_OVERLAYS)
     font = _font_path(project, document)
     overlays = [
         _parse_overlay(item, index, segments.output_duration, font)
@@ -335,5 +335,5 @@ def preview_overlays(
     return outputs
 
 
-def warn_stale_overlays(project: Path, timeline: dict[str, Any]) -> None:
+def warn_stale_overlays(project: Path, timeline: TrimTimeline | dict[str, Any]) -> None:
     warn_stale_document(project / "overlays.json", timeline, STALE_OVERLAYS)
