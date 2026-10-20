@@ -128,6 +128,50 @@ def test_warnings_use_audible_projected_line_starts(section_project, capsys):
     assert "section 4 start is more than 0.5 s" in warnings
 
 
+def test_section_warnings_follow_split_multiword_markdown(section_project, capsys):
+    from dataclasses import asdict
+
+    from vided import transcribe as t
+
+    timeline = build_trim_timeline(
+        [TrimSegment(1, 3), TrimSegment(4, 6, mute_audio=True), TrimSegment(7, 30)]
+    )
+    write_json(section_project / "project.json", {"trim_timeline": timeline})
+    document = read_json(section_project / "sections.json")
+    document["trim_timeline"] = timeline_fingerprint(timeline)
+    document["sections"] = [
+        {"title": "Retained after removed first word", "start": 0},
+        {"title": "After cut and mute", "start": 4},
+        {"title": "Not a line start", "start": 10},
+    ]
+    write_json(section_project / "sections.json", document)
+    words = [
+        t.Word(text, start)
+        for text, start in [
+            ("Removed", 0),
+            ("Hello", 1),
+            ("there", 2),
+            ("cut", 3),
+            ("muted", 4),
+            ("Resume", 7),
+            ("now.", 8),
+        ]
+    ]
+    segments = [t.Segment("s1", "c1", 0, "original sentence", words)]
+    write_json(
+        project_paths(section_project).transcript_json,
+        {"segments": [asdict(segment) for segment in segments]},
+    )
+    markdown = t.transcript_markdown(segments, source_duration=30, trim_timeline=timeline)
+    assert "[00:00:00.0] Hello there" in markdown
+    assert "[00:00:04.0] Resume now." in markdown
+    load_sections(section_project)
+    warnings = capsys.readouterr().err
+    assert "section 1 start" not in warnings
+    assert "section 2 start" not in warnings
+    assert "section 3 start is more than 0.5 s" in warnings
+
+
 def test_empty_transcript_warns_for_every_start(section_project, capsys):
     write_json(project_paths(section_project).transcript_json, {"segments": []})
     load_sections(section_project)

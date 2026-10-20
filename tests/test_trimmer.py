@@ -31,7 +31,17 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     project = basic_project.root
     paths = basic_project.paths
     segments = [
-        transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
+        transcribe.Segment(
+            "s0001",
+            "c0001",
+            1.0,
+            "Removed Hello world.",
+            [
+                transcribe.Word("Removed", 1.0),
+                transcribe.Word("Hello", 5.0),
+                transcribe.Word("world.", 6.0),
+            ],
+        )
     ]
     write_trim_timeline(project, [trimmer.TrimSegment(source_start=0.0, source_end=10.0)])
     old_timeline = load_project(project)["trim_timeline"]
@@ -101,8 +111,9 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
         new_timeline = load_project(project)["trim_timeline"]
         assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
         assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
-        assert "[00:00:03.0] Hello." in markdown
-        assert "[00:00:05.0] Hello." not in markdown
+        assert "[00:00:03.0] Hello world." in markdown
+        assert "Left-out words: 1" in markdown
+        assert "Removed" not in markdown
     else:
         assert markdown == old_markdown
 

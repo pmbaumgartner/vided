@@ -220,8 +220,12 @@ neither promises better accuracy. A successful full `vided trim` refreshes the
 Markdown from the saved JSON using the new timeline,
 without running the model or requiring the `transcribe` extra. Dry runs and samples
 leave it unchanged. Projection filters individual words by their source starts:
-cut or muted words are omitted, and readable lines split at removed intervals.
-Source-gap notes describe gaps between source word starts, not output silence.
+cut or muted words are omitted, and readable lines split at removed intervals,
+even when no word starts inside them. Source sentence/chunk boundaries remain;
+contiguous audible speed changes alone do not split a line. `Left-out words`
+counts excluded words, not sentences or cuts. Without a trim, Markdown explicitly
+uses source time. Source-gap notes describe gaps between source word starts, not
+output silence; word ends are not inferred.
 
 The first run downloads the large model from Hugging Face; subsequent runs can
 work offline with the cached model. Audio stays local; no LLM is called.

@@ -224,6 +224,48 @@ def test_wordless_removed_or_muted_span_splits_line(middle):
     assert omitted == 0
 
 
+@pytest.mark.parametrize("identity", [None, [{"source_start": 0, "source_end": 4}]])
+def test_identity_projection_preserves_multiword_lines(identity):
+    segments = t.words_to_segments(
+        [t.Word("Hello", 1), t.Word("world.", 2), t.Word("Again!", 3)], "c1"
+    )
+    timeline = t.parse_trim_timeline(identity) if identity is not None else None
+    lines, omitted = t.project_transcript(segments, timeline)
+    assert [(line.start, line.text) for line in lines] == [(1, "Hello world."), (3, "Again!")]
+    assert omitted == 0
+
+
+def test_contiguous_speed_change_keeps_sentence_and_projects_each_word():
+    timeline = t.parse_trim_timeline(
+        [
+            {"source_start": 0, "source_end": 2},
+            {"source_start": 2, "source_end": 4, "speed": 2},
+        ]
+    )
+    segments = t.words_to_segments([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
+    lines, omitted = t.project_transcript(segments, timeline)
+    assert [line.text for line in lines] == ["One two three."]
+    assert [word.start for word in lines[0].words] == [1, 2, 2.5]
+    assert lines[0].source_starts == [1, 2, 3]
+    assert omitted == 0
+
+
+def test_cut_middle_word_splits_sentence_without_claiming_output_pause():
+    segments = t.words_to_segments([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
+    markdown = t.transcript_markdown(
+        segments,
+        source_duration=4,
+        trim_timeline={
+            "segments": [
+                {"source_start": 0, "source_end": 1.5},
+                {"source_start": 2.5, "source_end": 4},
+            ]
+        },
+    )
+    assert markdown.endswith("[00:00:01.0] One\n[00:00:02.0] three.\n")
+    assert "Left-out words: 1" in markdown
+
+
 def test_invalid_transcript_timeline_rejected():
     from vided.errors import ValidationError
 

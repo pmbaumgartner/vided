@@ -99,8 +99,11 @@ A successful full trim (`vided trim` or Python `run_trim_plan`) refreshes the
 Markdown from existing transcript JSON with the new timeline, without rerunning
 the model or needing the `transcribe` extra. Dry runs and samples do not refresh it.
 Projection uses individual word starts: cut/muted words are omitted and lines split
-at interruptions. The omission count is words, not sentences. Source-gap notes
-refer to source word-start gaps, not silence in the output.
+at interruptions, including cut/muted intervals with no word starts. Source
+sentence/chunk boundaries remain; contiguous audible speed changes do not split
+lines. The omission count is excluded words, not sentences or cuts. No trim means
+explicit source-time Markdown. Source-gap notes refer to source word-start gaps,
+not silence in the output; do not infer word ends.
 
 For a 10–30 minute video, propose 3–10 topic sections. Choose starts at transcript
 line timestamps, preferring a line after a pause. Use short titles drawn only

@@ -202,7 +202,10 @@ def project_transcript(
 ) -> tuple[list[ProjectedLine], int]:
     """Project audible word starts without inferring speech ends.
 
-    Preserve segment boundaries and split at omissions or interrupted source spans.
+    Preserve source sentence/chunk boundaries and split at omitted words or cut/muted
+    source intervals, even if those intervals contain no word starts. Contiguous
+    audible speed changes do not split a line. The count is excluded words, not
+    excluded sentences or discontinuities; source words are never modified.
     """
     lines: list[ProjectedLine] = []
     omitted = 0
@@ -222,11 +225,7 @@ def project_transcript(
                 and previous_span is not None
                 and span != previous_span
             ):
-                between = [
-                    s
-                    for s in timeline.spans
-                    if previous_span.source_start <= s.source_start <= span.source_start
-                ]
+                between = timeline.spans[previous_span.index : span.index + 1]
                 interrupted = any(s.mute_audio for s in between) or any(
                     left.source_end < right.source_start
                     for left, right in zip(between, between[1:])

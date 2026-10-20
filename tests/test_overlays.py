@@ -304,9 +304,13 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
                 {
                     "id": "s1",
                     "chunk": "c1",
-                    "text": "Start Word",
-                    "source_start": 10,
-                    "words": [{"text": "Start", "start": 10}, {"text": "Word", "start": 14}],
+                    "text": "Removed Start Word",
+                    "source_start": 8,
+                    "words": [
+                        {"text": "Removed", "start": 8},
+                        {"text": "Start", "start": 10},
+                        {"text": "Word", "start": 14},
+                    ],
                 },
                 {
                     "id": "s21",
