@@ -202,13 +202,23 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
         assert info.has_audio
 
 
-def test_split_replaces_owned_set_preserving_unrelated(split_project, commands):
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_split_replaces_owned_set_preserving_unrelated(split_project, commands, overwrite):
     outputs = split.split_project(split_project)
     directory = outputs[0].parent
     (directory / "notes.txt").write_text("keep")
+    (directory / "manual.mp4").write_bytes(b"manual video")
+    (directory / "extras").mkdir()
+    (directory / "extras" / "notes.txt").write_text("nested notes")
+    (directory / "link").symlink_to("extras", target_is_directory=True)
     write_sections(split_project, [{"title": "Replacement", "start": 0}])
-    new_outputs = split.split_project(split_project)
-    assert [p.name for p in directory.glob("*.mp4")] == ["01-replacement.mp4"]
+    new_outputs = split.split_project(split_project, overwrite=overwrite)
+    assert sorted(p.name for p in directory.glob("*.mp4")) == ["01-replacement.mp4", "manual.mp4"]
+    assert (directory / "manual.mp4").read_bytes() == b"manual video"
+    assert (directory / "extras" / "notes.txt").read_text() == "nested notes"
+    assert (directory / "link").is_symlink()
+    assert (directory / "link").readlink() == Path("extras")
+    assert not list(directory.parent.glob(".sections-*"))
     assert new_outputs[0].read_bytes() == b"new video"
     assert (directory / "notes.txt").read_text() == "keep"
     assert read_json(directory / ".vided-sections.json") == ["01-replacement.mp4"]
@@ -252,6 +262,9 @@ def test_split_publication_failure(split_project, commands, monkeypatch, rollbac
         assert str(backup) in str(error.value)
         directory = backup
     assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+    assert not list(directory.parent.glob(".sections-stage-*"))
+    if not rollback_fails:
+        assert not list(directory.parent.glob(".sections-backup-*"))
 
 
 @pytest.mark.parametrize(
@@ -264,3 +277,32 @@ def test_split_invalid_manifest_before_encode(split_project, commands, entries):
     with pytest.raises(ValueError, match="manifest"):
         split.split_project(split_project)
     assert commands == []
+
+
+@pytest.mark.parametrize("owned", [False, True])
+def test_split_never_removes_directory_contents(split_project, commands, owned):
+    directory = split_project / "output" / "sections"
+    name = "01-old.mp4" if owned else "01-intro.mp4"
+    manual = directory / name
+    manual.mkdir(parents=True)
+    (manual / "notes.txt").write_text("keep")
+    if owned:
+        write_json(directory / split.OWNERSHIP_MANIFEST, [name])
+    with pytest.raises(IsADirectoryError, match="cannot replace a directory"):
+        split.split_project(split_project, overwrite=True)
+    assert commands == []
+    assert (manual / "notes.txt").read_text() == "keep"
+    assert not list(directory.parent.glob(".sections-*"))
+
+
+def test_split_rejects_symlink_output_directory(split_project, commands):
+    external = split_project / "manual"
+    external.mkdir()
+    (external / "notes.txt").write_text("keep")
+    directory = split_project / "output" / "sections"
+    directory.symlink_to(external, target_is_directory=True)
+    with pytest.raises(ValueError, match="must not be a symlink"):
+        split.split_project(split_project, overwrite=True)
+    assert commands == []
+    assert directory.is_symlink()
+    assert (external / "notes.txt").read_text() == "keep"

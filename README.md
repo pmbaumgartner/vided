@@ -287,7 +287,10 @@ lowercase ASCII slugs (accents normalized, punctuation replaced by hyphens;
 Exports are published as a complete set: renamed/deleted sections disappear only
 after all replacements encode successfully. `.vided-sections.json` records the
 owned files; unrelated files are preserved unless they occupy an explicitly
-overwritten destination. Do not edit the ownership manifest. Publication uses
+overwritten file destination. Without a manifest, existing files are unowned and
+preserved unless explicitly overwritten. Directories at owned or destination filenames
+are never removed; move them aside first. The sections directory must not be a symlink.
+Do not edit the ownership manifest or run simultaneous exports. Publication uses
 staging and rollback, not crash-atomic directory exchange; a failed rollback
 reports the preserved backup path for recovery.
 

@@ -34,7 +34,7 @@ def section_filename(number: int, title: str) -> str:
 def split_project(
     project: Path, *, final_video: Path | None = None, overwrite: bool = False
 ) -> list[Path]:
-    """Publish sections without a cross-file or crash-atomic guarantee."""
+    """Stage a complete owned set, then publish with rollback on rename failure."""
     sections = load_sections(project)
     config = load_project(project)
     p = project_paths(project, config=config)
@@ -45,6 +45,8 @@ def split_project(
         raise FileNotFoundError(f"Missing {source}. Run vided render first.")
 
     output_dir = p.output_dir / "sections"
+    if output_dir.is_symlink():
+        raise ValueError(f"Sections output directory must not be a symlink: {output_dir}")
     outputs = [
         output_dir / section_filename(number, section.title)
         for number, section in enumerate(sections, 1)
@@ -57,6 +59,11 @@ def split_project(
             )
 
     owned = _load_owned_section_names(output_dir)
+    # Ownership covers files, never manually created directory trees.
+    for name in set(owned) | {output.name for output in outputs} | {OWNERSHIP_MANIFEST}:
+        candidate = output_dir / name
+        if candidate.is_dir() and not candidate.is_symlink():
+            raise IsADirectoryError(f"Section export cannot replace a directory: {candidate}")
 
     ensure_tool("ffmpeg")
     render_config = config.get("render", {})
@@ -67,9 +74,7 @@ def split_project(
             shutil.copytree(output_dir, staging, dirs_exist_ok=True, symlinks=True)
         for name in set(owned) | {output.name for output in outputs}:
             candidate = staging / name
-            if candidate.is_dir() and not candidate.is_symlink():
-                shutil.rmtree(candidate)
-            elif candidate.exists() or candidate.is_symlink():
+            if candidate.exists() or candidate.is_symlink():
                 candidate.unlink()
         for section, output in zip(sections, outputs, strict=True):
             command = ffmpeg_base_args(overwrite=overwrite)

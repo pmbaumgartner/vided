@@ -165,8 +165,11 @@ Titles become lowercase ASCII slugs with hyphens (`section` if empty).
 Run `render` first if the final video is missing. Use `--overwrite` to replace
 existing section files. Exports publish as a complete staged set; obsolete generated
 files are removed only after successful encoding. `.vided-sections.json` tracks owned
-files. Unrelated files survive unless they occupy an explicitly overwritten destination.
-Do not edit the manifest. Publication rolls back ordinary failures but is not crash-atomic;
+files. Unrelated files survive unless they occupy an explicitly overwritten file destination.
+Without a manifest, existing files are unowned. Directory collisions are rejected, even
+with `--overwrite`; move them aside first. The sections directory cannot be a symlink.
+Do not edit the manifest or run simultaneous exports. Publication rolls back ordinary
+failures but is not crash-atomic;
 if rollback fails, recover the prior set from the reported backup directory.
 
 For a custom final render:
