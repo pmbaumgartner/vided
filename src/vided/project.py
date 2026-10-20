@@ -103,8 +103,7 @@ def write_json(path: Path, data: Any) -> None:
 
 
 def load_project(project_root: Path) -> dict[str, Any]:
-    p = project_paths(project_root)
-    return read_json(p.project_json)
+    return read_json(project_root.resolve() / PROJECT_FILE)
 
 
 def save_project(project_root: Path, data: dict[str, Any]) -> None:

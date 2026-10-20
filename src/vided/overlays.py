@@ -19,7 +19,7 @@ from .output_document import (
     validate_fingerprint,
     warn_stale_document,
 )
-from .project import load_project, project_paths
+from .project import ProjectPaths, load_project, project_paths
 from .sections import Section
 from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
@@ -127,8 +127,7 @@ def _parse_overlay(item: Any, index: int, duration: float, font: Path | None) ->
     )
 
 
-def _speech_starts(project: Path, segments: TrimTimeline) -> list[float]:
-    path = project_paths(project).transcript_json
+def _speech_starts(path: Path, segments: TrimTimeline) -> list[float]:
     if not path.exists():
         return []
     try:
@@ -190,7 +189,23 @@ def section_overlays(sections: list[Section], *, font: Path | None = None) -> li
 
 def load_overlays(project: Path, *, sections: list[Section] | None = None) -> list[Overlay]:
     """Load and merge overlays, applying defaults/clipping and advisory warnings."""
-    path = project / "overlays.json"
+    cfg = load_project(project)
+    p = project_paths(project, config=cfg)
+    timeline = cfg.get("trim_timeline")
+    if not isinstance(timeline, dict):
+        raise ValidationError("Run vided trim before defining output overlays")
+    return _load_overlays(p, cfg, parse_trim_timeline(timeline.get("segments")), sections=sections)
+
+
+def _load_overlays(
+    p: ProjectPaths,
+    cfg: dict[str, Any],
+    segments: TrimTimeline | None,
+    *,
+    sections: list[Section] | None = None,
+) -> list[Overlay]:
+    """Read overlay annotations against the caller's resolved project state."""
+    path = p.root / "overlays.json"
     document = (
         validate_envelope(read_document(path), "overlays.json")
         if path.exists() or sections is None
@@ -201,14 +216,11 @@ def load_overlays(project: Path, *, sections: list[Section] | None = None) -> li
     raw = document.get("overlays")
     if not isinstance(raw, list):
         raise ValidationError("overlays must be a list")
-    cfg = load_project(project)
-    timeline = cfg.get("trim_timeline")
-    if not isinstance(timeline, dict):
+    if segments is None:
         raise ValidationError("Run vided trim before defining output overlays")
-    segments = parse_trim_timeline(timeline.get("segments"))
     if path.exists():
         validate_fingerprint(document, segments, STALE_OVERLAYS)
-    font = _font_path(project, document)
+    font = _font_path(p.root, document)
     overlays = [
         _parse_overlay(item, index, segments.output_duration, font)
         for index, item in enumerate(raw, 1)
@@ -222,7 +234,11 @@ def load_overlays(project: Path, *, sections: list[Section] | None = None) -> li
         width, height = _video_dimensions(cfg)
         for index, overlay in enumerate(overlays, 1):
             fit_overlay(overlay, width, height, name=f"overlay {index} ({overlay.text!r})")
-    speech = _speech_starts(project, segments) if any(o.type == "title" for o in overlays) else []
+    speech = (
+        _speech_starts(p.transcript_json, segments)
+        if any(o.type == "title" for o in overlays)
+        else []
+    )
     _warn_overlays(overlays, cfg, speech)
     return overlays
 
@@ -237,12 +253,24 @@ def _video_dimensions(cfg: dict[str, Any]) -> tuple[int, int]:
 
 def render_overlays(project: Path, *, overlays: list[Overlay] | None = None) -> list[Path]:
     """Write validated overlays as full-frame RGBA PNGs to work/overlays/01.png, etc."""
+    if overlays == []:
+        return []
+    cfg = load_project(project)
+    p = project_paths(project, config=cfg)
     if overlays is None:
-        overlays = load_overlays(project)
+        timeline = cfg.get("trim_timeline")
+        if not isinstance(timeline, dict):
+            raise ValidationError("Run vided trim before defining output overlays")
+        overlays = _load_overlays(p, cfg, parse_trim_timeline(timeline.get("segments")))
+    return _render_overlays(p, cfg, overlays)
+
+
+def _render_overlays(p: ProjectPaths, cfg: dict[str, Any], overlays: list[Overlay]) -> list[Path]:
+    """Rasterize overlays with the same dimensions used to validate their fit."""
     if not overlays:
         return []
-    width, height = _video_dimensions(load_project(project))
-    directory = project / "work" / "overlays"
+    width, height = _video_dimensions(cfg)
+    directory = p.work_dir / "overlays"
     directory.mkdir(parents=True, exist_ok=True)
     paths = []
     for index, overlay in enumerate(overlays, 1):

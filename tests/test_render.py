@@ -538,7 +538,7 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
     events = []
     monkeypatch.setattr(render, "load_redactions", lambda _: {})
     monkeypatch.setattr(render, "resolve_redactions", lambda *a, **k: [])
-    monkeypatch.setattr(render, "load_sections", lambda _: [Section("One", 0, 1)])
+    monkeypatch.setattr(render, "_load_sections", lambda *args: [Section("One", 0, 1)])
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
     monkeypatch.setattr(render, "choose_smart_compression", lambda *a, **k: object())
     monkeypatch.setattr(render, "render_config_with_compression", lambda cfg, _: cfg)
@@ -605,7 +605,7 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
             path.write_bytes(b"image")
         return assets
 
-    monkeypatch.setattr(render, "render_overlays", prepare)
+    monkeypatch.setattr(render, "_render_overlays", prepare)
     samples = []
 
     def choose(reference, info, config, *, sample_command, **kwargs):

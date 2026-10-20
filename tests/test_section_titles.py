@@ -76,6 +76,36 @@ def test_cli_section_titles_without_sidecar(section_project, monkeypatch, sample
     assert "[2:v]format=rgba" in graph
 
 
+def test_render_keeps_resolved_state_when_project_metadata_changes(section_project, monkeypatch):
+    capture_media_commands(monkeypatch, render)
+    patch_probe_media(monkeypatch, render, duration=20)
+    load = render._load_sections
+
+    def edit_after_resolution(paths, timeline):
+        sections = load(paths, timeline)
+        changed = read_json(paths.project_json)
+        changed.update(
+            original_path="input/replaced.mp4",
+            trimmed_path="work/replaced.mp4",
+            video={"width": 640, "height": 360},
+            trim_timeline=build_trim_timeline([TrimSegment(0, 1)]),
+        )
+        write_json(paths.project_json, changed)
+        return sections
+
+    monkeypatch.setattr(render, "_load_sections", edit_after_resolution)
+    result = render.render_project(section_project, section_titles=True, render_source="original")
+
+    assert result.path.exists()
+    assert result.command is not None
+    assert str(section_project / "input/original.mp4") in result.command
+    graph = (section_project / "work/filtergraph.txt").read_text()
+    assert "trim=start=0:end=20," in graph
+    for index in (1, 2):
+        with Image.open(section_project / f"work/overlays/{index:02d}.png") as image:
+            assert image.size == (1280, 720)
+
+
 @pytest.mark.parametrize("opening_title", [False, True])
 def test_section_title_preview_matches_render(section_project, monkeypatch, capsys, opening_title):
     if opening_title:
@@ -138,7 +168,7 @@ def test_invalid_sections_fail_before_render(section_project, monkeypatch, inval
         pytest.fail("invalid sections must fail before rendering")
 
     monkeypatch.setattr(render, "run_command", unexpected)
-    monkeypatch.setattr(render, "render_overlays", unexpected)
+    monkeypatch.setattr(render, "_render_overlays", unexpected)
     with pytest.raises(ValidationError):
         render.render_project(section_project, section_titles=True, sample_duration=sample)
     assert not (section_project / "output").exists()

@@ -14,7 +14,7 @@ from .output_document import (
     validate_fingerprint,
     warn_stale_document,
 )
-from .project import load_project, project_paths
+from .project import ProjectPaths, load_project, project_paths
 from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
 from .trim_timeline import (
@@ -41,7 +41,16 @@ class Section:
 
 def load_sections(project: Path) -> list[Section]:
     """Validate sections, derive touching ends, and print advisory warnings to stderr."""
-    p = project_paths(project)
+    cfg = load_project(project)
+    p = project_paths(project, config=cfg)
+    timeline = cfg.get("trim_timeline")
+    if not isinstance(timeline, dict):
+        raise ValidationError("Run vided trim before defining output sections")
+    return _load_sections(p, parse_trim_timeline(timeline.get("segments")))
+
+
+def _load_sections(p: ProjectPaths, segments: TrimTimeline | None) -> list[Section]:
+    """Read section annotations against the caller's resolved output timeline."""
     document = validate_envelope(read_document(p.sections_json), "sections.json")
     raw = document.get("sections")
     if not isinstance(raw, list) or not raw:
@@ -54,11 +63,8 @@ def load_sections(project: Path) -> list[Section]:
         if not isinstance(title, str) or not title.strip() or title.splitlines() != [title]:
             raise ValidationError(f"section {index} title must be non-empty with no line breaks")
         titles.append(title)
-    cfg = load_project(project)
-    timeline = cfg.get("trim_timeline")
-    if not isinstance(timeline, dict):
+    if segments is None:
         raise ValidationError("Run vided trim before defining output sections")
-    segments = parse_trim_timeline(timeline.get("segments"))
     duration = segments.output_duration
     starts = [parse_timestamp(item["start"]) for item in raw]
     if starts[0] != 0:

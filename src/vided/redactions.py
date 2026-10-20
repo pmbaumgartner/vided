@@ -7,7 +7,7 @@ import re
 from typing import Any
 
 from .errors import ValidationError
-from .project import project_paths, read_json, write_json
+from .project import REDACTIONS_FILE, project_paths, read_json, write_json
 from .trim_timeline import TrimTimeline, parse_trim_timeline
 
 
@@ -78,7 +78,7 @@ class RedactionDocument:
 
 def load_redactions(project_root: Path) -> dict[str, Any]:
     data = read_json(
-        project_paths(project_root).redactions_json,
+        project_root.resolve() / REDACTIONS_FILE,
         default={"timeline": "source", "redactions": []},
     )
 

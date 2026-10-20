@@ -45,11 +45,11 @@ from .ffmpeg import (
     run_command,
 )
 from .filtergraph import build_final_filtergraph, write_filtergraph
-from .overlays import Overlay, load_overlays, render_overlays
-from .project import load_project, project_paths
+from .overlays import Overlay, _load_overlays, _render_overlays
+from .project import ProjectPaths, load_project, project_paths
 from .redactions import Redaction, load_redactions, project_timeline, resolve_redactions
-from .sections import Section, load_sections
-from .trim_timeline import TrimTimeline, parse_trim_timeline
+from .sections import Section, _load_sections
+from .trim_timeline import TrimTimeline
 from .trimmer import build_trim_filtergraph
 
 RenderSource = Literal["auto", "trimmed", "original"]
@@ -75,6 +75,19 @@ def copy_trimmed_to_final(
 ) -> Path:
     cfg = load_project(project_root)
     p = project_paths(project_root, config=cfg)
+    return _copy_trimmed_to_final(
+        p, source=source, output=output, overwrite=overwrite, dry_run=dry_run
+    )
+
+
+def _copy_trimmed_to_final(
+    p: ProjectPaths,
+    *,
+    source: Path | None = None,
+    output: Path | None = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
+) -> Path:
     trimmed = source or p.trimmed
     if source is not None and not trimmed.is_absolute() and not trimmed.exists():
         trimmed = p.root / trimmed
@@ -126,8 +139,9 @@ def render_project(
     sample_duration = sample_duration_seconds(sample_duration)
     cfg = load_project(project_root)
     p = project_paths(project_root, config=cfg)
+    timeline = project_timeline(cfg)
     sections = (
-        load_sections(project_root)
+        _load_sections(p, timeline)
         if section_titles or (chapters and sample_duration is None)
         else None
     )
@@ -151,8 +165,9 @@ def render_project(
 
     def render_candidate(destination: Path) -> RenderResult:
         return _render_candidate(
-            project_root,
+            p,
             cfg=cfg,
+            timeline=timeline,
             sections=sections,
             output=destination,
             final_output=final_output,
@@ -186,9 +201,10 @@ def render_project(
 
 
 def _render_candidate(
-    project_root: Path,
+    p: ProjectPaths,
     *,
     cfg: dict[str, Any],
+    timeline: TrimTimeline | None,
     sections: list[Section] | None,
     output: Path,
     final_output: Path,
@@ -204,13 +220,12 @@ def _render_candidate(
     dry_run: bool,
 ) -> RenderResult:
     """Build a completed render at the caller-owned candidate destination."""
-    p = project_paths(project_root, config=cfg)
     chapter_sections = sections if chapters and sample_duration is None else None
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
-    redaction_data = load_redactions(project_root)
-    redactions = resolve_redactions(redaction_data, project_timeline(cfg))
+    redaction_data = load_redactions(p.root)
+    redactions = resolve_redactions(redaction_data, timeline)
     overlays = (
-        load_overlays(p.root, sections=sections if section_titles else None)
+        _load_overlays(p, cfg, timeline, sections=sections if section_titles else None)
         if section_titles or (p.root / "overlays.json").exists()
         else []
     )
@@ -237,8 +252,8 @@ def _render_candidate(
         and compress == "off"
         and sample_duration is None
     ):
-        copy_trimmed_to_final(
-            project_root,
+        _copy_trimmed_to_final(
+            p,
             source=p.trimmed,
             output=output,
             overwrite=overwrite,
@@ -256,10 +271,9 @@ def _render_candidate(
         )
 
     source = p.original if render_source == "original" else p.trimmed
-    timeline: TrimTimeline | None = None
     full_duration = 0.0
     if render_source == "original":
-        timeline, one_pass_error = _one_pass_timeline(cfg, source)
+        one_pass_error = _one_pass_error(cfg, source, timeline)
         if one_pass_error is not None:
             raise ValidationError(f"Original-source render is unavailable: {one_pass_error}")
         assert timeline is not None
@@ -277,7 +291,7 @@ def _render_candidate(
             full_duration = source_info.duration
 
     if overlays and not dry_run:
-        overlay_paths = render_overlays(p.root, overlays=overlays)
+        overlay_paths = _render_overlays(p, cfg, overlays)
 
     def build_command(encoding: dict[str, Any], destination: Path, duration: float | None):
         if render_source == "original":
@@ -513,23 +527,16 @@ def _overlay_input_args(paths: list[Path]) -> list[str]:
     return [arg for path in paths for arg in ("-loop", "1", "-i", str(path))]
 
 
-def _one_pass_timeline(
-    cfg: dict[str, Any], original: Path
-) -> tuple[TrimTimeline | None, str | None]:
+def _one_pass_error(
+    cfg: dict[str, Any], original: Path, timeline: TrimTimeline | None
+) -> str | None:
     if not original.exists():
-        return None, f"original input not found: {original}"
+        return f"original input not found: {original}"
     if _trim_speed_indicator_enabled(cfg):
-        return None, "trim speed indicators are not supported by original-source render yet"
-
-    timeline = cfg.get("trim_timeline")
-    if not isinstance(timeline, dict):
-        return None, "project is missing trim_timeline; run `vided trim` first"
-    try:
-        timeline_segments = parse_trim_timeline(timeline.get("segments"))
-    except ValidationError as exc:
-        return None, f"trim_timeline is invalid: {exc}"
-
-    return timeline_segments, None
+        return "trim speed indicators are not supported by original-source render yet"
+    if timeline is None:
+        return "project is missing trim_timeline; run `vided trim` first"
+    return None
 
 
 def _trim_speed_indicator_enabled(cfg: dict[str, Any]) -> bool:
