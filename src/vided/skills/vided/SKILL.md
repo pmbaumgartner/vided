@@ -345,6 +345,10 @@ uvx vided trim project-dir --compress smart --overwrite
 uvx vided render project-dir --compress smart --compression-priority size --overwrite
 ```
 
+Smart-compression estimates sample the retained, fully filtered output, including
+trim/speed decisions, overlays, redactions, and audio processing. Temporary estimate
+samples do not publish media or update project metadata.
+
 Smart compression keeps native resolution, caps high-FPS recordings to 30fps by default,
 uses H.264 unless `--compression-priority size` is selected, and avoids increasing audio
 bitrate. It samples candidate encodes automatically before committing to the full render.

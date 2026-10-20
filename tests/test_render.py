@@ -584,3 +584,58 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
         assert output.read_bytes() == b"chapter media"
         assert events == ["chapters", "probe", "size"]
     assert trimmed_project.paths.project_json.read_bytes() == before
+
+
+@pytest.mark.parametrize("source", ["original", "trimmed"])
+def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, monkeypatch, source):
+    from vided.compression import SampleWindow, output_sample_command
+
+    project = _project_with_redaction_and_timeline(tmp_path)
+    (project / "work/trimmed.mp4").write_bytes(b"trimmed")
+    _write_render_overlays(project)
+    cfg = read_json(project / "project.json")
+    cfg["render"].update(video_tag="hvc1", max_fps=12)
+    write_json(project / "project.json", cfg)
+    _capture_command(monkeypatch)
+    assets = [project / "work/overlays/01.png", project / "work/overlays/02.png"]
+
+    def prepare(*args, **kwargs):
+        for path in assets:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"image")
+        return assets
+
+    monkeypatch.setattr(render, "render_overlays", prepare)
+    samples = []
+
+    def choose(reference, info, config, *, sample_command, **kwargs):
+        assert all(path.exists() for path in assets)
+        candidate = CompressionCandidate("test", "test", "libx264", 26, "fast", "64k")
+        samples.append(
+            sample_command(
+                candidate.as_render_config(), project / "sample.mp4", SampleWindow(2, 0.5)
+            )
+        )
+        assert kwargs["full_duration"] == (5 if source == "original" else 10)
+        return CompressionDecision("smart", "compatibility", candidate, 1000, 30, None, None)
+
+    monkeypatch.setattr(render, "choose_smart_compression", choose)
+    result = render_project(
+        project,
+        render_source=source,
+        compress="smart",
+        audio_preset="voice-safe",
+        allow_larger=True,
+    )
+    assert result.command is not None
+    expected = output_sample_command(result.command, SampleWindow(2, 0.5))
+    assert samples[0][:-1] == expected[:-1]
+    graph = filtergraph_from(samples[0])
+    assert "[2:v]format=rgba" in graph
+    assert "[aout]" in samples[0]
+    assert "-tag:v" not in samples[0]
+    assert "fps=fps=12" not in graph
+    assert samples[0].index("-ss") > samples[0].index("-filter_complex")
+    if source == "original":
+        assert "trim=start=5:end=13" in graph
+        assert "volume=0" in graph

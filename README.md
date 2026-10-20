@@ -172,6 +172,10 @@ Render a smaller screen-recording output with smart compression:
 uvx vided render my-video --compress smart --overwrite
 ```
 
+Smart-compression estimates sample the retained, fully filtered output, including
+trim/speed decisions, overlays, redactions, and audio processing. Temporary estimate
+samples do not publish media or update project metadata.
+
 Smart compression preserves native resolution for readable UI text, caps high
 frame-rate recordings to 30fps by default, keeps H.264 for compatibility, and
 uses source-aware audio bitrate settings so audio is not made larger. It samples

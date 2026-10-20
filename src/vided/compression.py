@@ -7,7 +7,7 @@ from typing import Any, Callable, Literal, Mapping
 
 from .errors import ValidationError
 from .ffmpeg import VideoInfo, ensure_tool, run_command
-from .encoding import format_size, video_encode_args
+from .encoding import format_size
 
 CompressionMode = Literal["off", "smart"]
 CompressionPriority = Literal["compatibility", "size"]
@@ -73,6 +73,19 @@ class CompressionDecision:
 
 
 RunCommand = Callable[[list[str]], object]
+SampleCommandFactory = Callable[[Mapping[str, Any], Path, SampleWindow], list[str]]
+
+
+def output_sample_command(command: list[str], window: SampleWindow) -> list[str]:
+    """Limit fully filtered output, preserving global effect and timeline times."""
+    return [
+        *command[:-1],
+        "-ss",
+        _format_number(window.start),
+        "-t",
+        _format_number(window.duration),
+        command[-1],
+    ]
 
 
 def normalize_compression_mode(value: str | None) -> CompressionMode:
@@ -143,6 +156,7 @@ def choose_smart_compression(
     media_info: VideoInfo,
     render_config: Mapping[str, Any],
     *,
+    sample_command: SampleCommandFactory,
     priority: str | None = None,
     max_fps: float | None = None,
     full_duration: float | None = None,
@@ -178,15 +192,14 @@ def choose_smart_compression(
     ensure_tool("ffmpeg")
 
     duration = full_duration if full_duration is not None else media_info.duration
-    windows = sample_windows(media_info.duration)
+    windows = sample_windows(duration)
     runner = runner or _run_command
 
     decisions: list[CompressionDecision] = []
     for candidate in candidates:
         estimate = sample_candidate(
-            reference,
-            media_info,
             candidate,
+            sample_command=sample_command,
             windows=windows,
             full_duration=duration,
             sample_dir=sample_dir,
@@ -331,10 +344,9 @@ def sample_windows(duration: float) -> list[SampleWindow]:
 
 
 def sample_candidate(
-    reference: Path,
-    media_info: VideoInfo,
     candidate: CompressionCandidate,
     *,
+    sample_command: SampleCommandFactory,
     windows: list[SampleWindow],
     full_duration: float,
     sample_dir: Path,
@@ -347,12 +359,12 @@ def sample_candidate(
     try:
         for index, window in enumerate(windows, start=1):
             output = sample_dir / f"{sample_label}-{candidate.name}-{index}.mp4"
-            cmd = _sample_command(reference, media_info, candidate, window, output)
+            written.append(output)
+            cmd = sample_command(candidate.as_render_config(), output, window)
             runner(cmd)
             if output.exists():
                 sample_size += output.stat().st_size
             sample_duration += window.duration
-            written.append(output)
     finally:
         for output in written:
             try:
@@ -392,39 +404,6 @@ def format_compression_result(path: Path, decision: CompressionDecision) -> str 
         return f"Final size: {format_size(output_size)}"
     saved = max(0.0, 1.0 - (output_size / decision.reference_size_bytes))
     return f"Final size: {format_size(output_size)}, saved {saved:.0%}"
-
-
-def _sample_command(
-    reference: Path,
-    media_info: VideoInfo,
-    candidate: CompressionCandidate,
-    window: SampleWindow,
-    output: Path,
-) -> list[str]:
-    render_config = candidate.as_render_config()
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-ss",
-        _format_number(window.start),
-        "-t",
-        _format_number(window.duration),
-        "-i",
-        str(reference),
-        "-map",
-        "0:v:0",
-    ]
-    if media_info.has_audio:
-        cmd.extend(["-map", "0:a:0?"])
-    cmd.extend(video_filter_args(render_config))
-    cmd.extend(video_encode_args(render_config))
-    if media_info.has_audio:
-        cmd.extend(["-c:a", "aac", "-b:a", candidate.audio_bitrate])
-    cmd.extend(["-sn", "-dn", "-map_chapters", "-1", "-movflags", "+faststart", str(output)])
-    return cmd
 
 
 def _run_command(cmd: list[str]) -> object:

@@ -9,6 +9,7 @@ from typing import Any, Literal
 from .audio_presets import audio_filter_for_preset
 from .chapters import format_chapters, remux_chapters
 from .compression import (
+    output_sample_command,
     CompressionDecision,
     CompressionMode,
     CompressionPriority,
@@ -33,6 +34,7 @@ from .encoding import (
 )
 from .errors import ValidationError
 from .ffmpeg import (
+    VideoInfo,
     audio_config_args,
     audio_encode_args,
     ensure_tool,
@@ -264,10 +266,56 @@ def _render_candidate(
         full_duration = timeline.output_duration
 
     source_info = None
-    if compress == "smart" or (sample_duration is not None and render_source != "original"):
+    if (
+        compress == "smart"
+        or sample_duration is not None
+        or render_source == "original"
+        or audio_filter is not None
+    ):
         source_info = probe_media(source)
         if render_source != "original":
             full_duration = source_info.duration
+
+    if overlays and not dry_run:
+        overlay_paths = render_overlays(p.root, overlays=overlays)
+
+    def build_command(encoding: dict[str, Any], destination: Path, duration: float | None):
+        if render_source == "original":
+            assert timeline is not None
+            rendered, command = _build_one_pass(
+                source,
+                destination,
+                timeline=timeline,
+                redactions=redactions,
+                overlays=overlays,
+                overlay_paths=overlay_paths,
+                render_cfg=encoding,
+                audio_filter=audio_filter,
+                media_info=source_info,
+                sample_duration=duration,
+                overwrite=overwrite,
+            )
+        else:
+            force_video_encode = compress == "smart" or (
+                sample_duration is not None
+                and not redactions
+                and not overlays
+                and audio_filter is None
+            )
+            rendered, command = _build_from_trimmed(
+                source,
+                destination,
+                redactions=redactions,
+                overlays=overlays,
+                overlay_paths=overlay_paths,
+                render_cfg=encoding,
+                audio_filter=audio_filter,
+                media_info=source_info,
+                force_video_encode=force_video_encode,
+                sample_duration=duration,
+                overwrite=overwrite,
+            )
+        return rendered, command
 
     compression_decision: CompressionDecision | None = None
     if compress == "smart":
@@ -276,6 +324,9 @@ def _render_candidate(
             source,
             source_info,
             render_cfg,
+            sample_command=lambda encoding, destination, window: output_sample_command(
+                build_command({**render_cfg, **encoding}, destination, None)[1], window
+            ),
             priority=compression_priority,
             max_fps=max_fps,
             full_duration=full_duration,
@@ -286,43 +337,15 @@ def _render_candidate(
         )
         render_cfg = render_config_with_compression(render_cfg, compression_decision)
 
-    if overlays and not dry_run:
-        overlay_paths = render_overlays(p.root, overlays=overlays)
-
-    if render_source == "original":
-        assert timeline is not None
-        rendered, command = _render_one_pass(
-            source,
-            output,
-            timeline=timeline,
-            redactions=redactions,
-            overlays=overlays,
-            overlay_paths=overlay_paths,
-            render_cfg=render_cfg,
-            audio_filter=audio_filter,
-            filtergraph_path=p.work_dir / "filtergraph.txt",
-            sample_duration=sample_duration,
-            overwrite=overwrite,
-            dry_run=dry_run,
-        )
-    else:
-        force_video_encode = compression_decision is not None or (
-            sample_duration is not None and not redactions and not overlays and audio_filter is None
-        )
-        rendered, command = _render_from_trimmed(
-            source,
-            output,
-            redactions=redactions,
-            overlays=overlays,
-            overlay_paths=overlay_paths,
-            render_cfg=render_cfg,
-            audio_filter=audio_filter,
-            filtergraph_path=p.work_dir / "filtergraph.txt",
-            force_video_encode=force_video_encode,
-            sample_duration=sample_duration,
-            overwrite=overwrite,
-            dry_run=dry_run,
-        )
+    rendered, command = build_command(render_cfg, output, sample_duration)
+    ensure_tool("ffmpeg")
+    if not dry_run:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if "-filter_complex" in command:
+            write_filtergraph(
+                p.work_dir / "filtergraph.txt", command[command.index("-filter_complex") + 1]
+            )
+    run_command(command, dry_run=dry_run)
     if chapter_metadata is not None:
         remux_chapters(rendered, rendered, chapter_metadata, overwrite=True, dry_run=dry_run)
     return _render_result(
@@ -335,7 +358,7 @@ def _render_candidate(
     )
 
 
-def _render_from_trimmed(
+def _build_from_trimmed(
     trimmed: Path,
     output: Path,
     *,
@@ -344,23 +367,18 @@ def _render_from_trimmed(
     overlay_paths: list[Path],
     render_cfg: dict[str, Any],
     audio_filter: str | None,
-    filtergraph_path: Path,
+    media_info: VideoInfo | None,
     force_video_encode: bool,
     sample_duration: float | None,
     overwrite: bool,
-    dry_run: bool,
 ) -> tuple[Path, list[str]]:
     sample_duration = sample_duration_seconds(sample_duration)
-    ensure_tool("ffmpeg")
     if not trimmed.exists():
         raise FileNotFoundError(f"Trimmed video not found: {trimmed}. Run `vided trim` first.")
 
     graph = build_final_filtergraph(redactions, overlays=overlays)
     video_label = "vout"
     graph, video_label = append_output_video_filter(graph, render_cfg, input_label=video_label)
-    if not dry_run:
-        write_filtergraph(filtergraph_path, graph)
-        output.parent.mkdir(parents=True, exist_ok=True)
 
     base_cmd = [
         *ffmpeg_base_args(overwrite=overwrite),
@@ -380,7 +398,7 @@ def _render_from_trimmed(
         cmd.extend(video_encode_args(render_cfg))
         cmd.extend(audio_config_args(render_cfg, default_codec="copy"))
     else:
-        media_info = probe_media(trimmed)
+        assert media_info is not None
         if not media_info.has_audio:
             print(
                 "warning: audio preset requested but trimmed video has no audio stream",
@@ -415,11 +433,10 @@ def _render_from_trimmed(
             cmd.extend(audio_encode_args(render_cfg))
 
     cmd.extend(ffmpeg_output_args(output, sample_duration=sample_duration))
-    run_command(cmd, dry_run=dry_run)
     return output, cmd
 
 
-def _render_one_pass(
+def _build_one_pass(
     original: Path,
     output: Path,
     *,
@@ -429,14 +446,12 @@ def _render_one_pass(
     overlay_paths: list[Path],
     render_cfg: dict[str, Any],
     audio_filter: str | None,
-    filtergraph_path: Path,
+    media_info: VideoInfo | None,
     sample_duration: float | None,
     overwrite: bool,
-    dry_run: bool,
 ) -> tuple[Path, list[str]]:
     sample_duration = sample_duration_seconds(sample_duration)
-    ensure_tool("ffmpeg")
-    media_info = probe_media(original)
+    assert media_info is not None
     if any(segment.source_end > media_info.duration for segment in timeline.segments):
         raise ValidationError("trim segment exceeds source duration")
     trim_graph = build_trim_filtergraph(
@@ -491,10 +506,6 @@ def _render_one_pass(
         )
     )
 
-    if not dry_run:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        write_filtergraph(filtergraph_path, graph)
-    run_command(cmd, dry_run=dry_run)
     return output, cmd
 
 

@@ -732,3 +732,58 @@ def test_restored_notice_only_after_accepted_full_trim(basic_project, monkeypatc
     assert ("derived metadata refresh failed" in captured.err) is (mode == "full")
     if mode != "full":
         assert basic_project.paths.project_json.read_bytes() == before
+
+
+def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
+    basic_project, monkeypatch
+):
+    from dataclasses import replace
+    from vided.compression import (
+        CompressionCandidate,
+        CompressionDecision,
+        SampleWindow,
+        output_sample_command,
+    )
+
+    patch_probe_media(monkeypatch, trimmer)
+    stub_trim_segments(
+        monkeypatch, trimmer.TrimSegment(2, 4), trimmer.TrimSegment(6, 10, speed=2, mute_audio=True)
+    )
+    plan = trimmer.plan_trim(
+        basic_project.root, compress="smart", options=trimmer.TrimOptions(speed_indicator=True)
+    )
+    plan = replace(plan, render_config={**plan.render_config, "video_tag": "hvc1", "max_fps": 12})
+    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
+    samples = []
+
+    def choose(reference, info, config, *, sample_command, **kwargs):
+        assert plan.speed_indicator_path is not None and plan.speed_indicator_path.exists()
+        candidate = CompressionCandidate("test", "test", "libx264", 26, "fast", "64k")
+        destination = basic_project.root / "sample.mp4"
+        window = SampleWindow(2.5, 0.5)
+        cmd = sample_command(candidate.as_render_config(), destination, window)
+        expected = output_sample_command(
+            trimmer.build_trim_command(
+                replace(plan, render_config={**plan.render_config, **candidate.as_render_config()}),
+                output=destination,
+            ),
+            window,
+        )
+        assert cmd == expected
+        assert kwargs["full_duration"] == plan.timeline.output_duration
+        assert not (basic_project.root / "work/filtergraph.txt").exists()
+        samples.append(cmd)
+        return CompressionDecision("smart", "compatibility", candidate, 1000, 60, None, None)
+
+    monkeypatch.setattr(trimmer, "choose_smart_compression", choose)
+    monkeypatch.setattr(
+        trimmer, "run_command", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"sample")
+    )
+    trimmer.run_trim_plan(plan, sample_duration=1)
+    graph = filtergraph_from(samples[0])
+    assert "trim=start=2:end=4" in graph
+    assert "trim=start=6:end=10" in graph
+    assert "volume=0" in graph
+    assert "overlay=" in graph
+    assert "fps=fps=12" not in graph
+    assert "-tag:v" not in samples[0]

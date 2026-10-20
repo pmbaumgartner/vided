@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .compression import (
+    output_sample_command,
     CompressionDecision,
     CompressionMode,
     CompressionPriority,
@@ -876,12 +877,21 @@ def run_trim_plan(
         )
 
     ensure_tool("ffmpeg")
+    if not dry_run:
+        _write_trim_assets(plan)
     compression_decision: CompressionDecision | None = None
     if plan.compress == "smart":
         compression_decision = choose_smart_compression(
             plan.original,
             plan.media_info,
             plan.render_config,
+            sample_command=lambda encoding, destination, window: output_sample_command(
+                build_trim_command(
+                    replace(plan, render_config={**plan.render_config, **encoding}),
+                    output=destination,
+                ),
+                window,
+            ),
             priority=plan.compression_priority,
             max_fps=plan.max_fps,
             full_duration=plan.timeline.output_duration,
@@ -903,7 +913,6 @@ def run_trim_plan(
         run_command(cmd, dry_run=True)
     else:
         with media_candidate(output) as candidate:
-            _write_trim_assets(plan)
             cmd = build_trim_command(plan, output=candidate, sample_duration=sample_duration)
             run_command(cmd, dry_run=False)
             info = probe_media(candidate)
