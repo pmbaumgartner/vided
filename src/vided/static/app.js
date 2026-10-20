@@ -805,6 +805,7 @@ function refreshEditor({ rebuildList = false } = {}) {
 function setRedactionSelection(key, editingKey = null) {
   state.selectedRedactionId = key;
   state.editingRedactionId = editingKey;
+  // Selection changes and edit termination discard any unfinished gesture.
   state.redactionEdit = null;
   const selected = findRedactionEntry(key)?.redaction;
   els.bufferPreInput.value = selected?.buffer_pre_seconds ?? getDefault("buffer_pre_seconds", 0);
@@ -893,14 +894,17 @@ function updateRedactionEdit(point) {
   refreshEditor();
 }
 
+// Only mouseup and Enter complete a gesture. Consume it before persisting so
+// later completion events cannot commit it again.
 function finishRedactionEdit() {
-  if (!state.redactionEdit) return;
-  const entry = findRedactionEntry(state.redactionEdit.key);
-  if (entry && !rectsEqual(state.redactionEdit.previewRectVideo, state.redactionEdit.startRectVideo)) {
-    entry.redaction.rect = state.redactionEdit.previewRectVideo;
+  const edit = state.redactionEdit;
+  if (!edit) return;
+  state.redactionEdit = null;
+  const entry = findRedactionEntry(edit.key);
+  if (entry && !rectsEqual(edit.previewRectVideo, edit.startRectVideo)) {
+    entry.redaction.rect = edit.previewRectVideo;
     commitRedactionsChange();
   }
-  state.redactionEdit = null;
   refreshEditor({ rebuildList: true });
 }
 

@@ -271,9 +271,11 @@ If newly restored footage becomes visible, review it with the printed `vided ui 
 command: previously unseen content may need additional redactions. Sections/overlays
 still require output-time review and fingerprint updates after a retrim.
 
-Move/resize geometry is a temporary preview until mouseup or Enter commits it.
-Escape or ending the edit discards an unfinished gesture; unrelated saves do not
-persist preview geometry.
+Move/resize geometry is a temporary preview until mouseup or Enter commits it
+once and autosaves. Enter also exits editing. Escape, changing selection, or ending
+the edit with Done/the edit toggle discards an unfinished gesture; a later mouseup
+cannot restore it. Saved status refers to committed geometry, and unrelated saves
+never persist preview geometry.
 
 Styles must be objects with type `blur` (default) or `solid`. Blur supports only
 `boxblur`, integer `luma_radius` >= 1 and integer `luma_power` >= 0; defaults are

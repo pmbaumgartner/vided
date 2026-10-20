@@ -319,7 +319,9 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
 
 @pytest.mark.e2e
 @pytest.mark.browser
-@pytest.mark.parametrize("completion", ["mouseup", "Escape", "Enter", "stop-edit"])
+@pytest.mark.parametrize(
+    "completion", ["mouseup", "Escape", "Enter", "stop-edit", "done", "select-other"]
+)
 def test_drag_preview_is_only_persisted_on_completion(
     browser_page: Page, prepared_e2e_project, served_ui, completion: str
 ) -> None:
@@ -350,23 +352,46 @@ def test_drag_preview_is_only_persisted_on_completion(
         with expect_redactions_saved(page):
             page.locator("#saveDraftButton").click()
         baseline = saved_rect()
-        page.get_by_role("button", name="Edit redaction", exact=True).click()
+        if completion == "select-other":
+            document = read_json(path)
+            document["redactions"].append({**document["redactions"][0], "id": "other"})
+            write_json(path, document)
+            page.reload()
+            expect(page.locator(".redaction-row")).to_have_count(2)
+        puts = []
+        page.on(
+            "request",
+            lambda request: (
+                puts.append(request)
+                if request.method == "PUT" and request.url.endswith("/api/redactions")
+                else None
+            ),
+        )
+        page.get_by_role("button", name="Edit redaction", exact=True).first.click()
         canvas.scroll_into_view_if_needed()
         before = canvas.screenshot()
         move(0.4, 0.4)
         page.mouse.down()
         move(0.5, 0.5)
         assert canvas.screenshot() != before
-        # Even an explicit unrelated save during the gesture must not serialize preview geometry.
-        with expect_redactions_saved(page):
-            page.evaluate(
-                """() => {
-                  const input = document.querySelector('#bufferPostInput');
-                  input.value = Number(input.value) + 0.1;
-                  input.dispatchEvent(new Event('change'));
-                }"""
-            )
+        expect(page.locator("#saveState")).to_have_text("Saved")
         assert saved_rect() == baseline
+        assert len(puts) == 0
+
+        def save_buffer_change():
+            with expect_redactions_saved(page):
+                page.evaluate(
+                    """() => {
+                      const input = document.querySelector('#bufferPostInput');
+                      input.value = Number(input.value) + 0.1;
+                      input.dispatchEvent(new Event('change'));
+                    }"""
+                )
+
+        # Even an explicit unrelated save during the gesture must not serialize preview geometry.
+        save_buffer_change()
+        assert saved_rect() == baseline
+        assert len(puts) == 1
 
         if completion == "mouseup":
             with expect_redactions_saved(page):
@@ -379,29 +404,37 @@ def test_drag_preview_is_only_persisted_on_completion(
         else:
             if completion == "Escape":
                 page.keyboard.press("Escape")
-            else:
+            elif completion == "stop-edit":
                 page.evaluate("document.querySelector('.redaction-edit-button').click()")
+            elif completion == "done":
+                page.evaluate("document.querySelector('#clearDraftButton').click()")
+            else:
+                page.locator(".redaction-row").nth(1).evaluate("row => row.click()")
+                expect(page.locator("#selectionPanel")).to_contain_text("Selected redaction 2")
             page.mouse.up()
+            expect(page.locator("#draftStatus")).to_have_text("Ready")
 
+        expect(page.locator("#saveState")).to_have_text("Saved")
+        commits_geometry = completion in {"mouseup", "Enter"}
+        expected_saves = 2 if commits_geometry else 1
+        assert len(puts) == expected_saves
         expected = saved_rect()
-        if completion in {"mouseup", "Enter"}:
+        if commits_geometry:
             assert expected["x"] > baseline["x"]
             assert expected["y"] > baseline["y"]
             assert expected["w"] == baseline["w"]
         else:
             assert expected == baseline
-        with expect_redactions_saved(page):
-            page.evaluate(
-                """() => {
-                  const input = document.querySelector('#bufferPostInput');
-                  input.value = Number(input.value) + 0.1;
-                  input.dispatchEvent(new Event('change'));
-                }"""
-            )
-        page.reload()
-        expect(page.locator(".redaction-row")).to_have_count(1)
+        save_buffer_change()
+        assert len(puts) == expected_saves + 1
         assert saved_rect() == expected
-        page.get_by_role("button", name="Edit redaction", exact=True).click()
+        page.reload()
+        expect(page.locator(".redaction-row")).to_have_count(
+            2 if completion == "select-other" else 1
+        )
+        expect(page.locator("#saveState")).to_have_text("Saved")
+        assert saved_rect() == expected
+        page.get_by_role("button", name="Edit redaction", exact=True).first.click()
         expect(page.locator("#selectionPanel")).to_contain_text(
             f"x {expected['x']}, y {expected['y']}"
         )
