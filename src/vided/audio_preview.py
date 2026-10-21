@@ -20,7 +20,6 @@ from .ffmpeg import (
 )
 from .project import load_project, project_paths
 from .trim_timeline import TimelineSpan, TrimTimeline, parse_trim_timeline
-from .trimmer import plan_trim
 
 DEFAULT_PREVIEW_DURATION = 15.0
 
@@ -177,19 +176,14 @@ def _longest_preview_segment(project_root: Path, cfg: dict[str, Any]) -> Timelin
 
 def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> TrimTimeline:
     timeline = cfg.get("trim_timeline")
-    if isinstance(timeline, dict):
-        try:
-            return parse_trim_timeline(timeline.get("segments"))
-        except ValidationError:
-            pass
-
     try:
-        plan = plan_trim(project_root, allow_vad_detection=False)
-    except ProjectError as exc:
+        return parse_trim_timeline(timeline.get("segments") if isinstance(timeline, dict) else None)
+    except ValidationError as exc:
         raise ProjectError(
-            f"Trim timeline metadata not found or stale. Run `vided trim {project_root}` first."
+            "Automatic audio preview requires valid saved trim timeline metadata. "
+            "Pass --start in trimmed-video seconds to choose a snippet, "
+            f"or re-trim with `vided trim {project_root} --overwrite`."
         ) from exc
-    return plan.timeline
 
 
 def _preview_duration(value: float | None) -> float:

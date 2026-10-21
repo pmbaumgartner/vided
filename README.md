@@ -419,20 +419,18 @@ List the current presets:
 uvx vided audio-presets
 ```
 
-Audio previews read the existing trimmed video. Without `--start`, Vided selects
-up to 15 seconds by default from the longest normal-speed, unmuted timeline segment. Missing
-or invalid timeline metadata triggers an in-memory reconstruction from the current
-source and trim settings; this does not re-trim or repair saved metadata. Selection
-is best-effort: timeline freshness is not checked, and changed source, settings, or
-previous command-line trim overrides can make reconstruction disagree with the
-existing video. Re-run `vided trim my-video --overwrite` to restore correspondence,
-or use `--start` (seconds in the trimmed video) to bypass timeline selection.
+Audio previews read the existing trimmed video. Without `--start`, Vided requires
+parseable saved trim timeline metadata and selects up to 15 seconds by default
+from the longest normal-speed, unmuted segment. Missing or invalid metadata gives
+an error: pass `--start` (seconds in the trimmed video) for quick recovery without
+the original source, or re-run `vided trim my-video --overwrite`.
+Parseable metadata is not checked for freshness; use `--start` to choose a snippet
+yourself if it no longer corresponds to the video. If no eligible segment exists,
+selection warns and starts at zero.
 
-`audio-preview --dry-run` skips preview output, not media probing or reconstruction:
-the audio detector can decode the entire source. VAD reconstruction only reuses an
-existing matching report; it never runs detection. Reconstruction failure may
-require re-trimming. If no normal-speed, unmuted segment exists, selection warns
-and starts at zero.
+Neither ordinary preview nor `audio-preview --dry-run` analyzes the original
+source for selection. Dry-run skips preview output; media probing is still required,
+and ordinary previews still encode the requested audio preset.
 
 Choose your own preview snippet:
 
