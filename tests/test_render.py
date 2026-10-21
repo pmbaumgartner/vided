@@ -108,6 +108,57 @@ def test_render_without_redactions_copies_trimmed_without_ffmpeg(
     assert result.path.read_bytes() == b"trimmed video"
 
 
+@pytest.mark.parametrize("failure", ["copy", "chapters", "validation", None])
+def test_no_effects_render_accepts_chapters_before_publication(
+    trimmed_project, monkeypatch, failure
+):
+    from vided.sections import Section
+
+    project = trimmed_project.root
+    output = trimmed_project.paths.output_dir / "final.mp4"
+    output.parent.mkdir()
+    output.write_bytes(b"accepted")
+    metadata = trimmed_project.paths.project_json.read_bytes()
+    copy2 = render.shutil.copy2
+    monkeypatch.setattr(render, "_load_sections", lambda *args: [Section("Intro", 0, 1)])
+
+    def copy(source, destination):
+        copy2(source, destination)
+        if source == trimmed_project.paths.trimmed and failure == "copy":
+            destination.write_bytes(b"partial copy")
+            raise OSError("copy failed")
+
+    def chapters(source, destination, chapter_metadata, **kwargs):
+        assert output.read_bytes() == b"accepted"
+        assert source.read_bytes() == b"trimmed video"
+        assert "title=Intro" in chapter_metadata.read_text()
+        destination.write_bytes(b"chapter media")
+        if failure == "chapters":
+            raise OSError("chapters failed")
+        return []
+
+    def probe(path):
+        assert output.read_bytes() == b"accepted"
+        assert path.read_bytes() == b"chapter media"
+        return video_info(path, duration=0 if failure == "validation" else 1)
+
+    monkeypatch.setattr(render.shutil, "copy2", copy)
+    monkeypatch.setattr(render, "remux_chapters", chapters)
+    monkeypatch.setattr(render, "probe_media", probe)
+    if failure:
+        with pytest.raises((OSError, ValidationError)):
+            render_project(project, chapters=True, overwrite=True)
+        assert output.read_bytes() == b"accepted"
+    else:
+        result = render_project(project, chapters=True, overwrite=True)
+        assert result.path == output
+        assert result.wrote_files
+        assert output.read_bytes() == b"chapter media"
+    assert trimmed_project.paths.project_json.read_bytes() == metadata
+    assert trimmed_project.paths.trimmed.read_bytes() == b"trimmed video"
+    assert list(output.parent.iterdir()) == [output]
+
+
 def test_render_auto_uses_trimmed_path_when_redactions_exist(tmp_path, monkeypatch) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")

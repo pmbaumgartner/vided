@@ -252,13 +252,12 @@ def _render_candidate(
         and compress == "off"
         and sample_duration is None
     ):
-        _copy_trimmed_to_final(
-            p,
-            source=p.trimmed,
-            output=output,
-            overwrite=overwrite,
-            dry_run=dry_run,
-        )
+        if not dry_run:
+            if not p.trimmed.exists():
+                raise FileNotFoundError(
+                    f"Trimmed video not found: {p.trimmed}. Run `vided trim` first."
+                )
+            shutil.copy2(p.trimmed, output)
         if chapter_metadata is not None:
             remux_chapters(output, output, chapter_metadata, overwrite=True, dry_run=dry_run)
         return _render_result(
