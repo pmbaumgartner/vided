@@ -364,6 +364,9 @@ are merged; a title starting at 0 suppresses the first section's lower-third.
 
 ## Advanced Flags
 
+`render --render-source` accepts `trimmed` (the default) or `original`.
+Trimmed rendering copies the media without re-encoding when no processing is needed.
+
 Render from the original input and trim timeline instead of `work/trimmed.mp4`.
 This is useful when `work/trimmed.mp4` was encoded as a small review artifact
 but the final output should be based on the original source:

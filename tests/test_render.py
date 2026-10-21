@@ -89,8 +89,9 @@ def test_copy_trimmed_to_final_dry_run_does_not_require_trimmed_video(tmp_path) 
     assert not output.exists()
 
 
+@pytest.mark.parametrize("options", [{}, {"render_source": "trimmed"}])
 def test_render_without_redactions_copies_trimmed_without_ffmpeg(
-    trimmed_project, monkeypatch
+    trimmed_project, monkeypatch, options
 ) -> None:
     project = trimmed_project.root
     patch_probe_media(monkeypatch, render)
@@ -100,7 +101,7 @@ def test_render_without_redactions_copies_trimmed_without_ffmpeg(
         render, "run_command", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError)
     )
 
-    result = render_project(project)
+    result = render_project(project, **options)
 
     assert result.path == project / "output" / "final.mp4"
     assert result.command is None
@@ -159,7 +160,7 @@ def test_no_effects_render_accepts_chapters_before_publication(
     assert list(output.parent.iterdir()) == [output]
 
 
-def test_render_auto_uses_trimmed_path_when_redactions_exist(tmp_path, monkeypatch) -> None:
+def test_render_default_uses_trimmed_path_when_redactions_exist(tmp_path, monkeypatch) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
     calls = _capture_command(monkeypatch)

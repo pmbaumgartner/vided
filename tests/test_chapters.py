@@ -75,7 +75,7 @@ def test_invalid_sections_fail_before_any_rendering(chapter_project, monkeypatch
     assert not (chapter_project / "output").exists()
 
 
-@pytest.mark.parametrize("source", ["auto", "original"])
+@pytest.mark.parametrize("source", ["trimmed", "original"])
 def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys, monkeypatch, source):
     patch_probe_media(monkeypatch, render)
     before = {

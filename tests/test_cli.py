@@ -392,7 +392,7 @@ def test_render_passes_audio_preset(monkeypatch) -> None:
     assert render_project.call_args.args[0] == Path("project-dir")
     assert render_project.call_args.kwargs == {
         "audio_preset": "voice-safe",
-        "render_source": "auto",
+        "render_source": "trimmed",
         "chapters": False,
         "section_titles": False,
         "compress": "off",
@@ -407,7 +407,8 @@ def test_render_passes_audio_preset(monkeypatch) -> None:
     }
 
 
-def test_render_passes_render_source(monkeypatch) -> None:
+@pytest.mark.parametrize("source", ["trimmed", "original"])
+def test_render_passes_render_source(monkeypatch, source) -> None:
     render_project = Mock(
         return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
     )
@@ -420,12 +421,12 @@ def test_render_passes_render_source(monkeypatch) -> None:
                 "render",
                 "project-dir",
                 "--render-source",
-                "original",
+                source,
             ]
         )
         == 0
     )
-    assert render_project.call_args.kwargs["render_source"] == "original"
+    assert render_project.call_args.kwargs["render_source"] == source
     assert render_project.call_args.kwargs["compress"] == "off"
     assert render_project.call_args.kwargs["allow_larger"] is False
 

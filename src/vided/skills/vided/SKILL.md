@@ -324,6 +324,9 @@ Render to a specific output path when the user asks for a named artifact:
 uvx vided render project-dir --output output/custom-final.mp4 --overwrite
 ```
 
+`render --render-source` accepts `trimmed` (the default) or `original`.
+Trimmed rendering copies the media without re-encoding when no processing is needed.
+
 Render from the original input and trim timeline when the trimmed review file was encoded small
 but the final output should be based on the original source:
 

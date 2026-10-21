@@ -33,7 +33,7 @@ SpeedIndicatorStyle = Literal["dark", "light"]
 AudioPreset = Literal["none", "level", "voice-safe"]
 AgentName = Literal["codex", "claude"]
 ContactSheetSource = Literal["preview", "final"]
-RenderSource = Literal["auto", "trimmed", "original"]
+RenderSource = Literal["trimmed", "original"]
 CompressionMode = Literal["off", "smart"]
 CompressionPriority = Literal["compatibility", "size"]
 
@@ -385,7 +385,7 @@ def render(
     /,
     *,
     audio_preset: AudioPreset | None = None,
-    render_source: RenderSource = "auto",
+    render_source: RenderSource = "trimmed",
     chapters: Annotated[
         bool,
         StoreTrue,

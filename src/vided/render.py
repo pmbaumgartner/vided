@@ -52,7 +52,7 @@ from .sections import Section, _load_sections
 from .trim_timeline import TrimTimeline
 from .trimmer import build_trim_filtergraph
 
-RenderSource = Literal["auto", "trimmed", "original"]
+RenderSource = Literal["trimmed", "original"]
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ def render_project(
     *,
     output: Path | None = None,
     audio_preset: str | None = None,
-    render_source: RenderSource = "auto",
+    render_source: RenderSource = "trimmed",
     chapters: bool = False,
     section_titles: bool = False,
     compress: CompressionMode = "off",
@@ -132,8 +132,8 @@ def render_project(
     dry_run: bool = False,
 ) -> RenderResult:
     validate_sample_options(sample_duration, sample_output)
-    if render_source not in {"auto", "trimmed", "original"}:
-        raise ValidationError("render source must be one of: auto, trimmed, original")
+    if render_source not in {"trimmed", "original"}:
+        raise ValidationError("render source must be one of: trimmed, original")
     compress = normalize_compression_mode(compress)
     compression_priority = normalize_compression_priority(compression_priority)
     sample_duration = sample_duration_seconds(sample_duration)
