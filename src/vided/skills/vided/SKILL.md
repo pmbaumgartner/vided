@@ -186,15 +186,21 @@ absolute. A missing explicit file fails without falling back to `output/final.mp
 ## Titles and text overlays
 
 When overlays are requested, work from `work/transcript.md` after transcription
-and section planning; use its output-timeline line starts, not source times.
+and section planning. Its output-timeline line starts locate relevant passages,
+not necessarily the moment a particular phrase is spoken. Refine overlay timing
+by listening to `work/trimmed.mp4`; do not use source-time timestamps directly.
 Propose:
 
 - One opening `title` at `0` naming the subject. Add a subtitle with the speaker
   and/or date only when the transcript names them; do not invent attribution.
 - `--section-titles` for videos at least 10 minutes long, using the proposed
   sections instead of duplicating their lower-thirds manually.
-- A few lower-thirds for terms or steps when first spoken. Use 2–6 words, not
-  sentences, and place each at the corresponding transcript line start.
+- A few lower-thirds for terms or steps when the narration establishes their
+  meaning. Use 2–6 words, not sentences. Prefer meaningful topic labels over
+  isolated quotes that need context. For a quoted phrase, align its appearance
+  with the phrase itself, not the beginning of the containing sentence, and keep
+  it visible through the phrase with enough reading time. Choose duration from
+  the narration rather than relying on the four-second default.
 
 Overlays cover existing video; they do not add time. Check warnings about titles
 covering speech and adjust placement, duration, or background as appropriate.
@@ -248,8 +254,11 @@ choice to the user and get approval before rendering. Include `--section-titles`
 in the preview command when proposing section banners: it uses the same merge,
 opening-title suppression, fit checks, and warnings as render, even without
 `overlays.json`.
-After approval, render with `--section-titles` if agreed; sidecar overlays apply
-automatically. After re-trimming, review and re-preview against the refreshed
+Still previews verify appearance, not timing or fades. After approval, render
+with `--section-titles` if agreed; sidecar overlays apply automatically. Review
+playback around each overlay with audio to check context, phrase alignment,
+reading time, and fades; adjust and re-render if needed.
+After re-trimming, review and re-preview against the refreshed
 transcript before updating the fingerprint or rendering again.
 
 Use `vided render project-dir --section-titles` to add four-second dark,
