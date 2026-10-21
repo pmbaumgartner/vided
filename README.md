@@ -311,6 +311,11 @@ adjust its timeline. A missing explicit file fails without falling back to the d
 
 ## Titles and Text Overlays
 
+Sections are the video's outline: they drive chapters, split files, and (with
+`--section-titles`) on-screen topic banners. Overlays carry other on-screen
+information, such as an opening title, names, terms, or shortcuts. To show topics
+on screen, use section titles rather than repeating them as overlays.
+
 Create an optional `my-video/overlays.json` using the same output-timeline
 fingerprint as `sections.json`:
 

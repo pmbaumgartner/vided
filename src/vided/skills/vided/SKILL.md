@@ -105,7 +105,8 @@ lines. The omission count is excluded words, not sentences or cuts. No trim mean
 explicit source-time Markdown. Source-gap notes refer to source word-start gaps,
 not silence in the output; do not infer word ends.
 
-For a 10–30 minute video, propose 3–10 topic sections. Choose starts at transcript
+For videos under 10 minutes, propose sections only when chapters or split files
+are requested. For a 10–30 minute video, propose 3–10 topic sections. Choose starts at transcript
 line timestamps, preferring a line after a pause. Use short titles drawn only
 from transcript content; do not invent topics. The first section must start at
 `0`, even if the first transcript line starts later.
@@ -194,10 +195,14 @@ Propose:
 - One opening `title` at `0` naming the subject. Add a subtitle with the speaker
   and/or date only when the transcript names them; do not invent attribution.
 - `--section-titles` for videos at least 10 minutes long, using the proposed
-  sections instead of duplicating their lower-thirds manually.
-- A few lower-thirds for terms or steps when the narration establishes their
-  meaning. Use 2–6 words, not sentences. Prefer meaningful topic labels over
-  isolated quotes that need context. For a quoted phrase, align its appearance
+  sections instead of duplicating their lower-thirds manually. Sections are the
+  only outline: do not add lower-thirds that name or subdivide the current
+  section's topic.
+- A few lower-thirds for information the outline lacks: names or roles, terms the
+  narration defines, numbers, keyboard shortcuts, or URLs. Use 2–6 words, not
+  sentences. Prefer self-explanatory labels over isolated quotes that need
+  context. Avoid the same corner during or just after a section banner. For a
+  quoted phrase, align its appearance
   with the phrase itself, not the beginning of the containing sentence, and keep
   it visible through the phrase with enough reading time. Choose duration from
   the narration rather than relying on the four-second default.
@@ -249,7 +254,8 @@ overlays; final contact sheets do not composite them again.
 
 Run `vided overlays project-dir --preview`, fix validation errors, and review
 warnings. Open the generated `output/overlay-previews/NN.jpg` images; do not rely
-on the table alone. Present the overlay table and proposed `--section-titles`
+on the table alone. Check the merged table for two labels naming the same topic.
+Present the overlay table and proposed `--section-titles`
 choice to the user and get approval before rendering. Include `--section-titles`
 in the preview command when proposing section banners: it uses the same merge,
 opening-title suppression, fit checks, and warnings as render, even without
