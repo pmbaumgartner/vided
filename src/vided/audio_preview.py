@@ -19,7 +19,7 @@ from .ffmpeg import (
     run_command,
 )
 from .project import load_project, project_paths
-from .trim_timeline import TimelineSpan, TrimTimeline, parse_trim_timeline
+from .trim_timeline import TimelineSpan, TrimTimeline, require_project_timeline
 
 DEFAULT_PREVIEW_DURATION = 15.0
 
@@ -175,9 +175,8 @@ def _longest_preview_segment(project_root: Path, cfg: dict[str, Any]) -> Timelin
 
 
 def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> TrimTimeline:
-    timeline = cfg.get("trim_timeline")
     try:
-        return parse_trim_timeline(timeline.get("segments") if isinstance(timeline, dict) else None)
+        return require_project_timeline(cfg)
     except ValidationError as exc:
         raise ProjectError(
             "Automatic audio preview requires valid saved trim timeline metadata. "

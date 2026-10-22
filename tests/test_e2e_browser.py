@@ -129,7 +129,7 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
         "rect": {"x": 20, "y": 20, "w": 100, "h": 80},
         "style": {"type": "solid", "color": "black"} if explicit else {"type": "blur"},
     }
-    from vided.redactions import project_timeline
+    from vided.trim_timeline import project_timeline
 
     timeline = project_timeline(read_json(project / "project.json"))
     item["source_start"] = timeline.inverse_point(2) if timeline is not None else 2

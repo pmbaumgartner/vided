@@ -11,9 +11,9 @@ from urllib.parse import unquote, urlparse
 
 from .frames import generate_frames
 from .project import project_paths, read_json, write_json
-from .redactions import project_timeline, resolve_redactions, validate_redaction_document
+from .redactions import resolve_redactions, validate_redaction_document
 from .errors import ValidationError
-from .trim_timeline import timeline_fingerprint
+from .trim_timeline import project_timeline, timeline_fingerprint
 
 STATIC_DIR = Path(__file__).parent / "static"
 

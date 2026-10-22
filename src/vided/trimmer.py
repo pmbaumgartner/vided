@@ -49,7 +49,7 @@ from .project import (
     project_paths,
     save_project,
 )
-from .trim_timeline import TrimSegment, TrimTimeline
+from .trim_timeline import TrimSegment, TrimTimeline, project_timeline
 from .vad import (
     activity_ranges_from_vad_report,
     load_or_create_vad_report,
@@ -854,6 +854,7 @@ def run_trim_plan(
     sample_duration: float | None = None,
     sample_output: Path | None = None,
 ) -> OperationResult:
+    previous = project_timeline(plan.config)
     validate_sample_options(sample_duration, sample_output)
     sample_duration = sample_duration_seconds(sample_duration)
     is_sample = sample_duration is not None
@@ -934,7 +935,7 @@ def run_trim_plan(
                     write_metadata=lambda: save_project(plan.project_root, cfg),
                 )
         if not is_sample:
-            _notice_restored_footage(plan)
+            _notice_restored_footage(plan, previous)
             try:
                 from .overlays import warn_stale_overlays
                 from .sections import warn_stale_sections
@@ -967,28 +968,20 @@ def run_trim_plan(
     )
 
 
-def _notice_restored_footage(plan: TrimPlan) -> None:
-    old = plan.config.get("trim_timeline")
-    if old is None:
+def _notice_restored_footage(plan: TrimPlan, previous: TrimTimeline | None) -> None:
+    if previous is None:
         return
-    from .trim_timeline import parse_trim_timeline
-
-    try:
-        previous = parse_trim_timeline(old.get("segments"))
-        restored = sum(
-            segment.source_duration
-            - sum(
-                max(
-                    0.0,
-                    min(segment.source_end, prior.source_end)
-                    - max(segment.source_start, prior.source_start),
-                )
-                for prior in previous.segments
+    restored = sum(
+        segment.source_duration
+        - sum(
+            max(
+                0.0,
+                min(segment.source_end, prior.source_end)
+                - max(segment.source_start, prior.source_start),
             )
-            for segment in plan.timeline.segments
+            for prior in previous.segments
         )
-    except (ValidationError, AttributeError, TypeError) as exc:
-        print(f"warning: cannot compare previous trim coverage: {exc}", file=sys.stderr)
-        return
+        for segment in plan.timeline.segments
+    )
     if restored > 1e-6:
         print(f"Restored {restored:.2f}s of footage; review with `vided ui {plan.project_root}`")

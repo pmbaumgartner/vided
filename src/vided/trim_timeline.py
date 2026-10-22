@@ -192,6 +192,26 @@ def parse_trim_timeline(raw: Any) -> TrimTimeline:
     return TrimTimeline(tuple(segments))
 
 
+def project_timeline(project: Mapping[str, Any]) -> TrimTimeline | None:
+    """Missing metadata is identity; malformed metadata is an error."""
+    if "trim_timeline" not in project:
+        return None
+    raw = project["trim_timeline"]
+    if not isinstance(raw, Mapping):
+        raise ValidationError("trim_timeline must be an object")
+    return parse_trim_timeline(raw.get("segments"))
+
+
+def require_project_timeline(
+    project: Mapping[str, Any], *, missing_message: str = "Run vided trim first"
+) -> TrimTimeline:
+    """Load a saved timeline for features that require a prior trim."""
+    timeline = project_timeline(project)
+    if timeline is None:
+        raise ValidationError(missing_message)
+    return timeline
+
+
 def build_trim_timeline(segments: Sequence[TrimSegment]) -> dict[str, Any]:
     return TrimTimeline(tuple(segments)).as_dict()
 

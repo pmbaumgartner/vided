@@ -140,6 +140,8 @@ Trim with the default audio-level detector:
 uvx vided trim my-video --overwrite
 ```
 
+Malformed saved trim-timeline metadata is rejected before encoding or replacing existing output.
+
 This keeps any sufficiently loud audio activity, including non-speech sound.
 Audio smoothing (`--smooth silence,speech`, default `0.2s,0.1s`) first removes
 speech runs shorter than the speech threshold, then fills silence runs shorter

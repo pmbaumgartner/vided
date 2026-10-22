@@ -21,7 +21,12 @@ from helpers import (
 from vided import transcribe, trimmer
 from vided.errors import ValidationError
 from vided.project import default_project_config, load_project, write_json
-from vided.trim_timeline import build_trim_timeline, parse_trim_timeline, timeline_fingerprint
+from vided.trim_timeline import (
+    project_timeline,
+    build_trim_timeline,
+    parse_trim_timeline,
+    timeline_fingerprint,
+)
 
 
 @pytest.mark.parametrize("mode", ["full", "dry-run", "sample", "failed", "no-transcript"])
@@ -50,7 +55,7 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     )
     original_json = paths.transcript_json.read_bytes()
     old_markdown = transcribe.transcript_markdown(
-        segments, source_duration=10.0, trim_timeline=old_timeline
+        segments, source_duration=10.0, timeline=project_timeline({"trim_timeline": old_timeline})
     )
     paths.transcript_md.write_text(old_markdown, encoding="utf-8")
 
@@ -688,8 +693,36 @@ def test_restored_notice_compares_source_coverage(
     patch_probe_media(monkeypatch, trimmer)
     stub_trim_segments(monkeypatch, *[trimmer.TrimSegment(*s) for s in new_segments])
     plan = trimmer.plan_trim(basic_project.root)
-    trimmer._notice_restored_footage(plan)
+    trimmer._notice_restored_footage(plan, project_timeline(plan.config))
     assert ("Restored" in capsys.readouterr().out) is expected
+
+
+@pytest.mark.parametrize("raw", [None, "invalid", {"segments": []}])
+@pytest.mark.parametrize("mode", ["full", "sample", "dry-run"])
+def test_malformed_previous_timeline_rejected_before_encoding(
+    basic_project, monkeypatch, raw, mode
+):
+    project = basic_project.root
+    cfg = load_project(project)
+    cfg["trim_timeline"] = raw
+    write_json(basic_project.paths.project_json, cfg)
+    before = basic_project.paths.project_json.read_bytes()
+    basic_project.paths.trimmed.write_bytes(b"existing output")
+    patch_probe_media(monkeypatch, trimmer)
+    stub_trim_segments(monkeypatch, trimmer.TrimSegment(0, 8))
+    plan = trimmer.plan_trim(project)
+    commands = []
+    monkeypatch.setattr(trimmer, "run_command", lambda *args, **kwargs: commands.append(args))
+    with pytest.raises(ValidationError, match="trim_timeline"):
+        trimmer.run_trim_plan(
+            plan,
+            overwrite=True,
+            dry_run=mode == "dry-run",
+            sample_duration=1 if mode == "sample" else None,
+        )
+    assert commands == []
+    assert basic_project.paths.trimmed.read_bytes() == b"existing output"
+    assert basic_project.paths.project_json.read_bytes() == before
 
 
 @pytest.mark.parametrize("mode", ["full", "sample", "dry-run", "failed"])

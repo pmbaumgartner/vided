@@ -15,7 +15,7 @@ from .project import load_project, project_paths, read_json, write_json
 from .time_ranges import TimeRange
 from .trim_timeline import (
     TrimTimeline,
-    parse_trim_timeline,
+    project_timeline,
     timeline_fingerprint,
 )
 from .vad import (
@@ -245,11 +245,8 @@ def project_transcript(
 
 
 def transcript_markdown(
-    segments: list[Segment], *, source_duration: float, trim_timeline: dict[str, Any] | None
+    segments: list[Segment], *, source_duration: float, timeline: TrimTimeline | None
 ) -> str:
-    timeline = (
-        parse_trim_timeline(trim_timeline.get("segments")) if trim_timeline is not None else None
-    )
     projected, omitted = project_transcript(segments, timeline)
     lines: list[str] = []
     previous: ProjectedLine | None = None
@@ -287,7 +284,7 @@ def refresh_transcript_markdown(project: Path) -> None:
     markdown = transcript_markdown(
         segments,
         source_duration=data["source_duration"],
-        trim_timeline=cfg.get("trim_timeline"),
+        timeline=project_timeline(cfg),
     )
     p.transcript_md.write_text(markdown, encoding="utf-8")
 
@@ -322,7 +319,7 @@ def transcribe_project(
     chunks = plan_chunks(ranges, probabilities, max_chunk_seconds=cap)
     segments = recognize_chunks(samples, chunks)
     markdown = transcript_markdown(
-        segments, source_duration=duration, trim_timeline=cfg.get("trim_timeline")
+        segments, source_duration=duration, timeline=project_timeline(cfg)
     )
     write_json(
         json_path,

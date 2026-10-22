@@ -11,9 +11,9 @@ from vided import trimmer
 from vided.ffmpeg import probe_media
 from vided.frames import generate_frames
 from vided.project import create_project, project_paths, read_json, write_json
-from vided.redactions import project_timeline, resolve_redactions
+from vided.redactions import resolve_redactions
 from vided.render import render_project
-from vided.trim_timeline import timeline_fingerprint
+from vided.trim_timeline import project_timeline, timeline_fingerprint
 from vided.ui_server import ensure_ui_frames
 
 

@@ -12,7 +12,7 @@ from vided import cli, transcribe, trimmer
 from vided._version import get_version
 from vided.project import load_project, save_project, write_json
 from vided.skill_installer import SkillInstallResult
-from vided.trim_timeline import build_trim_timeline, timeline_fingerprint
+from vided.trim_timeline import project_timeline, build_trim_timeline, timeline_fingerprint
 
 
 @pytest.fixture
@@ -274,7 +274,7 @@ def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch)
     )
     original_json = paths.transcript_json.read_bytes()
     old_markdown = transcribe.transcript_markdown(
-        segments, source_duration=10.0, trim_timeline=old_timeline
+        segments, source_duration=10.0, timeline=project_timeline({"trim_timeline": old_timeline})
     )
     paths.transcript_md.write_text(old_markdown, encoding="utf-8")
 

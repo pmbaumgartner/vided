@@ -4,7 +4,38 @@ import math
 import pytest
 
 from vided.errors import ValidationError
-from vided.trim_timeline import TrimSegment, TrimTimeline, parse_trim_timeline, timeline_fingerprint
+from vided.trim_timeline import (
+    TrimSegment,
+    TrimTimeline,
+    parse_trim_timeline,
+    timeline_fingerprint,
+    project_timeline,
+    require_project_timeline,
+)
+
+
+def test_project_timeline_missing_and_required():
+    assert project_timeline({}) is None
+    with pytest.raises(ValidationError, match="Run vided trim first"):
+        require_project_timeline({})
+    with pytest.raises(ValidationError, match="Run vided trim before defining output sections"):
+        require_project_timeline(
+            {}, missing_message="Run vided trim before defining output sections"
+        )
+
+
+def test_project_loaders_parse_saved_timeline():
+    timeline = TrimTimeline((TrimSegment(1, 5, 2, True),))
+    cfg = {"trim_timeline": timeline.as_dict()}
+    assert project_timeline(cfg) == timeline
+    assert require_project_timeline(cfg) == timeline
+
+
+@pytest.mark.parametrize("raw", [None, "invalid", [], {"segments": []}])
+def test_project_loaders_reject_malformed_metadata(raw):
+    for loader in (project_timeline, require_project_timeline):
+        with pytest.raises(ValidationError, match="trim_timeline"):
+            loader({"trim_timeline": raw})
 
 
 def test_precise_roundtrip():

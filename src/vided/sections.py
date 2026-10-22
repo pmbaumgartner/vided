@@ -19,7 +19,7 @@ from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
 from .trim_timeline import (
     TrimTimeline,
-    parse_trim_timeline,
+    require_project_timeline,
 )
 
 STALE_SECTIONS = (
@@ -43,10 +43,10 @@ def load_sections(project: Path) -> list[Section]:
     """Validate sections, derive touching ends, and print advisory warnings to stderr."""
     cfg = load_project(project)
     p = project_paths(project, config=cfg)
-    timeline = cfg.get("trim_timeline")
-    if not isinstance(timeline, dict):
-        raise ValidationError("Run vided trim before defining output sections")
-    return _load_sections(p, parse_trim_timeline(timeline.get("segments")))
+    timeline = require_project_timeline(
+        cfg, missing_message="Run vided trim before defining output sections"
+    )
+    return _load_sections(p, timeline)
 
 
 def _load_sections(p: ProjectPaths, segments: TrimTimeline | None) -> list[Section]:

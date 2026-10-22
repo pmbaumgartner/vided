@@ -8,7 +8,7 @@ from typing import Any
 
 from .errors import ValidationError
 from .project import REDACTIONS_FILE, project_paths, read_json, write_json
-from .trim_timeline import TrimTimeline, parse_trim_timeline
+from .trim_timeline import TrimTimeline
 
 
 @dataclass(frozen=True)
@@ -233,13 +233,3 @@ def validate_redaction(
         raise ValidationError(f"{redaction_id}: rectangle extends beyond video width")
     if height and rect.y + rect.h > height:
         raise ValidationError(f"{redaction_id}: rectangle extends beyond video height")
-
-
-def project_timeline(project: dict[str, Any]) -> TrimTimeline | None:
-    """Missing metadata is identity; malformed metadata is an error."""
-    if "trim_timeline" not in project:
-        return None
-    raw = project["trim_timeline"]
-    if not isinstance(raw, dict):
-        raise ValidationError("trim_timeline must be an object")
-    return parse_trim_timeline(raw.get("segments"))

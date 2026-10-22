@@ -44,7 +44,8 @@ uvx vided init /path/to/input.mp4 --output-dir project-dir
    Use the default audio-level detector when non-speech audio matters, such as music, game audio,
    room sound, or sound effects. Use `--overwrite` when rerunning trim so stale
    `work/trimmed.mp4` is replaced. Trimmed outputs contain only rendered video and audio streams,
-   with source subtitle streams, data streams, and chapters omitted.
+   with source subtitle streams, data streams, and chapters omitted. Malformed saved trim-timeline
+   metadata is rejected before encoding or replacing existing output.
 
 ```bash
 uvx vided trim project-dir --detector vad --overwrite

@@ -7,7 +7,12 @@ from vided import cli
 from vided.errors import ValidationError
 from vided.project import project_paths, read_json, write_json
 from vided.sections import Section, format_sections, load_sections
-from vided.trim_timeline import TrimSegment, build_trim_timeline, timeline_fingerprint
+from vided.trim_timeline import (
+    project_timeline,
+    TrimSegment,
+    build_trim_timeline,
+    timeline_fingerprint,
+)
 
 
 @pytest.fixture
@@ -162,7 +167,9 @@ def test_section_warnings_follow_split_multiword_markdown(section_project, capsy
         project_paths(section_project).transcript_json,
         {"segments": [asdict(segment) for segment in segments]},
     )
-    markdown = t.transcript_markdown(segments, source_duration=30, trim_timeline=timeline)
+    markdown = t.transcript_markdown(
+        segments, source_duration=30, timeline=project_timeline({"trim_timeline": timeline})
+    )
     assert "[00:00:00.0] Hello there" in markdown
     assert "[00:00:04.0] Resume now." in markdown
     load_sections(section_project)

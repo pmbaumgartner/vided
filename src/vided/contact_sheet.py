@@ -17,7 +17,8 @@ from .frames import (
 from .image_badge import DARK_BADGE_STYLE, render_text_badge
 from .overlays import Overlay, composite_overlays, load_overlays, render_overlays
 from .project import load_project, project_paths
-from .redactions import Redaction, load_redactions, project_timeline, resolve_redactions
+from .redactions import Redaction, load_redactions, resolve_redactions
+from .trim_timeline import project_timeline
 
 BACKGROUND = "#101218"
 NORMAL_BORDER = "#303746"

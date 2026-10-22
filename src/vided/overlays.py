@@ -25,7 +25,7 @@ from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
 from .trim_timeline import (
     TrimTimeline,
-    parse_trim_timeline,
+    require_project_timeline,
 )
 
 STALE_OVERLAYS = (
@@ -169,10 +169,10 @@ def load_overlays(project: Path, *, sections: list[Section] | None = None) -> li
     """Load and merge overlays, applying defaults/clipping and advisory warnings."""
     cfg = load_project(project)
     p = project_paths(project, config=cfg)
-    timeline = cfg.get("trim_timeline")
-    if not isinstance(timeline, dict):
-        raise ValidationError("Run vided trim before defining output overlays")
-    return _load_overlays(p, cfg, parse_trim_timeline(timeline.get("segments")), sections=sections)
+    timeline = require_project_timeline(
+        cfg, missing_message="Run vided trim before defining output overlays"
+    )
+    return _load_overlays(p, cfg, timeline, sections=sections)
 
 
 def _load_overlays(
@@ -234,10 +234,10 @@ def render_overlays(project: Path, *, overlays: list[Overlay] | None = None) -> 
     cfg = load_project(project)
     p = project_paths(project, config=cfg)
     if overlays is None:
-        timeline = cfg.get("trim_timeline")
-        if not isinstance(timeline, dict):
-            raise ValidationError("Run vided trim before defining output overlays")
-        overlays = _load_overlays(p, cfg, parse_trim_timeline(timeline.get("segments")))
+        timeline = require_project_timeline(
+            cfg, missing_message="Run vided trim before defining output overlays"
+        )
+        overlays = _load_overlays(p, cfg, timeline)
     return _render_overlays(p, cfg, overlays)
 
 

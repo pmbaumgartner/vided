@@ -9,7 +9,7 @@ from typing import Any
 from .errors import ValidationError
 from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
 from .project import load_project, project_paths, save_project, write_json
-from .trim_timeline import timeline_fingerprint
+from .trim_timeline import project_timeline, timeline_fingerprint
 
 
 @dataclass(frozen=True)
@@ -93,6 +93,7 @@ def generate_frames(
 ) -> Path:
     ensure_tool("ffmpeg")
     cfg = load_project(project_root)
+    timeline = project_timeline(cfg)
     p = project_paths(project_root, config=cfg)
     trimmed = p.trimmed
     if not trimmed.exists():
@@ -139,7 +140,6 @@ def generate_frames(
     if not frames:
         raise ValidationError(f"No frames were extracted from {trimmed}")
 
-    timeline = cfg.get("trim_timeline")
     frames_json = {
         "schema_version": 1,
         "trim_timeline": timeline_fingerprint(timeline) if timeline is not None else None,

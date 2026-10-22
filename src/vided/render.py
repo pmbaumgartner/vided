@@ -47,9 +47,9 @@ from .ffmpeg import (
 from .filtergraph import build_final_filtergraph, write_filtergraph
 from .overlays import Overlay, _load_overlays, _render_overlays
 from .project import ProjectPaths, load_project, project_paths
-from .redactions import Redaction, load_redactions, project_timeline, resolve_redactions
+from .redactions import Redaction, load_redactions, resolve_redactions
 from .sections import Section, _load_sections
-from .trim_timeline import TrimTimeline
+from .trim_timeline import TrimTimeline, project_timeline
 from .trimmer import build_trim_filtergraph
 
 RenderSource = Literal["trimmed", "original"]
