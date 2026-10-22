@@ -8,7 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from typing import Any, Literal, cast
 
-from PIL import Image, ImageFont
+from PIL import Image
 
 from .errors import ValidationError
 from .ffmpeg import ensure_tool, ffmpeg_base_args, run_command
@@ -49,33 +49,13 @@ class Overlay:
     theme: Theme = "dark"
     background: Background | None = None
     position: Position | None = None
-    # None selects the renderer's built-in font candidates.
-    font: Path | None = None
 
     @property
     def duration(self) -> float:
         return self.end - self.start
 
 
-def _font_path(project: Path, document: dict[str, Any]) -> Path | None:
-    if "font" not in document:
-        return None
-    value = document["font"]
-    if not isinstance(value, str) or not value.strip():
-        raise ValidationError("font must be a TTF/OTF path")
-    try:
-        path = (project / value).resolve()
-        if path.suffix.lower() not in {".ttf", ".otf"} or not path.is_file():
-            raise ValidationError(
-                f"Cannot load overlay font: {path} (expected an existing TTF/OTF)"
-            )
-        ImageFont.truetype(str(path), size=24)
-    except (OSError, ValueError, RuntimeError) as exc:
-        raise ValidationError(f"Cannot load overlay font: {value}: {exc}") from exc
-    return path
-
-
-def _parse_overlay(item: Any, index: int, duration: float, font: Path | None) -> Overlay:
+def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
     prefix = f"overlay {index}"
     if not isinstance(item, dict):
         raise ValidationError(f"{prefix} must be an object")
@@ -123,7 +103,6 @@ def _parse_overlay(item: Any, index: int, duration: float, font: Path | None) ->
         theme=cast(Theme, theme),
         background=cast(Background | None, background),
         position=cast(Position | None, position),
-        font=font,
     )
 
 
@@ -172,7 +151,7 @@ def _warn_overlays(overlays: list[Overlay], cfg: dict[str, Any], speech: list[fl
             )
 
 
-def section_overlays(sections: list[Section], *, font: Path | None = None) -> list[Overlay]:
+def section_overlays(sections: list[Section]) -> list[Overlay]:
     """Build default four-second lower-thirds on the output timeline."""
     return [
         Overlay(
@@ -181,7 +160,6 @@ def section_overlays(sections: list[Section], *, font: Path | None = None) -> li
             section.start,
             min(section.start + 4, sections[-1].end),
             position="bottom-left",
-            font=font,
         )
         for section in sections
     ]
@@ -211,7 +189,7 @@ def _load_overlays(
         if path.exists() or sections is None
         else {"overlays": []}
     )
-    if set(document) - {"schema_version", "timeline", "trim_timeline", "font", "overlays"}:
+    if set(document) - {"schema_version", "timeline", "trim_timeline", "overlays"}:
         raise ValidationError("overlays.json has unknown keys")
     raw = document.get("overlays")
     if not isinstance(raw, list):
@@ -220,13 +198,11 @@ def _load_overlays(
         raise ValidationError("Run vided trim before defining output overlays")
     if path.exists():
         validate_fingerprint(document, segments, STALE_OVERLAYS)
-    font = _font_path(p.root, document)
     overlays = [
-        _parse_overlay(item, index, segments.output_duration, font)
-        for index, item in enumerate(raw, 1)
+        _parse_overlay(item, index, segments.output_duration) for index, item in enumerate(raw, 1)
     ]
     if sections:
-        generated = section_overlays(sections, font=font)
+        generated = section_overlays(sections)
         if any(overlay.type == "title" and overlay.start == 0 for overlay in overlays):
             generated = generated[1:]
         overlays.extend(generated)

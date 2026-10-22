@@ -218,8 +218,8 @@ seconds or the same timestamp format, must be positive, and defaults to 3 s for
 titles and 4 s for lower-thirds. Durations clip to the trimmed end. `theme` is `dark`
 (default) or `light`; title-only `background` is `solid` (default) or `dim`;
 lower-third-only `position` is one of the four corners (default `bottom-left`).
-Unknown keys are rejected. Optional top-level `font` is a loadable TTF/OTF path,
-project-relative or absolute; omission selects built-in font fallback.
+Unknown keys are rejected. Text uses the bundled Inter font (SemiBold text,
+Regular subtitle), grayscale only.
 
 Full trims warn without failing when this sidecar is stale. Review times against
 `work/transcript.md` before updating its fingerprint. Validation advises on short
@@ -231,7 +231,8 @@ per lower-third block. Unfittable text raises an error identifying the overlay.
 `vided render` automatically loads `overlays.json` when present, validates it, and
 writes full-frame RGBA PNGs to `work/overlays/NN.png` before compositing them.
 Solid titles are opaque, dim titles have a semi-transparent full-frame background,
-and corner banners are transparent outside their rounded box. Overlays fade in/out
+and lower-thirds are a translucent rounded panel with a soft shadow, transparent
+elsewhere. Overlays fade in/out
 for 0.25 seconds, appear after redactions and before compression scaling/fps, and
 work with trimmed/original sources, audio presets, and sample renders. They do not
 extend video duration.
@@ -269,8 +270,8 @@ transcript before updating the fingerprint or rendering again.
 
 Use `vided render project-dir --section-titles` to add four-second dark,
 bottom-left lower-thirds from validated `sections.json`, including sample renders.
-This works without `overlays.json`; when present, its font is inherited and its
-overlays are merged before fit checks and warnings. A title at output time 0
+This works without `overlays.json`; when present, its overlays are merged before
+fit checks and warnings. A title at output time 0
 suppresses the first section's lower-third. Titles are clipped at the output end;
 missing, invalid, or stale sections fail before rendering.
 

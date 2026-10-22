@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-from pathlib import Path
-import shutil
 
-from PIL import Image, ImageChops, ImageFont, ImageStat
+from PIL import Image, ImageChops, ImageStat
 import pytest
 
 from vided import cli, overlays as overlay_module
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, render_overlays
 from vided.project import project_paths, read_json, write_json
-from vided.sections import Section
 from vided.trim_timeline import timeline_fingerprint
 from vided.trim_timeline import TrimSegment, build_trim_timeline
 
@@ -201,51 +198,6 @@ def test_overlay_validation(overlay_project, fields, match):
     )
     with pytest.raises(ValidationError, match=match):
         load_overlays(overlay_project)
-
-
-@pytest.mark.parametrize("filename", ["missing.ttf", "invalid.otf"])
-def test_bad_font_rejected(overlay_project, filename):
-    if filename == "invalid.otf":
-        (overlay_project / filename).write_text("not a font")
-    change_document(overlay_project, font=filename)
-    with pytest.raises(ValidationError, match="Cannot load overlay font"):
-        load_overlays(overlay_project)
-
-
-@pytest.mark.parametrize("absolute", [False, True])
-def test_custom_font_resolved_and_loadable(overlay_project, absolute):
-    from vided.image_badge import _FONT_CANDIDATES, fit_overlay
-
-    for candidate in _FONT_CANDIDATES:
-        try:
-            font = ImageFont.truetype(candidate, size=24)
-        except OSError:
-            continue
-        if not isinstance(font.path, str):
-            continue
-        path = Path(font.path)
-        if path.is_file() and path.suffix.lower() in {".ttf", ".otf"}:
-            break
-    else:
-        pytest.skip("no installed TTF/OTF font")
-    target = overlay_project / "fonts" / path.name
-    target.parent.mkdir()
-    shutil.copyfile(path, target)
-    change_document(
-        overlay_project, font=str(target if absolute else target.relative_to(overlay_project))
-    )
-    overlays = load_overlays(
-        overlay_project, sections=[Section("Intro", 0, 10), Section("Ending", 10, 20)]
-    )
-    assert [o.text for o in overlays] == ["Universe\nNASA", "Light-years", "Ending"]
-    assert all(o.font == target.resolve() for o in overlays)
-    for overlay in overlays:
-        layout = fit_overlay(overlay, 1280, 720)
-        for block in layout.blocks:
-            assert isinstance(block.font, ImageFont.FreeTypeFont)
-            assert isinstance(block.font.path, str)
-            assert Path(block.font.path) == target.resolve()
-    assert len(render_overlays(overlay_project)) == 2
 
 
 def test_advisories_and_half_open_overlap(overlay_project, capsys):

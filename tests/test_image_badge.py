@@ -41,8 +41,11 @@ def test_lower_third_corner_and_transparency(corner):
     assert image.mode == "RGBA"
     assert image.size == (1280, 720)
     alpha = image.getchannel("A")
-    left, top, right, bottom = alpha.getbbox()
-    inset = round(720 * 0.035)
+    # The panel is the only region above the soft shadow's opacity.
+    panel = alpha.point(lambda value: 255 if value > 150 else 0).getbbox()
+    assert panel is not None
+    left, top, right, bottom = panel
+    inset = round(720 * 0.07)
     assert (left == inset) if corner.endswith("left") else (right == 1280 - inset)
     assert (top == inset) if corner.startswith("top") else (bottom == 720 - inset)
     assert alpha.getpixel((640, 360)) == 0
@@ -64,14 +67,23 @@ def test_unfittable_text_identifies_overlay(kind, renderer):
         )
 
 
-@pytest.mark.parametrize("background,alpha", [("solid", 255), ("dim", 166)])
-def test_title_background_and_frame(background, alpha):
+@pytest.mark.parametrize(
+    "theme,background,alpha",
+    [("dark", "solid", 255), ("dark", "dim", 215), ("light", "solid", 255), ("light", "dim", 215)],
+)
+def test_title_background_and_frame(theme, background, alpha):
     image = render_title_card(
-        Overlay("title", "NASA", 0, 3, subtitle="Universe", background=background), 640, 360
+        Overlay("title", "NASA", 0, 3, subtitle="Universe", theme=theme, background=background),
+        640,
+        360,
     )
     assert image.size == (640, 360)
     assert image.mode == "RGBA"
-    assert image.getpixel((0, 0)) == (0, 0, 0, alpha)
+    pixel = image.getpixel((0, 0))
+    assert isinstance(pixel, tuple)
+    *rgb, corner_alpha = pixel
+    assert corner_alpha == alpha
+    assert max(rgb) < 40 if theme == "dark" else min(rgb) > 215
 
 
 def test_long_title_wraps_and_shrinks():

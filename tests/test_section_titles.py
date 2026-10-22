@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 from PIL import Image
 import pytest
@@ -29,10 +28,9 @@ def section_project(tmp_path):
 
 
 def test_section_overlay_defaults_and_output_clipping():
-    font = Path("custom.ttf")
-    assert section_overlays([Section("Intro", 0, 18), Section("End", 18, 20)], font=font) == [
-        Overlay("lower-third", "Intro", 0, 4, position="bottom-left", font=font),
-        Overlay("lower-third", "End", 18, 20, position="bottom-left", font=font),
+    assert section_overlays([Section("Intro", 0, 18), Section("End", 18, 20)]) == [
+        Overlay("lower-third", "Intro", 0, 4, position="bottom-left"),
+        Overlay("lower-third", "End", 18, 20, position="bottom-left"),
     ]
 
 

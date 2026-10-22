@@ -324,7 +324,6 @@ fingerprint as `sections.json`:
   "schema_version": 1,
   "timeline": "output",
   "trim_timeline": "0123456789ab",
-  "font": "fonts/DejaVuSans.ttf",
   "overlays": [
     {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
     {"type": "lower-third", "text": "Light-years", "start": 12, "position": "bottom-left"}
@@ -333,8 +332,7 @@ fingerprint as `sections.json`:
 ```
 
 Copy the current fingerprint from `work/transcript.md` and choose text and starts
-from your transcript. `font` must point to an existing TTF/OTF file (project-relative
-or absolute); omit it to use built-in font fallback. Starts and durations accept
+from your transcript. Text uses the bundled Inter font. Starts and durations accept
 seconds or `HH:MM:SS.sss`; duration defaults to 3 seconds for titles and 4 for
 lower-thirds, clipped at the trimmed end. Optional `theme` is `dark` (default) or
 `light`. Titles use `background: "solid"` (default) or `"dim"`; lower-thirds use
@@ -364,8 +362,7 @@ overlays; final contact sheets do not composite them again.
 
 Use `vided render my-video --section-titles` to burn in validated `sections.json`
 titles as four-second dark, bottom-left lower-thirds, including sample renders.
-No `overlays.json` is required. When present, its font is used and its overlays
-are merged; a title starting at 0 suppresses the first section's lower-third.
+No `overlays.json` is required. When present, its overlays are merged; a title starting at 0 suppresses the first section's lower-third.
 
 ## Advanced Flags
 
