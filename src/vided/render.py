@@ -2,34 +2,22 @@ from __future__ import annotations
 
 import shutil
 import sys
-from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
 from .audio_presets import audio_filter_for_preset
 from .chapters import format_chapters, remux_chapters
 from .compression import (
-    output_sample_command,
-    CompressionDecision,
     CompressionMode,
     CompressionPriority,
     append_output_video_filter,
-    choose_smart_compression,
-    normalize_compression_mode,
-    normalize_compression_priority,
-    render_config_with_compression,
     video_filter_args,
 )
 from .encoding import (
-    media_candidate,
-    publish_media,
-    validate_completed_media,
+    PreparedMediaJob,
+    OutputMediaPaths,
+    run_output_media,
     MediaResult,
-    build_sample_estimate,
-    ensure_output_not_larger,
-    sample_duration_seconds,
-    sample_output_path,
-    validate_sample_options,
     video_encode_args,
 )
 from .errors import ValidationError
@@ -89,17 +77,27 @@ def _copy_trimmed_to_final(
     if not dry_run:
         if not trimmed.exists():
             raise FileNotFoundError(f"Trimmed video not found: {trimmed}. Run `vided trim` first.")
-        same_file = trimmed.resolve() == output.resolve()
-        if output.exists() and not overwrite and not same_file:
-            raise FileExistsError(
-                f"Final video already exists: {output}. Use --overwrite to replace it."
-            )
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if not same_file:
-            with media_candidate(output) as candidate:
-                shutil.copy2(trimmed, candidate)
-                validate_completed_media(probe_media(candidate))
-                publish_media(candidate, output)
+        if trimmed.resolve() == output.resolve():
+            output.parent.mkdir(parents=True, exist_ok=True)
+            return output
+
+    run_output_media(
+        paths=OutputMediaPaths(output, p.root, p.work_dir, output.parent, output.stem),
+        prepare=lambda duration, mode: PreparedMediaJob(
+            trimmed,
+            None,
+            {},
+            0.0,
+            lambda config, destination, duration: (destination, None),
+            lambda destination, command: (
+                shutil.copy2(trimmed, destination) if not dry_run else None
+            ),
+        ),
+        sample_collision_error="",
+        exists_label="Final video",
+        overwrite=overwrite,
+        dry_run=dry_run,
+    )
 
     return output
 
@@ -121,95 +119,80 @@ def render_project(
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> MediaResult:
-    validate_sample_options(sample_duration, sample_output)
     if render_source not in {"trimmed", "original"}:
         raise ValidationError("render source must be one of: trimmed, original")
-    compress = normalize_compression_mode(compress)
-    compression_priority = normalize_compression_priority(compression_priority)
-    sample_duration = sample_duration_seconds(sample_duration)
-    cfg = load_project(project_root)
-    p = project_paths(project_root, config=cfg)
-    timeline = project_timeline(cfg)
-    sections = (
-        _load_sections(p, timeline)
-        if section_titles or (chapters and sample_duration is None)
-        else None
-    )
-    if output is None:
-        output = p.output_dir / "final.mp4"
-    elif not output.is_absolute():
-        output = p.root / output
+    context: tuple[dict[str, Any], ProjectPaths, TrimTimeline | None] | None = None
 
-    final_output = output
-    if sample_duration is not None:
-        output = sample_output_path(
-            requested=sample_output,
-            default_dir=final_output.parent,
-            label=final_output.stem,
-            suffix="smart" if compress == "smart" else "current",
+    def resolve_paths() -> OutputMediaPaths:
+        nonlocal context
+        cfg = load_project(project_root)
+        p = project_paths(project_root, config=cfg)
+        timeline = project_timeline(cfg)
+        context = cfg, p, timeline
+        destination = output
+        if destination is None:
+            destination = p.output_dir / "final.mp4"
+        elif not destination.is_absolute():
+            destination = p.root / destination
+        return OutputMediaPaths(
+            destination, p.root, p.work_dir, destination.parent, destination.stem, destination.stem
         )
-        if not output.is_absolute():
-            output = p.root / output
-        if output.resolve() == final_output.resolve():
-            raise ValidationError("render sample output cannot be the final output path")
 
-    def render_candidate(destination: Path) -> MediaResult:
-        return _render_candidate(
+    def prepare(duration: float | None, mode: str) -> PreparedMediaJob:
+        assert context is not None
+        cfg, p, timeline = context
+        sections = (
+            _load_sections(p, timeline)
+            if section_titles or (chapters and duration is None)
+            else None
+        )
+        return _prepare_render(
             p,
             cfg=cfg,
             timeline=timeline,
             sections=sections,
-            output=destination,
-            final_output=final_output,
             audio_preset=audio_preset,
             render_source=render_source,
             chapters=chapters,
             section_titles=section_titles,
-            compress=compress,
-            compression_priority=compression_priority,
-            max_fps=max_fps,
-            sample_duration=sample_duration,
+            compress=mode,
+            sample_duration=duration,
             overwrite=overwrite if dry_run else True,
             dry_run=dry_run,
         )
 
-    if dry_run:
-        return render_candidate(output)
-    if output.exists() and not overwrite:
-        raise FileExistsError(
-            f"Final video already exists: {output}. Use --overwrite to replace it."
-        )
-    with media_candidate(output) as candidate:
-        result = render_candidate(candidate)
-        validate_completed_media(probe_media(candidate))
-        if result.compression is not None and sample_duration is None:
-            reference = p.original if render_source == "original" else p.trimmed
-            ensure_output_not_larger(candidate, reference, allow_larger=allow_larger, dry_run=False)
-        publish_media(candidate, output)
-        sample = replace(result.sample, path=output) if result.sample is not None else None
-        return replace(result, path=output, sample=sample)
+    return run_output_media(
+        paths=resolve_paths,
+        prepare=prepare,
+        sample_duration=sample_duration,
+        sample_output=sample_output,
+        sample_collision_error="render sample output cannot be the final output path",
+        exists_label="Final video",
+        compress=compress,
+        compression_priority=compression_priority,
+        max_fps=max_fps,
+        overwrite=overwrite,
+        dry_run=dry_run,
+        allow_larger=allow_larger,
+    )
 
 
-def _render_candidate(
+def _prepare_render(
     p: ProjectPaths,
     *,
     cfg: dict[str, Any],
     timeline: TrimTimeline | None,
     sections: list[Section] | None,
-    output: Path,
-    final_output: Path,
     audio_preset: str | None,
     render_source: RenderSource,
     chapters: bool,
     section_titles: bool,
-    compress: CompressionMode,
-    compression_priority: CompressionPriority,
-    max_fps: float | None,
+    compress: str,
     sample_duration: float | None,
     overwrite: bool,
     dry_run: bool,
-) -> MediaResult:
-    """Build a completed render at the caller-owned candidate destination."""
+) -> PreparedMediaJob:
+    """Prepare render assets and caller-specific execution."""
     chapter_sections = sections if chapters and sample_duration is None else None
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
     redaction_data = load_redactions(p.root)
@@ -242,21 +225,26 @@ def _render_candidate(
         and compress == "off"
         and sample_duration is None
     ):
-        if not dry_run:
-            if not p.trimmed.exists():
-                raise FileNotFoundError(
-                    f"Trimmed video not found: {p.trimmed}. Run `vided trim` first."
+
+        def copy(destination: Path, command: list[str] | None) -> None:
+            if not dry_run:
+                if not p.trimmed.exists():
+                    raise FileNotFoundError(
+                        f"Trimmed video not found: {p.trimmed}. Run `vided trim` first."
+                    )
+                shutil.copy2(p.trimmed, destination)
+            if chapter_metadata is not None:
+                remux_chapters(
+                    destination, destination, chapter_metadata, overwrite=True, dry_run=dry_run
                 )
-            shutil.copy2(p.trimmed, output)
-        if chapter_metadata is not None:
-            remux_chapters(output, output, chapter_metadata, overwrite=True, dry_run=dry_run)
-        return _render_result(
-            output,
-            command=None,
-            dry_run=dry_run,
-            sample_duration=None,
-            full_duration=0.0,
-            compression=None,
+
+        return PreparedMediaJob(
+            p.trimmed,
+            None,
+            render_cfg,
+            0.0,
+            lambda config, destination, duration: (destination, None),
+            copy,
         )
 
     source = p.original if render_source == "original" else p.trimmed
@@ -320,45 +308,20 @@ def _render_candidate(
             )
         return rendered, command
 
-    compression_decision: CompressionDecision | None = None
-    if compress == "smart":
-        assert source_info is not None
-        compression_decision = choose_smart_compression(
-            source,
-            source_info,
-            render_cfg,
-            sample_command=lambda encoding, destination, window: output_sample_command(
-                build_command({**render_cfg, **encoding}, destination, None)[1], window
-            ),
-            priority=compression_priority,
-            max_fps=max_fps,
-            full_duration=full_duration,
-            sample_dir=p.work_dir / "compression-samples",
-            sample_label=final_output.stem,
-            dry_run=dry_run,
-            runner=lambda cmd: run_command(cmd, dry_run=False),
-        )
-        render_cfg = render_config_with_compression(render_cfg, compression_decision)
+    def execute(rendered: Path, command: list[str] | None) -> None:
+        assert command is not None
+        ensure_tool("ffmpeg")
+        if not dry_run:
+            rendered.parent.mkdir(parents=True, exist_ok=True)
+            if "-filter_complex" in command:
+                write_filtergraph(
+                    p.work_dir / "filtergraph.txt", command[command.index("-filter_complex") + 1]
+                )
+        run_command(command, dry_run=dry_run)
+        if chapter_metadata is not None:
+            remux_chapters(rendered, rendered, chapter_metadata, overwrite=True, dry_run=dry_run)
 
-    rendered, command = build_command(render_cfg, output, sample_duration)
-    ensure_tool("ffmpeg")
-    if not dry_run:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        if "-filter_complex" in command:
-            write_filtergraph(
-                p.work_dir / "filtergraph.txt", command[command.index("-filter_complex") + 1]
-            )
-    run_command(command, dry_run=dry_run)
-    if chapter_metadata is not None:
-        remux_chapters(rendered, rendered, chapter_metadata, overwrite=True, dry_run=dry_run)
-    return _render_result(
-        rendered,
-        command=command,
-        dry_run=dry_run,
-        sample_duration=sample_duration,
-        full_duration=full_duration,
-        compression=compression_decision,
-    )
+    return PreparedMediaJob(source, source_info, render_cfg, full_duration, build_command, execute)
 
 
 def _build_from_trimmed(
@@ -375,7 +338,6 @@ def _build_from_trimmed(
     sample_duration: float | None,
     overwrite: bool,
 ) -> tuple[Path, list[str]]:
-    sample_duration = sample_duration_seconds(sample_duration)
     if not trimmed.exists():
         raise FileNotFoundError(f"Trimmed video not found: {trimmed}. Run `vided trim` first.")
 
@@ -453,7 +415,6 @@ def _build_one_pass(
     sample_duration: float | None,
     overwrite: bool,
 ) -> tuple[Path, list[str]]:
-    sample_duration = sample_duration_seconds(sample_duration)
     assert media_info is not None
     if any(segment.source_end > media_info.duration for segment in timeline.segments):
         raise ValidationError("trim segment exceeds source duration")
@@ -536,30 +497,3 @@ def _trim_speed_indicator_enabled(cfg: dict[str, Any]) -> bool:
         speed_indicator_raw if isinstance(speed_indicator_raw, dict) else {}
     )
     return bool(speed_indicator.get("enabled", False))
-
-
-def _render_result(
-    path: Path,
-    *,
-    command: list[str] | None,
-    dry_run: bool,
-    sample_duration: float | None,
-    full_duration: float,
-    compression: CompressionDecision | None,
-) -> MediaResult:
-    sample = None
-    if sample_duration is not None:
-        sample = build_sample_estimate(
-            path,
-            sample_duration=sample_duration,
-            full_duration=full_duration,
-            dry_run=dry_run,
-        )
-    return MediaResult(
-        path=path,
-        command=command,
-        dry_run=dry_run,
-        wrote_files=not dry_run,
-        sample=sample,
-        compression=compression,
-    )

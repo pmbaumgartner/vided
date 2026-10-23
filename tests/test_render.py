@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import vided.encoding as encoding
+import vided.compression as compression
 
 import vided.render as render
 from helpers import (
@@ -72,7 +74,7 @@ def test_copy_final_failure_preserves_accepted_output(trimmed_project, monkeypat
             raise OSError("copy failed")
 
     monkeypatch.setattr(render.shutil, "copy2", copy)
-    monkeypatch.setattr(render, "probe_media", lambda path: video_info(path, duration=0))
+    monkeypatch.setattr(encoding, "probe_media", lambda path: video_info(path, duration=0))
     with pytest.raises((OSError, ValidationError)):
         copy_trimmed_to_final(project, overwrite=True)
     assert output.read_bytes() == b"accepted"
@@ -146,6 +148,7 @@ def test_no_effects_render_accepts_chapters_before_publication(
     monkeypatch.setattr(render.shutil, "copy2", copy)
     monkeypatch.setattr(render, "remux_chapters", chapters)
     monkeypatch.setattr(render, "probe_media", probe)
+    monkeypatch.setattr(encoding, "probe_media", probe)
     if failure:
         with pytest.raises((OSError, ValidationError)):
             render_project(project, chapters=True, overwrite=True)
@@ -375,7 +378,7 @@ def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, s
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
     patch_probe_media(monkeypatch, render, duration=13)
     monkeypatch.setattr(
-        render,
+        compression,
         "choose_smart_compression",
         lambda *args, **kwargs: CompressionDecision(
             mode="smart",
@@ -463,6 +466,7 @@ def _capture_command(monkeypatch, **video_info_kwargs: Any) -> list[CommandCall]
         return video_info(path, **settings)
 
     monkeypatch.setattr(render, "probe_media", probe)
+    monkeypatch.setattr(encoding, "probe_media", probe)
     return calls
 
 
@@ -592,8 +596,8 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
     monkeypatch.setattr(render, "resolve_redactions", lambda *a, **k: [])
     monkeypatch.setattr(render, "_load_sections", lambda *args: [Section("One", 0, 1)])
     monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(render, "choose_smart_compression", lambda *a, **k: object())
-    monkeypatch.setattr(render, "render_config_with_compression", lambda cfg, _: cfg)
+    monkeypatch.setattr(compression, "choose_smart_compression", lambda *a, **k: object())
+    monkeypatch.setattr(compression, "render_config_with_compression", lambda cfg, _: cfg)
 
     def encode(cmd, **kwargs):
         Path(cmd[-1]).write_bytes(b"encoded")
@@ -619,6 +623,7 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
         return video_info(path)
 
     monkeypatch.setattr(render, "probe_media", probe)
+    monkeypatch.setattr(encoding, "probe_media", probe)
 
     def size(path, *a, **k):
         events.append("size")
@@ -626,7 +631,7 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
         if failure == "size":
             raise ValidationError("size failed")
 
-    monkeypatch.setattr(render, "ensure_output_not_larger", size)
+    monkeypatch.setattr(encoding, "ensure_output_not_larger", size)
     if failure:
         with pytest.raises((OSError, ValidationError)):
             render_project(project, chapters=True, compress="smart", overwrite=True)
@@ -671,7 +676,7 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
         assert kwargs["full_duration"] == (5 if source == "original" else 10)
         return CompressionDecision("smart", "compatibility", candidate, 1000, 30, None, None)
 
-    monkeypatch.setattr(render, "choose_smart_compression", choose)
+    monkeypatch.setattr(compression, "choose_smart_compression", choose)
     result = render_project(
         project,
         render_source=source,

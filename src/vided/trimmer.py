@@ -9,26 +9,17 @@ from pathlib import Path
 from typing import Any
 
 from .compression import (
-    output_sample_command,
-    CompressionDecision,
     CompressionMode,
     CompressionPriority,
     append_output_video_filter,
-    choose_smart_compression,
     normalize_compression_mode,
     normalize_compression_priority,
-    render_config_with_compression,
 )
 from .encoding import (
-    media_candidate,
-    publish_media,
-    validate_completed_media,
+    PreparedMediaJob,
+    OutputMediaPaths,
+    run_output_media,
     MediaResult,
-    build_sample_estimate,
-    ensure_output_not_larger,
-    sample_duration_seconds,
-    sample_output_path,
-    validate_sample_options,
     video_encode_args,
 )
 from .errors import ValidationError
@@ -779,7 +770,6 @@ def build_trim_command(
     sample_duration: float | None = None,
 ) -> list[str]:
     output = output or plan.output
-    sample_duration = sample_duration_seconds(sample_duration)
     graph = build_trim_filtergraph(
         plan.timeline.segments,
         has_audio=plan.media_info.has_audio,
@@ -845,117 +835,70 @@ def run_trim_plan(
     sample_output: Path | None = None,
 ) -> MediaResult:
     previous = project_timeline(plan.config)
-    validate_sample_options(sample_duration, sample_output)
-    sample_duration = sample_duration_seconds(sample_duration)
-    is_sample = sample_duration is not None
-    output = plan.output
-    if is_sample:
-        p = project_paths(plan.project_root, config=plan.config)
-        output = sample_output_path(
-            requested=sample_output,
-            default_dir=p.output_dir,
-            label="trim",
-            suffix="smart" if plan.compress == "smart" else "current",
-        )
-        if not output.is_absolute():
-            output = p.root / output
-        if output.resolve() == plan.output.resolve():
-            raise ValidationError("trim sample output cannot be the project trimmed video path")
+    p = project_paths(plan.project_root, config=plan.config)
 
-    if output.exists() and not overwrite and not dry_run:
-        raise FileExistsError(
-            f"Trimmed file already exists: {output}. Use --overwrite to replace it."
-        )
+    def execute(destination: Path, command: list[str] | None) -> None:
+        assert command is not None
+        run_command(command, dry_run=dry_run)
 
-    ensure_tool("ffmpeg")
-    if not dry_run:
-        _write_trim_assets(plan)
-    compression_decision: CompressionDecision | None = None
-    if plan.compress == "smart":
-        compression_decision = choose_smart_compression(
+    def prepare(duration: float | None, mode: str) -> PreparedMediaJob:
+        ensure_tool("ffmpeg")
+        if not dry_run:
+            _write_trim_assets(plan)
+        return PreparedMediaJob(
             plan.original,
             plan.media_info,
             plan.render_config,
-            sample_command=lambda encoding, destination, window: output_sample_command(
+            plan.timeline.output_duration,
+            lambda encoding, destination, duration: (
+                destination,
                 build_trim_command(
-                    replace(plan, render_config={**plan.render_config, **encoding}),
+                    replace(plan, render_config=encoding),
                     output=destination,
+                    sample_duration=duration,
                 ),
-                window,
             ),
-            priority=plan.compression_priority,
-            max_fps=plan.max_fps,
-            full_duration=plan.timeline.output_duration,
-            sample_dir=project_paths(plan.project_root, config=plan.config).work_dir
-            / "compression-samples",
-            sample_label=output.stem,
-            dry_run=dry_run,
-            runner=lambda cmd: run_command(cmd, dry_run=False),
+            execute,
         )
-        plan = replace(
-            plan,
-            render_config=render_config_with_compression(
-                plan.render_config,
-                compression_decision,
-            ),
-        )
-    cmd = build_trim_command(plan, output=output, sample_duration=sample_duration)
-    if dry_run:
-        run_command(cmd, dry_run=True)
-    else:
-        with media_candidate(output) as candidate:
-            cmd = build_trim_command(plan, output=candidate, sample_duration=sample_duration)
-            run_command(cmd, dry_run=False)
-            info = probe_media(candidate)
-            validate_completed_media(info)
-            if compression_decision is not None and not is_sample:
-                ensure_output_not_larger(
-                    candidate, plan.original, allow_larger=allow_larger, dry_run=False
-                )
-            if is_sample:
-                publish_media(candidate, output)
-            else:
-                cfg = dict(plan.config)
-                cfg["trimmed_video"] = replace(info, path=output).as_dict()
-                cfg["trim_timeline"] = plan.timeline.as_dict()
-                publish_media(
-                    candidate,
-                    output,
-                    metadata=project_paths(plan.project_root, config=cfg).project_json,
-                    write_metadata=lambda: save_project(plan.project_root, cfg),
-                )
-        if not is_sample:
-            _notice_restored_footage(plan, previous)
-            try:
-                from .overlays import warn_stale_overlays
-                from .sections import warn_stale_sections
-                from .transcribe import refresh_transcript_markdown
 
-                warn_stale_sections(plan.project_root, plan.timeline)
-                warn_stale_overlays(plan.project_root, plan.timeline)
-                refresh_transcript_markdown(plan.project_root)
-            except Exception as exc:
-                print(
-                    f"warning: media published, but derived metadata refresh failed: {exc}",
-                    file=sys.stderr,
-                )
+    def write_metadata(info: VideoInfo, output: Path) -> None:
+        cfg = dict(plan.config)
+        cfg["trimmed_video"] = replace(info, path=output).as_dict()
+        cfg["trim_timeline"] = plan.timeline.as_dict()
+        save_project(plan.project_root, cfg)
 
-    sample = None
-    if is_sample:
-        sample = build_sample_estimate(
-            output,
-            sample_duration=sample_duration,
-            full_duration=plan.timeline.output_duration,
-            dry_run=dry_run,
-        )
-    return MediaResult(
-        path=output,
-        command=cmd,
+    result = run_output_media(
+        paths=OutputMediaPaths(plan.output, p.root, p.work_dir, p.output_dir, "trim"),
+        prepare=prepare,
+        sample_duration=sample_duration,
+        sample_output=sample_output,
+        sample_collision_error="trim sample output cannot be the project trimmed video path",
+        exists_label="Trimmed file",
+        compress=plan.compress,
+        compression_priority=plan.compression_priority,
+        max_fps=plan.max_fps,
+        overwrite=overwrite,
         dry_run=dry_run,
-        wrote_files=not dry_run,
-        sample=sample,
-        compression=compression_decision,
+        allow_larger=allow_larger,
+        metadata=p.project_json,
+        write_metadata=write_metadata,
     )
+    if not dry_run and result.sample is None:
+        _notice_restored_footage(plan, previous)
+        try:
+            from .overlays import warn_stale_overlays
+            from .sections import warn_stale_sections
+            from .transcribe import refresh_transcript_markdown
+
+            warn_stale_sections(plan.project_root, plan.timeline)
+            warn_stale_overlays(plan.project_root, plan.timeline)
+            refresh_transcript_markdown(plan.project_root)
+        except Exception as exc:
+            print(
+                f"warning: media published, but derived metadata refresh failed: {exc}",
+                file=sys.stderr,
+            )
+    return result
 
 
 def _notice_restored_footage(plan: TrimPlan, previous: TrimTimeline | None) -> None:

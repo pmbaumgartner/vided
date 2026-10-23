@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Mapping
 
 from .errors import ValidationError
-from .ffmpeg import VideoInfo
+from .ffmpeg import VideoInfo, probe_media
 
 if TYPE_CHECKING:
     from .compression import CompressionDecision
@@ -237,3 +237,139 @@ def _cleanup_backup(backup: Path) -> None:
         backup.unlink(missing_ok=True)
     except OSError as exc:
         print(f"warning: recovery backup retained at {backup}: {exc}", file=sys.stderr)
+
+
+@dataclass(frozen=True)
+class PreparedMediaJob:
+    """Prepared inputs and callbacks; a None command denotes caller-owned copying."""
+
+    source: Path
+    source_info: VideoInfo | None
+    render_config: dict[str, Any]
+    full_duration: float
+    build_command: Callable[[dict[str, Any], Path, float | None], tuple[Path, list[str] | None]]
+    execute: Callable[[Path, list[str] | None], object]
+
+
+@dataclass(frozen=True)
+class OutputMediaPaths:
+    output: Path
+    root: Path
+    work_dir: Path
+    sample_dir: Path
+    sample_label: str
+    compression_label: str | None = None
+
+
+def run_output_media(
+    *,
+    paths: OutputMediaPaths | Callable[[], OutputMediaPaths],
+    prepare: Callable[[float | None, str], PreparedMediaJob],
+    sample_duration: float | None = None,
+    sample_output: Path | None = None,
+    sample_collision_error: str,
+    exists_label: str,
+    compress: str = "off",
+    compression_priority: str = "compatibility",
+    max_fps: float | None = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
+    allow_larger: bool = False,
+    metadata: Path | None = None,
+    write_metadata: Callable[[VideoInfo, Path], None] | None = None,
+) -> MediaResult:
+    """Validate before preparation, then execute and atomically publish a candidate.
+
+    Metadata receives probed candidate info and the public path; samples never
+    update metadata. Execution callbacks own tools and caller-specific assets.
+    """
+    # Compression imports encoding's argument helpers.
+    from .compression import (
+        choose_smart_compression,
+        normalize_compression_mode,
+        normalize_compression_priority,
+        output_sample_command,
+        render_config_with_compression,
+    )
+    from .ffmpeg import run_command
+
+    validate_sample_options(sample_duration, sample_output)
+    duration = sample_duration_seconds(sample_duration)
+    mode = normalize_compression_mode(compress)
+    priority = normalize_compression_priority(compression_priority)
+    resolved = paths if isinstance(paths, OutputMediaPaths) else paths()
+    output = resolved.output
+    if duration is not None:
+        final_output = output
+        output = sample_output_path(
+            requested=sample_output,
+            default_dir=resolved.sample_dir,
+            label=resolved.sample_label,
+            suffix="smart" if mode == "smart" else "current",
+        )
+        if not output.is_absolute():
+            output = resolved.root / output
+        if output.resolve() == final_output.resolve():
+            raise ValidationError(sample_collision_error)
+    if output.exists() and not overwrite and not dry_run:
+        raise FileExistsError(
+            f"{exists_label} already exists: {output}. Use --overwrite to replace it."
+        )
+    job = prepare(duration, mode)
+    config = job.render_config
+    decision = None
+    if mode == "smart":
+        assert job.source_info is not None
+
+        def sample_command(encoding, destination, window):
+            command = job.build_command({**config, **encoding}, destination, None)[1]
+            assert command is not None
+            return output_sample_command(command, window)
+
+        decision = choose_smart_compression(
+            job.source,
+            job.source_info,
+            config,
+            sample_command=sample_command,
+            priority=priority,
+            max_fps=max_fps,
+            full_duration=job.full_duration,
+            sample_dir=resolved.work_dir / "compression-samples",
+            sample_label=resolved.compression_label or output.stem,
+            dry_run=dry_run,
+            runner=lambda cmd: run_command(cmd, dry_run=False),
+        )
+        config = render_config_with_compression(config, decision)
+
+    def execute(destination):
+        rendered, command = job.build_command(config, destination, duration)
+        job.execute(rendered, command)
+        return command
+
+    if dry_run:
+        command = execute(output)
+    else:
+        with media_candidate(output) as candidate:
+            command = execute(candidate)
+            info = probe_media(candidate)
+            validate_completed_media(info)
+            if decision is not None and duration is None:
+                ensure_output_not_larger(
+                    candidate, job.source, allow_larger=allow_larger, dry_run=False
+                )
+            publish_media(
+                candidate,
+                output,
+                metadata=metadata if duration is None else None,
+                write_metadata=(lambda: write_metadata(info, output))
+                if write_metadata is not None and duration is None
+                else None,
+            )
+    sample = (
+        None
+        if duration is None
+        else build_sample_estimate(
+            output, sample_duration=duration, full_duration=job.full_duration, dry_run=dry_run
+        )
+    )
+    return MediaResult(output, command, dry_run, not dry_run, sample, decision)

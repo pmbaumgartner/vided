@@ -174,6 +174,12 @@ def stub_trim_segments(monkeypatch: Any, *segments: TrimSegment) -> None:
 
 
 def patch_probe_media(monkeypatch, module, **video_info_kwargs: Any) -> None:
+    if module.__name__ in {"vided.render", "vided.trimmer"}:
+        import vided.encoding as encoding
+
+        monkeypatch.setattr(
+            encoding, "probe_media", lambda path: video_info(path, **video_info_kwargs)
+        )
     monkeypatch.setattr(
         module,
         "probe_media",

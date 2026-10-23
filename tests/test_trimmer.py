@@ -6,6 +6,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
+import vided.encoding as encoding
+import vided.compression as compression
 from PIL import Image
 
 from helpers import (
@@ -308,6 +310,7 @@ def test_trim_smart_compression_caps_high_fps(basic_project: BasicProject, monke
     result = trimmer.run_trim_plan(plan, dry_run=True)
 
     cmd = result.command
+    assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
     assert result.compression.candidate.name == "smart-h264-balanced"
@@ -369,6 +372,7 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     assert result.sample.sample_duration == 5.0
     assert result.sample.full_duration == 10.0
     assert result.sample.sample_size_bytes == (None if dry_run else len(b"sample"))
+    assert result.command is not None
     assert result.command[result.command.index("-t") + 1] == "5"
     assert result.path.exists() is not dry_run
     assert plan.output.read_bytes() == b"existing trim"
@@ -662,13 +666,13 @@ def test_trim_failed_candidate_preserves_accepted_media_and_timeline(
         from dataclasses import replace
 
         plan = replace(plan, compress="smart")
-        monkeypatch.setattr(trimmer, "choose_smart_compression", lambda *a, **k: object())
-        monkeypatch.setattr(trimmer, "render_config_with_compression", lambda cfg, _: cfg)
+        monkeypatch.setattr(compression, "choose_smart_compression", lambda *a, **k: object())
+        monkeypatch.setattr(compression, "render_config_with_compression", lambda cfg, _: cfg)
 
         def reject(*a, **k):
             raise ValidationError("size failed")
 
-        monkeypatch.setattr(trimmer, "ensure_output_not_larger", reject)
+        monkeypatch.setattr(encoding, "ensure_output_not_larger", reject)
     with pytest.raises((OSError, ValidationError)):
         trimmer.run_trim_plan(plan, overwrite=True)
     assert paths.trimmed.read_bytes() == b"accepted"
@@ -808,7 +812,7 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
         samples.append(cmd)
         return CompressionDecision("smart", "compatibility", candidate, 1000, 60, None, None)
 
-    monkeypatch.setattr(trimmer, "choose_smart_compression", choose)
+    monkeypatch.setattr(compression, "choose_smart_compression", choose)
     monkeypatch.setattr(
         trimmer, "run_command", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"sample")
     )
