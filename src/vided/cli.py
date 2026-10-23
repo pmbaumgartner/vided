@@ -17,7 +17,7 @@ from .audio_presets import list_audio_presets
 from .audio_preview import render_audio_preview
 from .compression import format_compression_decision, format_compression_result
 from .contact_sheet import render_contact_sheet
-from .encoding import format_sample_estimate, validate_sample_options
+from .encoding import MediaResult, format_sample_estimate, validate_sample_options
 from .errors import ValidationError, VidedError
 from .ffmpeg import ToolError, ensure_tool
 from .project import create_project, project_paths
@@ -111,6 +111,68 @@ class TrimCliOptions:
         )
 
 
+@Parameter(name="*")
+@dataclass(frozen=True)
+class OutputCliOptions:
+    compress: CompressionMode = "off"
+    compression_priority: Annotated[
+        CompressionPriority,
+        Parameter(help="Smart compression bias. compatibility keeps H.264; size may use H.265."),
+    ] = "compatibility"
+    max_fps: Annotated[
+        float | None,
+        Parameter(help="Smart compression FPS cap. Defaults to 30 when compression is smart."),
+    ] = None
+    sample_duration: float | None = None
+    sample_output: Path | None = None
+    allow_larger: Annotated[
+        bool,
+        StoreTrue,
+        Parameter(help="Keep compressed output even if it is larger than the source."),
+    ] = False
+
+
+@dataclass(frozen=True)
+class TrimOutputCliOptions(OutputCliOptions):
+    """Output options for trim.
+
+    Parameters
+    ----------
+    sample_duration
+        Render a short sample instead of writing work/trimmed.mp4.
+    sample_output
+        Sample output path. Requires --sample-duration. Defaults to output/trim-sample-LABEL.mp4.
+    """
+
+
+@dataclass(frozen=True)
+class RenderOutputCliOptions(OutputCliOptions):
+    """Output options for render.
+
+    Parameters
+    ----------
+    sample_duration
+        Render a short sample instead of writing the final video.
+    sample_output
+        Sample output path. Requires --sample-duration. Defaults to output/final-sample-LABEL.mp4.
+    """
+
+
+def _print_media_result(result: MediaResult, *, sample_label: str, output_label: str) -> None:
+    compression = result.compression
+    if compression is not None:
+        print(format_compression_decision(compression))
+    if result.sample is not None:
+        print(f"{sample_label}: {result.path}")
+        print(format_sample_estimate(result.sample))
+    else:
+        print(f"{output_label}: {result.path}")
+        if compression is not None:
+            result_summary = format_compression_result(result.path, compression)
+            if result_summary is not None:
+                print(result_summary)
+
+
 def _trim_options_from_cli(options: TrimCliOptions | None) -> TrimOptions:
     return (options or TrimCliOptions()).to_trim_options()
 
@@ -170,30 +232,7 @@ def trim(
     /,
     *,
     options: TrimCliOptions | None = None,
-    compress: CompressionMode = "off",
-    compression_priority: Annotated[
-        CompressionPriority,
-        Parameter(help="Smart compression bias. compatibility keeps H.264; size may use H.265."),
-    ] = "compatibility",
-    max_fps: Annotated[
-        float | None,
-        Parameter(help="Smart compression FPS cap. Defaults to 30 when compression is smart."),
-    ] = None,
-    sample_duration: Annotated[
-        float | None,
-        Parameter(help="Render a short sample instead of writing work/trimmed.mp4."),
-    ] = None,
-    sample_output: Annotated[
-        Path | None,
-        Parameter(
-            help="Sample output path. Requires --sample-duration. Defaults to output/trim-sample-LABEL.mp4."
-        ),
-    ] = None,
-    allow_larger: Annotated[
-        bool,
-        StoreTrue,
-        Parameter(help="Keep compressed output even if it is larger than the source."),
-    ] = False,
+    output_options: TrimOutputCliOptions | None = None,
     final: Annotated[
         bool,
         StoreTrue,
@@ -206,42 +245,31 @@ def trim(
     overwrite: Annotated[bool, StoreTrue] = False,
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
-    validate_sample_options(sample_duration, sample_output)
-    if sample_duration is not None and (final or final_output is not None):
+    output_options = output_options or TrimOutputCliOptions()
+    validate_sample_options(output_options.sample_duration, output_options.sample_output)
+    if output_options.sample_duration is not None and (final or final_output is not None):
         raise ValidationError("--sample-duration cannot be combined with --final or --final-output")
 
     plan = plan_trim(
         project,
         options=_trim_options_from_cli(options),
         allow_vad_detection=not dry_run,
-        compress=compress,
-        compression_priority=compression_priority,
-        max_fps=max_fps,
+        compress=output_options.compress,
+        compression_priority=output_options.compression_priority,
+        max_fps=output_options.max_fps,
     )
     result = run_trim_plan(
         plan,
         overwrite=overwrite,
         dry_run=dry_run,
-        allow_larger=allow_larger,
-        sample_duration=sample_duration,
-        sample_output=sample_output,
+        allow_larger=output_options.allow_larger,
+        sample_duration=output_options.sample_duration,
+        sample_output=output_options.sample_output,
     )
+    _print_media_result(result, sample_label="Trim sample", output_label="Trimmed video")
     if result.sample is not None:
-        compression = result.compression
-        if compression is not None:
-            print(format_compression_decision(compression))
-        print(f"Trim sample: {result.path}")
-        print(format_sample_estimate(result.sample))
         return 0
 
-    compression = result.compression
-    if compression is not None:
-        print(format_compression_decision(compression))
-    print(f"Trimmed video: {result.path}")
-    if compression is not None:
-        result_summary = format_compression_result(result.path, compression)
-        if result_summary is not None:
-            print(result_summary)
     if final or final_output is not None:
         output = copy_trimmed_to_final(
             project,
@@ -396,34 +424,12 @@ def render(
         StoreTrue,
         Parameter(help="Show validated sections.json titles as lower-thirds (including samples)."),
     ] = False,
-    compress: CompressionMode = "off",
-    compression_priority: Annotated[
-        CompressionPriority,
-        Parameter(help="Smart compression bias. compatibility keeps H.264; size may use H.265."),
-    ] = "compatibility",
-    max_fps: Annotated[
-        float | None,
-        Parameter(help="Smart compression FPS cap. Defaults to 30 when compression is smart."),
-    ] = None,
-    sample_duration: Annotated[
-        float | None,
-        Parameter(help="Render a short sample instead of writing the final video."),
-    ] = None,
-    sample_output: Annotated[
-        Path | None,
-        Parameter(
-            help="Sample output path. Requires --sample-duration. Defaults to output/final-sample-LABEL.mp4."
-        ),
-    ] = None,
-    allow_larger: Annotated[
-        bool,
-        StoreTrue,
-        Parameter(help="Keep compressed output even if it is larger than the source."),
-    ] = False,
+    output_options: RenderOutputCliOptions | None = None,
     output: Path | None = None,
     overwrite: Annotated[bool, StoreTrue] = False,
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
+    output_options = output_options or RenderOutputCliOptions()
     result = render_project(
         project,
         output=output,
@@ -431,30 +437,16 @@ def render(
         render_source=render_source,
         chapters=chapters,
         section_titles=section_titles,
-        compress=compress,
-        compression_priority=compression_priority,
-        max_fps=max_fps,
-        sample_duration=sample_duration,
-        sample_output=sample_output,
-        allow_larger=allow_larger,
+        compress=output_options.compress,
+        compression_priority=output_options.compression_priority,
+        max_fps=output_options.max_fps,
+        sample_duration=output_options.sample_duration,
+        sample_output=output_options.sample_output,
+        allow_larger=output_options.allow_larger,
         overwrite=overwrite,
         dry_run=dry_run,
     )
-    if result.sample is not None:
-        compression = result.compression
-        if compression is not None:
-            print(format_compression_decision(compression))
-        print(f"Render sample: {result.path}")
-        print(format_sample_estimate(result.sample))
-    else:
-        compression = result.compression
-        if compression is not None:
-            print(format_compression_decision(compression))
-        print(f"Rendered video: {result.path}")
-        if compression is not None:
-            result_summary = format_compression_result(result.path, compression)
-            if result_summary is not None:
-                print(result_summary)
+    _print_media_result(result, sample_label="Render sample", output_label="Rendered video")
     return 0
 
 

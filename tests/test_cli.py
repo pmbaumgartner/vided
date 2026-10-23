@@ -173,6 +173,57 @@ def test_ui_passes_frame_generation_options(monkeypatch) -> None:
     }
 
 
+@pytest.mark.parametrize(
+    ("command", "full_output", "sample_prefix"),
+    [("trim", "work/trimmed.mp4", "trim"), ("render", "the final video", "final")],
+)
+def test_output_options_help(command, full_output, sample_prefix) -> None:
+    help_output = " ".join(cli.help_text([command]).split())
+    for flag in (
+        "--compress",
+        "--compression-priority",
+        "--max-fps",
+        "--sample-duration",
+        "--sample-output",
+        "--allow-larger",
+    ):
+        assert f"{flag}:" in help_output
+    assert f"Render a short sample instead of writing {full_output}." in help_output
+    assert f"Defaults to output/{sample_prefix}-sample-LABEL.mp4." in help_output
+
+
+@pytest.mark.parametrize(
+    ("command", "sample_label", "output_label"),
+    [("trim", "Trim sample", "Trimmed video"), ("render", "Render sample", "Rendered video")],
+)
+@pytest.mark.parametrize("sample", [False, True])
+def test_compressed_result_output(
+    command, sample_label, output_label, sample, trim_cli_stubs, monkeypatch, capsys
+) -> None:
+    result = SimpleNamespace(
+        path=Path("project-dir/output/result.mp4"),
+        compression=object(),
+        sample=object() if sample else None,
+    )
+    trim_cli_stubs.run_trim_plan.return_value = result
+    monkeypatch.setattr(cli, "render_project", Mock(return_value=result))
+    monkeypatch.setattr(cli, "format_compression_decision", lambda _: "Compression decision")
+    monkeypatch.setattr(cli, "format_sample_estimate", lambda _: "Sample estimate")
+    monkeypatch.setattr(cli, "format_compression_result", lambda *_: "Compression result")
+
+    args = [command, "project-dir", "--compress", "smart"]
+    if sample:
+        args.extend(["--sample-duration", "15"])
+    assert cli.main(args) == 0
+    label = sample_label if sample else output_label
+    summary = "Sample estimate" if sample else "Compression result"
+    assert capsys.readouterr().out.splitlines() == [
+        "Compression decision",
+        f"{label}: {result.path}",
+        summary,
+    ]
+
+
 def test_trim_help_explains_vad_time_units() -> None:
     help_output = cli.help_text(["trim"])
     assert "--vad-merge-gap-seconds" in help_output
