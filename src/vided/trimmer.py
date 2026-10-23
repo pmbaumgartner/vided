@@ -23,7 +23,7 @@ from .encoding import (
     media_candidate,
     publish_media,
     validate_completed_media,
-    SampleEstimate,
+    MediaResult,
     build_sample_estimate,
     ensure_output_not_larger,
     sample_duration_seconds,
@@ -104,16 +104,6 @@ class TrimPlan:
     max_fps: float | None
     speed_indicator: SpeedIndicatorSettings
     speed_indicator_path: Path | None = None
-
-
-@dataclass(frozen=True)
-class OperationResult:
-    path: Path
-    command: list[str]
-    dry_run: bool
-    wrote_files: bool
-    sample: SampleEstimate | None = None
-    compression: CompressionDecision | None = None
 
 
 _SPEED_INDICATOR_CORNERS = {"top-left", "top-right", "bottom-left", "bottom-right"}
@@ -853,7 +843,7 @@ def run_trim_plan(
     allow_larger: bool = False,
     sample_duration: float | None = None,
     sample_output: Path | None = None,
-) -> OperationResult:
+) -> MediaResult:
     previous = project_timeline(plan.config)
     validate_sample_options(sample_duration, sample_output)
     sample_duration = sample_duration_seconds(sample_duration)
@@ -958,7 +948,7 @@ def run_trim_plan(
             full_duration=plan.timeline.output_duration,
             dry_run=dry_run,
         )
-    return OperationResult(
+    return MediaResult(
         path=output,
         command=cmd,
         dry_run=dry_run,

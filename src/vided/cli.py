@@ -227,14 +227,14 @@ def trim(
         sample_output=sample_output,
     )
     if result.sample is not None:
-        compression = getattr(result, "compression", None)
+        compression = result.compression
         if compression is not None:
             print(format_compression_decision(compression))
         print(f"Trim sample: {result.path}")
         print(format_sample_estimate(result.sample))
         return 0
 
-    compression = getattr(result, "compression", None)
+    compression = result.compression
     if compression is not None:
         print(format_compression_decision(compression))
     print(f"Trimmed video: {result.path}")
@@ -441,13 +441,13 @@ def render(
         dry_run=dry_run,
     )
     if result.sample is not None:
-        compression = getattr(result, "compression", None)
+        compression = result.compression
         if compression is not None:
             print(format_compression_decision(compression))
         print(f"Render sample: {result.path}")
         print(format_sample_estimate(result.sample))
     else:
-        compression = getattr(result, "compression", None)
+        compression = result.compression
         if compression is not None:
             print(format_compression_decision(compression))
         print(f"Rendered video: {result.path}")

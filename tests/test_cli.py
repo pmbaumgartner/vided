@@ -20,7 +20,9 @@ def trim_cli_stubs(monkeypatch):
     plan = object()
     plan_trim = Mock(return_value=plan)
     run_trim_plan = Mock(
-        return_value=SimpleNamespace(path=Path("project-dir/work/trimmed.mp4"), sample=None)
+        return_value=SimpleNamespace(
+            path=Path("project-dir/work/trimmed.mp4"), sample=None, compression=None
+        )
     )
     monkeypatch.setattr(cli, "plan_trim", plan_trim)
     monkeypatch.setattr(cli, "run_trim_plan", run_trim_plan)
@@ -353,7 +355,7 @@ def test_trim_passes_sample_options(trim_cli_stubs, capsys) -> None:
     )
 
     trim_cli_stubs.run_trim_plan.return_value = SimpleNamespace(
-        path=Path("project-dir/output/trim-sample.mp4"), sample=sample
+        path=Path("project-dir/output/trim-sample.mp4"), sample=sample, compression=None
     )
 
     assert (
@@ -383,7 +385,9 @@ def test_trim_passes_sample_options(trim_cli_stubs, capsys) -> None:
 
 def test_render_passes_audio_preset(monkeypatch) -> None:
     render_project = Mock(
-        return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
+        return_value=SimpleNamespace(
+            path=Path("project-dir/output/final.mp4"), sample=None, compression=None
+        )
     )
 
     monkeypatch.setattr(cli, "render_project", render_project)
@@ -410,7 +414,9 @@ def test_render_passes_audio_preset(monkeypatch) -> None:
 @pytest.mark.parametrize("source", ["trimmed", "original"])
 def test_render_passes_render_source(monkeypatch, source) -> None:
     render_project = Mock(
-        return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
+        return_value=SimpleNamespace(
+            path=Path("project-dir/output/final.mp4"), sample=None, compression=None
+        )
     )
 
     monkeypatch.setattr(cli, "render_project", render_project)
@@ -433,7 +439,9 @@ def test_render_passes_render_source(monkeypatch, source) -> None:
 
 def test_render_passes_smart_compression_options(monkeypatch) -> None:
     render_project = Mock(
-        return_value=SimpleNamespace(path=Path("project-dir/output/final.mp4"), sample=None)
+        return_value=SimpleNamespace(
+            path=Path("project-dir/output/final.mp4"), sample=None, compression=None
+        )
     )
 
     monkeypatch.setattr(cli, "render_project", render_project)
@@ -488,7 +496,9 @@ def test_render_sample_prints_sample_estimate(monkeypatch, capsys) -> None:
     def fake_render_project(project: Path, **kwargs):
         assert kwargs["sample_duration"] == 15.0
         assert kwargs["sample_output"] == Path("output/probe.mp4")
-        return SimpleNamespace(path=project / "output" / "probe.mp4", sample=sample)
+        return SimpleNamespace(
+            path=project / "output" / "probe.mp4", sample=sample, compression=None
+        )
 
     monkeypatch.setattr(cli, "render_project", fake_render_project)
 

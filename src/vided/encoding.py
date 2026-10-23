@@ -10,10 +10,13 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from .errors import ValidationError
 from .ffmpeg import VideoInfo
+
+if TYPE_CHECKING:
+    from .compression import CompressionDecision
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,16 @@ class SampleEstimate:
     full_duration: float
     sample_size_bytes: int | None
     estimated_full_size_bytes: int | None
+
+
+@dataclass(frozen=True)
+class MediaResult:
+    path: Path
+    command: list[str] | None
+    dry_run: bool
+    wrote_files: bool
+    sample: SampleEstimate | None = None
+    compression: CompressionDecision | None = None
 
 
 def video_encode_args(render_config: Mapping[str, Any]) -> list[str]:

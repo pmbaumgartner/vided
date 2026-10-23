@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import shutil
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,7 +24,7 @@ from .encoding import (
     media_candidate,
     publish_media,
     validate_completed_media,
-    SampleEstimate,
+    MediaResult,
     build_sample_estimate,
     ensure_output_not_larger,
     sample_duration_seconds,
@@ -53,16 +53,6 @@ from .trim_timeline import TrimTimeline, project_timeline
 from .trimmer import build_trim_filtergraph
 
 RenderSource = Literal["trimmed", "original"]
-
-
-@dataclass(frozen=True)
-class RenderResult:
-    path: Path
-    command: list[str] | None
-    dry_run: bool
-    wrote_files: bool
-    sample: SampleEstimate | None = None
-    compression: CompressionDecision | None = None
 
 
 def copy_trimmed_to_final(
@@ -130,7 +120,7 @@ def render_project(
     allow_larger: bool = False,
     overwrite: bool = False,
     dry_run: bool = False,
-) -> RenderResult:
+) -> MediaResult:
     validate_sample_options(sample_duration, sample_output)
     if render_source not in {"trimmed", "original"}:
         raise ValidationError("render source must be one of: trimmed, original")
@@ -163,7 +153,7 @@ def render_project(
         if output.resolve() == final_output.resolve():
             raise ValidationError("render sample output cannot be the final output path")
 
-    def render_candidate(destination: Path) -> RenderResult:
+    def render_candidate(destination: Path) -> MediaResult:
         return _render_candidate(
             p,
             cfg=cfg,
@@ -218,7 +208,7 @@ def _render_candidate(
     sample_duration: float | None,
     overwrite: bool,
     dry_run: bool,
-) -> RenderResult:
+) -> MediaResult:
     """Build a completed render at the caller-owned candidate destination."""
     chapter_sections = sections if chapters and sample_duration is None else None
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
@@ -556,7 +546,7 @@ def _render_result(
     sample_duration: float | None,
     full_duration: float,
     compression: CompressionDecision | None,
-) -> RenderResult:
+) -> MediaResult:
     sample = None
     if sample_duration is not None:
         sample = build_sample_estimate(
@@ -565,7 +555,7 @@ def _render_result(
             full_duration=full_duration,
             dry_run=dry_run,
         )
-    return RenderResult(
+    return MediaResult(
         path=path,
         command=command,
         dry_run=dry_run,
