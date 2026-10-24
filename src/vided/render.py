@@ -141,11 +141,8 @@ def render_project(
     def prepare(duration: float | None, mode: str) -> PreparedMediaJob:
         assert context is not None
         cfg, p, timeline = context
-        sections = (
-            _load_sections(p, timeline)
-            if section_titles or (chapters and duration is None)
-            else None
-        )
+        include_chapters = chapters and duration is None
+        sections = _load_sections(p, timeline) if section_titles or include_chapters else None
         return _prepare_render(
             p,
             cfg=cfg,
@@ -153,7 +150,7 @@ def render_project(
             sections=sections,
             audio_preset=audio_preset,
             render_source=render_source,
-            chapters=chapters,
+            chapters=include_chapters,
             section_titles=section_titles,
             compress=mode,
             sample_duration=duration,
@@ -193,7 +190,7 @@ def _prepare_render(
     dry_run: bool,
 ) -> PreparedMediaJob:
     """Prepare render assets and caller-specific execution."""
-    chapter_sections = sections if chapters and sample_duration is None else None
+    chapter_sections = sections if chapters else None
     chapter_metadata = p.work_dir / "chapters.ffmeta" if chapter_sections is not None else None
     redaction_data = load_redactions(p.root)
     redactions = resolve_redactions(redaction_data, timeline)
@@ -217,14 +214,23 @@ def _prepare_render(
         chapter_metadata.parent.mkdir(parents=True, exist_ok=True)
         chapter_metadata.write_text(format_chapters(chapter_sections), encoding="utf-8")
 
-    if (
+    has_video_effects = bool(redactions or overlays)
+    has_effects = has_video_effects or audio_filter is not None
+    copy_only = (
         render_source != "original"
-        and not redactions
-        and not overlays
-        and audio_filter is None
+        and not has_effects
         and compress == "off"
         and sample_duration is None
-    ):
+    )
+    force_video_encode = compress == "smart" or (sample_duration is not None and not has_effects)
+    needs_source_info = (
+        compress == "smart"
+        or sample_duration is not None
+        or render_source == "original"
+        or audio_filter is not None
+    )
+
+    if copy_only:
 
         def copy(destination: Path, command: list[str] | None) -> None:
             if not dry_run:
@@ -257,12 +263,7 @@ def _prepare_render(
         full_duration = timeline.output_duration
 
     source_info = None
-    if (
-        compress == "smart"
-        or sample_duration is not None
-        or render_source == "original"
-        or audio_filter is not None
-    ):
+    if needs_source_info:
         source_info = probe_media(source)
         if render_source != "original":
             full_duration = source_info.duration
@@ -287,12 +288,6 @@ def _prepare_render(
                 overwrite=overwrite,
             )
         else:
-            force_video_encode = compress == "smart" or (
-                sample_duration is not None
-                and not redactions
-                and not overlays
-                and audio_filter is None
-            )
             rendered, command = _build_from_trimmed(
                 source,
                 destination,
@@ -302,6 +297,7 @@ def _prepare_render(
                 render_cfg=encoding,
                 audio_filter=audio_filter,
                 media_info=source_info,
+                has_video_effects=has_video_effects,
                 force_video_encode=force_video_encode,
                 sample_duration=duration,
                 overwrite=overwrite,
@@ -334,6 +330,7 @@ def _build_from_trimmed(
     render_cfg: dict[str, Any],
     audio_filter: str | None,
     media_info: VideoInfo | None,
+    has_video_effects: bool,
     force_video_encode: bool,
     sample_duration: float | None,
     overwrite: bool,
@@ -370,7 +367,7 @@ def _build_from_trimmed(
                 file=sys.stderr,
             )
 
-        if redactions or overlays:
+        if has_video_effects:
             graph_for_render = graph
             cmd = [
                 *base_cmd,
