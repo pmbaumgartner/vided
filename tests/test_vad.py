@@ -10,7 +10,6 @@ import pytest
 from helpers import (
     BasicProject,
     build_trim_command_for_test,
-    filtergraph_from,
     patch_probe_media,
     video_info,
     write_basic_project,
@@ -122,12 +121,11 @@ def test_read_wav_rejects_incorrect_format(
 def test_speech_ranges_from_probabilities_uses_thresholds() -> None:
     class FakeModel:
         def __init__(self) -> None:
-            self._probs = iter([0.8, 0.8, 0.1])
+            self._probs = iter(())
             self._np = None
-            self.reset_count = 0
 
         def reset_states(self) -> None:
-            self.reset_count += 1
+            self._probs = iter([0.8, 0.8, 0.1])
 
         def __call__(self, chunk) -> float:
             return next(self._probs)
@@ -145,8 +143,21 @@ def test_speech_ranges_from_probabilities_uses_thresholds() -> None:
         ),
     )
 
-    assert model.reset_count == 1
     assert ranges == [TimeRange(start=0.0, end=1024 / 16000)]
+    # Reusing a stateful decoder must not leak the previous input's tail.
+    assert (
+        vad.speech_ranges_from_probabilities(
+            [0.0] * (vad.VAD_CHUNK_SAMPLES * 3),
+            model=model,
+            settings=vad.VadSettings(
+                threshold=0.5,
+                min_speech_duration_ms=1,
+                min_silence_duration_ms=0,
+                speech_pad_ms=0,
+            ),
+        )
+        == ranges
+    )
 
 
 def test_vad_command_writes_vad_files_but_not_trimmed_video(tmp_path, monkeypatch) -> None:
@@ -199,15 +210,13 @@ def test_vad_trim_command_uses_vad_activity_ranges(tmp_path, monkeypatch) -> Non
         },
     )
 
-    cmd = build_trim_command_for_test(
-        project,
-        options=trimmer.TrimOptions(detector="vad"),
-    )
-    graph = filtergraph_from(cmd)
-
-    assert "trim=start=0:end=2,setpts=(PTS-STARTPTS)/1[v0]" in graph
-    assert "trim=start=2:end=10,setpts=(PTS-STARTPTS)/8[v1]" in graph
-    assert "atempo=2,atempo=2,atempo=2,volume=0[a1]" in graph
+    plan = trimmer.plan_trim(project, options=trimmer.TrimOptions(detector="vad"))
+    assert list(plan.timeline.segments) == [
+        trimmer.TrimSegment(0, 2),
+        trimmer.TrimSegment(2, 10, speed=8, mute_audio=True),
+    ]
+    assert plan.timeline.output_duration == 3.0
+    assert plan.timeline.project_point(6) == 2.5
 
 
 def test_vad_trim_command_preview_does_not_create_vad_report(

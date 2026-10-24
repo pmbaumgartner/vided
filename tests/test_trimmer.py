@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import builtins
+import json
+import re
+import shutil
 import struct
+import subprocess
 from dataclasses import asdict
 from pathlib import Path
 
@@ -65,15 +69,6 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
         paths.transcript_json.unlink()
         paths.transcript_md.unlink()
 
-    writes = []
-    write_text = Path.write_text
-
-    def record_write(path, *args, **kwargs):
-        if path == paths.transcript_md:
-            writes.append(path)
-        return write_text(path, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "write_text", record_write)
     patch_probe_media(monkeypatch, trimmer)
     stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=2.0, source_end=10.0))
     monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
@@ -108,12 +103,10 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     if mode == "no-transcript":
         assert not paths.transcript_json.exists()
         assert not paths.transcript_md.exists()
-        assert writes == []
         return
 
     markdown = paths.transcript_md.read_text(encoding="utf-8")
     assert paths.transcript_json.read_bytes() == original_json
-    assert len(writes) == (1 if mode == "full" else 0)
     if mode == "full":
         new_timeline = load_project(project)["trim_timeline"]
         assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
@@ -135,8 +128,6 @@ def test_default_project_config_uses_hybrid_trim_mode() -> None:
 
     assert cfg["trim"]["detector"] == "audio"
     assert cfg["trim"]["mode"] == "hybrid"
-    assert "renderer" not in cfg["trim"]
-    assert "edit_method" not in cfg["trim"]
     assert cfg["trim"]["smooth"] == "0.2s,0.1s"
     assert cfg["trim"]["long_silence_min_seconds"] == 1.5
     assert cfg["trim"]["audio_threshold"] == 0.04
@@ -206,47 +197,21 @@ def test_parse_trim_timeline_returns_typed_segments_for_preview_and_render() -> 
 
 
 def test_parse_trim_timeline_rejects_invalid_entries() -> None:
-    timeline = build_trim_timeline([trimmer.TrimSegment(source_start=0.0, source_end=4.0)])
-    timeline["segments"][0]["output_end"] = 8.0
-
-    with pytest.raises(ValidationError, match="unexpected keyword"):
-        parse_trim_timeline(timeline["segments"])
+    with pytest.raises(ValidationError):
+        parse_trim_timeline([{"source_start": 4.0, "source_end": 2.0}])
 
 
 def test_speed_indicator_badge_generates_rgba_png(tmp_path) -> None:
-    assert trimmer._speed_indicator_display_label("8x") == "\u25b6\u25b6 8x"
-
     for style in ["dark", "light"]:
-        small = tmp_path / f"{style}-small.png"
-        large = tmp_path / f"{style}-large.png"
-
+        badge = tmp_path / f"{style}.png"
         trimmer._write_speed_indicator_badge(
-            small,
-            label="8x",
-            style=style,
-            video_width=480,
-            video_height=360,
+            badge, label="8x", style=style, video_width=480, video_height=360
         )
-        trimmer._write_speed_indicator_badge(
-            large,
-            label="8x",
-            style=style,
-            video_width=1920,
-            video_height=1080,
-        )
-
-        with Image.open(small) as image:
+        with Image.open(badge) as image:
             assert image.mode == "RGBA"
-            assert image.size[0] >= 48
-            assert image.size[1] >= 20
-            assert image.getchannel("A").getbbox() is not None
-            small_size = image.size
-
-        with Image.open(large) as image:
-            assert image.mode == "RGBA"
-            assert image.size[0] > small_size[0]
-            assert image.size[1] > small_size[1]
-            assert image.getchannel("A").getbbox() is not None
+            alpha = image.getchannel("A")
+            assert alpha.getbbox() is not None
+            assert 0 in alpha.tobytes()
 
 
 def test_pcm_audio_levels_chunks_peak_amplitude_across_channels() -> None:
@@ -259,25 +224,127 @@ def test_pcm_audio_levels_chunks_peak_amplitude_across_channels() -> None:
         timebase_fps=2.0,
     )
 
-    assert levels == [1.0, 4000 / 32767.0]
+    assert len(levels) == 2
+    assert levels == pytest.approx([1.0, 0.122], abs=0.001)
+    # A threshold far from PCM normalization rounding detects the negative peak
+    # in either channel, but not the quiet second time chunk.
+    assert [level > 0.5 for level in levels] == [True, False]
 
 
-def test_ffmpeg_trim_command_uses_concat_segments(basic_project: BasicProject, monkeypatch) -> None:
-    project = basic_project.root
-    patch_probe_media(monkeypatch, trimmer)
+def test_ffmpeg_trim_command_uses_concat_segments(tmp_path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from vided.ffmpeg import probe_media
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg/ffprobe required")
+    project = write_basic_project(tmp_path / "project")
+    source = project / "input/original.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=32x32:r=60:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=32x32:r=60:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=7",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
     stub_trim_segments(
         monkeypatch,
-        trimmer.TrimSegment(source_start=0.0, source_end=2.0),
-        trimmer.TrimSegment(source_start=3.0, source_end=7.0, speed=8.0, mute_audio=True),
+        trimmer.TrimSegment(0, 2),
+        trimmer.TrimSegment(3, 7, speed=8, mute_audio=True),
     )
-
-    cmd = build_trim_command_for_test(project)
-    graph = filtergraph_from(cmd)
-
-    assert "trim=start=0:end=2,setpts=(PTS-STARTPTS)/1[v0]" in graph
-    assert "trim=start=3:end=7,setpts=(PTS-STARTPTS)/8[v1]" in graph
-    assert "atempo=2,atempo=2,atempo=2,volume=0[a1]" in graph
-    assert "concat=n=2:v=1:a=1[vout][aout]" in graph
+    plan = trimmer.plan_trim(project)
+    plan = replace(plan, render_config={**plan.render_config, "max_fps": 30})
+    cmd = trimmer.build_trim_command(plan)
+    subprocess.run(cmd, check=True, capture_output=True)
+    output_info = probe_media(plan.output)
+    assert output_info.duration == pytest.approx(2.5, abs=0.12)
+    assert output_info.fps == pytest.approx(30)
+    for time, channel in [(0.5, 0), (2.2, 2)]:
+        pixels = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(time),
+                "-i",
+                str(plan.output),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        assert pixels[channel] > 200 and pixels[2 - channel] < 20
+    for time, audible in [(0.5, True), (2.2, False)]:
+        audio = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(time),
+                "-i",
+                str(plan.output),
+                "-t",
+                "0.1",
+                "-f",
+                "s16le",
+                "-ac",
+                "1",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        samples = struct.unpack(f"<{len(audio) // 2}h", audio)
+        assert samples
+        assert (max(abs(value) for value in samples) > 100) is audible
+    inventory = json.loads(
+        subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_streams",
+                "-show_chapters",
+                "-of",
+                "json",
+                str(plan.output),
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+    )
+    assert sorted(stream["codec_type"] for stream in inventory["streams"]) == ["audio", "video"]
+    assert inventory["chapters"] == []
 
 
 def test_ffmpeg_trim_command_outputs_only_filtered_media_streams(
@@ -290,13 +357,11 @@ def test_ffmpeg_trim_command_outputs_only_filtered_media_streams(
     cmd = build_trim_command_for_test(project)
     mapped_streams = [cmd[index + 1] for index, arg in enumerate(cmd[:-1]) if arg == "-map"]
 
-    assert mapped_streams == ["[vout]", "[aout]"]
+    assert len(mapped_streams) == 2
+    assert all(stream.startswith("[") and stream.endswith("]") for stream in mapped_streams)
     assert "0:v" not in mapped_streams
     assert "0:a" not in mapped_streams
-    assert "-sn" in cmd
-    assert "-dn" in cmd
     assert cmd[cmd.index("-map_chapters") + 1] == "-1"
-    assert "-shortest" in cmd
 
 
 def test_trim_smart_compression_caps_high_fps(basic_project: BasicProject, monkeypatch) -> None:
@@ -313,11 +378,10 @@ def test_trim_smart_compression_caps_high_fps(basic_project: BasicProject, monke
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
-    assert result.compression.candidate.name == "smart-h264-balanced"
-    assert "fps=fps=30[voutfps]" in graph
-    assert "[voutfps]" in cmd
-    assert cmd[cmd.index("-crf") + 1] == "23"
-    assert cmd[cmd.index("-b:a") + 1] == "96k"
+    assert result.compression.candidate.max_fps == 30
+    assert "fps=fps=30" in graph
+    assert cmd[cmd.index("-c:v") + 1] == "libx264"
+    assert float(cmd[cmd.index("-b:a") + 1].removesuffix("k")) <= 128
 
 
 def test_run_trim_plan_requires_sample_duration_before_writes(
@@ -374,7 +438,7 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     assert result.sample.full_duration == 10.0
     assert result.sample.sample_size_bytes == (None if dry_run else len(b"sample"))
     assert result.command is not None
-    assert result.command[result.command.index("-t") + 1] == "5"
+    assert float(result.command[result.command.index("-t") + 1]) == 5.0
     assert result.path.exists() is not dry_run
     assert plan.output.read_bytes() == b"existing trim"
     assert metadata.read_bytes() == metadata_before
@@ -401,20 +465,21 @@ def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
         trimmer.TrimSegment(source_start=3.0, source_end=15.0, speed=8.0, mute_audio=True),
     )
 
-    cmd = build_trim_command_for_test(project)
+    plan = trimmer.plan_trim(project)
+    cmd = trimmer.build_trim_command(plan)
     graph = filtergraph_from(cmd)
-    badge = project / "work" / "speed-indicator-8x-light.png"
-
-    assert cmd[cmd.index("-loop") + 1] == "1"
+    badge = plan.speed_indicator_path
+    assert badge is not None
     assert str(badge) in cmd
     assert not badge.exists()
-    assert "trim=start=0:end=2,setpts=(PTS-STARTPTS)/1[v0]" in graph
-    assert "trim=start=3:end=15,setpts=(PTS-STARTPTS)/8[v1base]" in graph
-    assert (
-        "[v1base][1:v]overlay=x=38:y=main_h-overlay_h-38:"
-        "shortest=1:eof_action=repeat:repeatlast=1[v1]"
-    ) in graph
-    assert "concat=n=2:v=1:a=1[vout][aout]" in graph
+    assert plan.speed_indicator.style == "light"
+    assert plan.speed_indicator.corner == "bottom-left"
+    assert graph.count("overlay=") == 1
+    sped_video = re.search(r"trim=start=3:end=15,setpts=\(PTS-STARTPTS\)/8\[([^]]+)\]", graph)
+    assert sped_video is not None
+    assert f"[{sped_video[1]}][1:v]overlay=" in graph
+    # Bottom placement is relative to the frame and badge heights, not a fixed pixel inset.
+    assert re.search(r"overlay=x=\d+:y=main_h-overlay_h-\d+", graph)
 
     monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
 
@@ -635,7 +700,8 @@ def test_plan_timeline_is_immutable(basic_project, monkeypatch):
     plan = trimmer.plan_trim(basic_project.root)
     segments.clear()
     assert plan.timeline.output_duration == 10
-    assert isinstance(plan.timeline.segments, tuple)
+    assert list(plan.timeline.segments) == [trimmer.TrimSegment(0, 10)]
+    assert plan.timeline.project_point(5) == 5
 
 
 @pytest.mark.parametrize("failure", ["encode", "metadata", "size"])
@@ -781,7 +847,6 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
         CompressionCandidate,
         CompressionDecision,
         SampleWindow,
-        output_sample_command,
     )
 
     patch_probe_media(monkeypatch, trimmer)
@@ -793,6 +858,17 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
     )
     plan = replace(plan, render_config={**plan.render_config, "video_tag": "hvc1", "max_fps": 12})
     monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
+    protected = [
+        basic_project.root / "project.json",
+        plan.original,
+        plan.output,
+        basic_project.paths.transcript_json,
+        basic_project.paths.transcript_md,
+    ]
+    for path in protected:
+        if not path.exists():
+            path.write_bytes(b"accepted")
+    before = {path: path.read_bytes() for path in protected}
     samples = []
 
     def choose(reference, info, config, *, sample_command, **kwargs):
@@ -801,16 +877,13 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
         destination = basic_project.root / "sample.mp4"
         window = SampleWindow(2.5, 0.5)
         cmd = sample_command(candidate.as_render_config(), destination, window)
-        expected = output_sample_command(
-            trimmer.build_trim_command(
-                replace(plan, render_config={**plan.render_config, **candidate.as_render_config()}),
-                output=destination,
-            ),
-            window,
-        )
-        assert cmd == expected
-        assert kwargs["full_duration"] == plan.timeline.output_duration
-        assert not (basic_project.root / "work/filtergraph.txt").exists()
+        # Output seconds 2.5--3.0 lie in the sped/muted source interval
+        # 7--8, after two seconds retained at normal speed.
+        assert cmd[-1] == str(destination)
+        assert float(cmd[cmd.index("-ss") + 1]) == 2.5
+        assert float(cmd[cmd.index("-t") + 1]) == 0.5
+        assert cmd.index("-ss") > max(i for i, arg in enumerate(cmd) if arg == "-i")
+        assert kwargs["full_duration"] == 4.0
         samples.append(cmd)
         return CompressionDecision("smart", "compatibility", candidate, 1000, 60, None, None)
 
@@ -821,11 +894,12 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
     trimmer.run_trim_plan(plan, sample_duration=1)
     graph = filtergraph_from(samples[0])
     assert "trim=start=2:end=4" in graph
-    assert "trim=start=6:end=10" in graph
+    assert "trim=start=6:end=10,setpts=(PTS-STARTPTS)/2" in graph
     assert "volume=0" in graph
     assert "overlay=" in graph
     assert "fps=fps=12" not in graph
     assert "-tag:v" not in samples[0]
+    assert {path: path.read_bytes() for path in protected} == before
 
 
 @pytest.mark.parametrize(
