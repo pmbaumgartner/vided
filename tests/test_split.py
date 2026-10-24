@@ -88,43 +88,28 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite, source_k
     assert all(output.read_bytes() == b"new video" for output in outputs)
     for output in outputs:
         assert str(output) in stdout
-    assert [command[:-1] for command in commands] == [
-        [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-nostats",
-            "-y" if overwrite else "-n",
-            "-ss",
-            start,
-            "-i",
-            str(source),
-            "-t",
-            duration,
-            "-c:v",
-            "libx265",
-            "-crf",
-            "23",
-            "-preset",
-            "fast",
-            "-pix_fmt",
-            "yuv420p",
-            "-tag:v",
-            "hvc1",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-sn",
-            "-dn",
-            "-map_chapters",
-            "-1",
-            "-movflags",
-            "+faststart",
-        ]
-        for start, duration, output in zip(["0", "10.125"], ["10.125", "9.875"], outputs)
-    ]
+    for command, start, duration in zip(
+        commands, ["0", "10.125"], ["10.125", "9.875"], strict=True
+    ):
+        assert command[0] == "ffmpeg"
+        assert ("-y" if overwrite else "-n") in command
+        assert command.index("-ss") < command.index("-i") < command.index("-t")
+        for option, value in {
+            "-ss": start,
+            "-i": str(source),
+            "-t": duration,
+            "-c:v": "libx265",
+            "-crf": "23",
+            "-preset": "fast",
+            "-pix_fmt": "yuv420p",
+            "-tag:v": "hvc1",
+            "-c:a": "aac",
+            "-b:a": "128k",
+            "-map_chapters": "-1",
+            "-movflags": "+faststart",
+        }.items():
+            assert command[command.index(option) + 1] == value
+        assert "-sn" in command and "-dn" in command
 
 
 @pytest.mark.parametrize("source_kind", ["default", "relative", "absolute"])

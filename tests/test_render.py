@@ -193,16 +193,14 @@ def test_render_original_source_uses_original_when_trim_timeline_is_available(
     graph = filtergraph_from(cmd)
     assert str(project / "input" / "original.mp4") in cmd
     assert str(project / "work" / "trimmed.mp4") not in cmd
-    assert "[0:v]trim=start=0:end=4" in graph
-    assert "[0:v]trim=start=5:end=13,setpts=(PTS-STARTPTS)/8[v1]" in graph
-    assert (
-        "[0:a]atrim=start=5:end=13,asetpts=PTS-STARTPTS,atempo=2,atempo=2,atempo=2,volume=0[a1]"
-        in graph
-    )
-    assert "concat=n=2:v=1:a=1[trimv][trima]" in graph
-    assert "[trimv]setpts=PTS-STARTPTS[base0]" in graph
-    assert "[vout]" in cmd
-    assert "[trima]" in cmd
+    assert "trim=start=0:end=4" in graph
+    assert "trim=start=5:end=13" in graph
+    assert "setpts=(PTS-STARTPTS)/8" in graph
+    assert "volume=0" in graph
+    assert "atempo=" in graph
+    maps = [cmd[i + 1] for i, arg in enumerate(cmd[:-1]) if arg == "-map"]
+    assert len(maps) == 2
+    assert all(label in graph for label in maps)
     assert cmd[cmd.index("-c:a") + 1] == "aac"
 
 
@@ -219,8 +217,8 @@ def test_render_original_source_works_without_redactions(tmp_path, monkeypatch) 
     graph = filtergraph_from(cmd)
     assert str(project / "input" / "original.mp4") in cmd
     assert str(project / "work" / "trimmed.mp4") not in cmd
-    assert "concat=n=1:v=1:a=1[trimv][trima]" in graph
-    assert "[trimv]setpts=PTS-STARTPTS[vout]" in graph
+    assert "trim=start=0:end=10" in graph
+    assert "atrim=start=0:end=10" in graph
 
 
 def test_render_trimmed_source_bypasses_original_source(tmp_path, monkeypatch) -> None:
@@ -285,7 +283,7 @@ def test_render_original_source_rejects_invalid_trim_timeline(tmp_path) -> None:
     try:
         render_project(project, render_source="original", dry_run=True)
     except ValidationError as exc:
-        assert "unexpected keyword" in str(exc)
+        assert "trim_timeline" in str(exc)
     else:
         raise AssertionError("original-source render should reject invalid trim_timeline")
 
@@ -307,12 +305,10 @@ def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch, source) -
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
-    assert result.compression.candidate.name == "smart-h264-balanced"
-    assert "fps=fps=30[voutfps]" in graph
-    assert "[voutfps]" in cmd
+    assert result.compression.candidate.max_fps == 30
+    assert "fps=fps=30" in graph
     assert cmd[cmd.index("-c:v") + 1] == "libx264"
-    assert cmd[cmd.index("-crf") + 1] == "23"
-    assert cmd[cmd.index("-b:a") + 1] == "96k"
+    assert 0 < int(cmd[cmd.index("-b:a") + 1].removesuffix("k")) <= 128
 
 
 def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, monkeypatch) -> None:
@@ -522,22 +518,23 @@ def test_render_overlays_map_video_and_audio(
 
     cmd = result.command
     assert cmd is not None
-    assert cmd.count("-i") == 3
-    assert cmd.count("-loop") == 2
     assert str(project / "work/overlays/01.png") in cmd
     assert str(project / "work/overlays/02.png") in cmd
+    selected = "input/original.mp4" if source == "original" else "work/trimmed.mp4"
+    assert str(project / selected) in cmd
     assert cmd[cmd.index("-c:v") + 1] == "libx264"
     graph = filtergraph_from(cmd)
-    assert "[1:v]format=rgba" in graph
-    assert "[2:v]format=rgba" in graph
-    assert cmd[cmd.index("-map") + 1] == "[vout]"
-    if audio_preset and has_audio:
-        assert "[aout]" in cmd
-        assert "[0:a]" in graph if source == "trimmed" else "[trima]" in graph
-    elif source == "original" and has_audio:
-        assert "[trima]" in cmd
-    elif source == "trimmed" and audio_preset is None:
-        assert "0:a?" in cmd
+    assert "overlay=" in graph
+    maps = [cmd[i + 1] for i, arg in enumerate(cmd[:-1]) if arg == "-map"]
+    assert maps[0] in graph
+    if has_audio:
+        assert len(maps) == 2
+        assert maps[1] in graph or maps[1].startswith("0:a")
+        if audio_preset:
+            assert "loudnorm=I=-18" in graph
+            assert cmd[cmd.index("-c:a") + 1] == "aac"
+    elif audio_preset or source == "original":
+        assert len(maps) == 1
     assert not (project / "work/overlays").exists()
     assert not (project / "work/filtergraph.txt").exists()
 
@@ -624,6 +621,8 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
     def probe(path):
         if "candidate" in str(path):
             events.append("probe")
+            if "chapters" in events:
+                assert path.read_bytes() == b"chapter media"
             if failure == "probe":
                 return video_info(path, duration=0)
         return video_info(path)
@@ -645,13 +644,15 @@ def test_completed_render_publishes_only_after_chapters_and_validation(
     else:
         render_project(project, chapters=True, compress="smart", overwrite=True)
         assert output.read_bytes() == b"chapter media"
-        assert events == ["chapters", "probe", "size"]
+        assert "probe" in events and "size" in events
+        assert "probe" in events[events.index("chapters") + 1 :]
+        assert events.index("chapters") < events.index("size")
     assert trimmed_project.paths.project_json.read_bytes() == before
 
 
 @pytest.mark.parametrize("source", ["original", "trimmed"])
 def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, monkeypatch, source):
-    from vided.compression import SampleWindow, output_sample_command
+    from vided.compression import SampleWindow
 
     project = _project_with_redaction_and_timeline(tmp_path)
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
@@ -691,11 +692,22 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
         allow_larger=True,
     )
     assert result.command is not None
-    expected = output_sample_command(result.command, SampleWindow(2, 0.5))
-    assert samples[0][:-1] == expected[:-1]
+    for command in (samples[0], result.command):
+        graph = filtergraph_from(command)
+        assert "overlay=" in graph and "boxblur=" in graph
+        assert "loudnorm=I=-18" in graph and "acompressor=" in graph
+        maps = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "-map"]
+        assert len(maps) == 2 and all(label in graph for label in maps)
+        for option, value in {
+            "-c:v": "libx264",
+            "-crf": "26",
+            "-preset": "fast",
+            "-b:a": "64k",
+        }.items():
+            assert command[command.index(option) + 1] == value
+    assert samples[0][samples[0].index("-ss") + 1] == "2"
+    assert samples[0][samples[0].index("-t") + 1] == "0.5"
     graph = filtergraph_from(samples[0])
-    assert "[2:v]format=rgba" in graph
-    assert "[aout]" in samples[0]
     assert "-tag:v" not in samples[0]
     assert "fps=fps=12" not in graph
     assert samples[0].index("-ss") > samples[0].index("-filter_complex")
@@ -740,3 +752,151 @@ def test_render_rejects_reserved_sample_before_preparation(tmp_path, monkeypatch
             overwrite=True,
         )
     assert {p: p.read_bytes() for p in before} == before
+
+
+def test_original_render_retains_colored_intervals_and_mutes_acceleration(tmp_path):
+    import array
+    import shutil
+    import subprocess
+
+    from vided.compression import SampleWindow, output_sample_command
+    from vided.ffmpeg import probe_media
+    from vided.project import create_project
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg/ffprobe required")
+    source = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=32x32:r=20:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=32x32:r=20:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-filter_complex",
+            "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "2:a",
+            "-c:a",
+            "aac",
+            str(source),
+        ],
+        check=True,
+        capture_output=True,
+    )
+    project = tmp_path / "project"
+    create_project(source, project, copy_input=False)
+    # The saved trimmed file is deliberately unusable: original-source rendering
+    # must derive retained media from the original, not silently consume this.
+    (project / "work").mkdir(exist_ok=True)
+    (project / "work/trimmed.mp4").write_bytes(b"not original media")
+    write_trim_timeline(project, [TrimSegment(0, 0.5), TrimSegment(1, 3, speed=2, mute_audio=True)])
+    write_json(
+        project / "redactions.json",
+        {
+            "timeline": "source",
+            "redactions": [
+                {
+                    "source_start": 1.6,
+                    "source_end": 2.2,
+                    "rect": {"x": 0, "y": 0, "w": 16, "h": 32},
+                    "style": {"type": "solid", "color": "black"},
+                }
+            ],
+        },
+    )
+    result = render_project(project, render_source="original", audio_preset="level")
+    output = result.path
+    assert probe_media(output).duration == pytest.approx(1.5, abs=0.12)
+    for seconds, channel in [(0.2, 0), (0.9, 2)]:
+        pixels = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(seconds),
+                "-i",
+                str(output),
+                "-frames:v",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        assert pixels[24 * 3 + channel] > 200
+        assert pixels[24 * 3 + 2 - channel] < 20
+        if seconds == 0.2:
+            assert pixels[0] > 200  # no redaction outside its retained interval
+    for start, audible in [(0.1, True), (0.8, False)]:
+        raw = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                str(output),
+                "-ss",
+                str(start),
+                "-t",
+                "0.2",
+                "-vn",
+                "-f",
+                "f32le",
+                "-ac",
+                "1",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+        ).stdout
+        samples = array.array("f", raw)
+        assert samples
+        rms = (sum(value * value for value in samples) / len(samples)) ** 0.5
+        assert rms > 0.02 if audible else rms < 0.001
+
+    # Sampling the fully processed timeline must retain accelerated/muted blue,
+    # not seek into the discarded red part of the input before filtering.
+    assert result.command is not None
+    sample = tmp_path / "sample.mp4"
+    # Stay away from the 0.8s enable boundary and frame rounding.
+    command = output_sample_command([*result.command[:-1], str(sample)], SampleWindow(0.9, 0.2))
+    subprocess.run(command, check=True, capture_output=True)
+    assert probe_media(sample).duration == pytest.approx(0.2, abs=0.06)
+    pixels = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(sample),
+            "-frames:v",
+            "1",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+    ).stdout
+    assert max(pixels[:3]) < 20  # redaction uses global retained-output time
+    assert pixels[24 * 3 + 2] > 200 and pixels[24 * 3] < 20

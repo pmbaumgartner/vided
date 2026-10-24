@@ -1,17 +1,8 @@
 from __future__ import annotations
 
-from pathlib import Path
-
-from helpers import capture_media_commands, filtergraph_from, patch_probe_media
+from helpers import capture_media_commands, filtergraph_from, patch_probe_media, write_trim_timeline
 from vided.audio_presets import audio_filter_for_preset
-from vided.ffmpeg import (
-    audio_config_args,
-    audio_encode_args,
-    drop_non_media_args,
-    faststart_args,
-    ffmpeg_output_args,
-    sample_duration_args,
-)
+from vided.trim_timeline import TrimSegment
 from vided.project import write_json
 import vided.render as render
 
@@ -77,8 +68,11 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert "drawbox" in graph
-    assert f"[0:a]{audio_filter_for_preset('voice-safe')}[aout]" in graph
-    assert "[aout]" in cmd
+    audio_chain = next(chain for chain in graph.split(";") if "loudnorm=" in chain)
+    assert "[0:a]" in audio_chain
+    label = "[" + audio_chain.rsplit("[", 1)[1]
+    assert any(cmd[i + 1] == label for i, arg in enumerate(cmd[:-1]) if arg == "-map")
+    assert "acompressor=" in audio_chain
     assert cmd[cmd.index("-c:a") + 1] == "aac"
 
 
@@ -99,39 +93,59 @@ def test_render_audio_preset_warns_and_renders_video_only_without_audio(
     assert "audio preset requested but trimmed video has no audio stream" in capsys.readouterr().err
 
 
-def test_ffmpeg_audio_arg_helpers_use_copy_or_aac_bitrate() -> None:
-    render_cfg = {"audio_bitrate": "96k", "audio_codec": "aac"}
+def test_render_honors_explicit_audio_settings_and_default_copy(
+    trimmed_project, monkeypatch
+) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, render)
+    capture_media_commands(monkeypatch, render)
+    write_trim_timeline(project, [TrimSegment(0, 10)])
+    from vided.project import read_json
 
-    assert audio_config_args(render_cfg, default_codec="copy") == [
-        "-c:a",
-        "aac",
-        "-b:a",
-        "96k",
-    ]
-    assert audio_config_args({}, default_codec="copy") == ["-c:a", "copy"]
-    assert audio_encode_args(render_cfg) == ["-c:a", "aac", "-b:a", "96k"]
+    cfg = read_json(project / "project.json")
+    cfg["render"].update(audio_codec="aac", audio_bitrate="96k")
+    write_json(project / "project.json", cfg)
+    cmd = render.render_project(project, render_source="original", dry_run=True).command
+    assert cmd is not None
+    assert cmd[cmd.index("-c:a") + 1] == "aac"
+    assert cmd[cmd.index("-b:a") + 1] == "96k"
+    cfg["render"].pop("audio_codec")
+    cfg["render"].pop("audio_bitrate")
+    write_json(project / "project.json", cfg)
+    write_json(
+        project / "redactions.json",
+        {
+            "timeline": "source",
+            "redactions": [
+                {
+                    "source_start": 1,
+                    "source_end": 2,
+                    "rect": {"x": 0, "y": 0, "w": 10, "h": 10},
+                    "style": {"type": "solid", "color": "black"},
+                }
+            ],
+        },
+    )
+    cmd = render.render_project(project, dry_run=True).command
+    assert cmd is not None
+    assert cmd[cmd.index("-c:a") + 1] == "copy"
+    assert "-b:a" not in cmd
 
 
-def test_ffmpeg_output_arg_helpers_share_common_flags() -> None:
-    output = Path("output/final.mp4")
-
-    assert drop_non_media_args() == ["-sn", "-dn", "-map_chapters", "-1"]
-    assert faststart_args() == ["-movflags", "+faststart"]
-    assert sample_duration_args(12.5) == ["-t", "12.5"]
-    assert ffmpeg_output_args(
-        output,
-        sample_duration=12.5,
-        drop_non_media=True,
-        shortest=True,
-    ) == [
-        "-t",
-        "12.5",
-        "-sn",
-        "-dn",
-        "-map_chapters",
-        "-1",
-        "-shortest",
-        "-movflags",
-        "+faststart",
-        "output/final.mp4",
-    ]
+def test_render_sample_has_bounded_media_output_options(trimmed_project, monkeypatch) -> None:
+    project = trimmed_project.root
+    patch_probe_media(monkeypatch, render)
+    capture_media_commands(monkeypatch, render)
+    write_trim_timeline(project, [TrimSegment(0, 10)])
+    result = render.render_project(
+        project, render_source="original", sample_duration=2.5, dry_run=True
+    )
+    cmd = result.command
+    assert cmd is not None
+    assert cmd.index("-t") > cmd.index("-i")
+    assert cmd[cmd.index("-t") + 1] == "2.5"
+    assert "-sn" in cmd and "-dn" in cmd and "-shortest" in cmd
+    assert cmd[cmd.index("-map_chapters") + 1] == "-1"
+    assert "+faststart" in cmd[cmd.index("-movflags") + 1]
+    assert cmd[-1] == str(result.path)
+    assert not result.path.exists()

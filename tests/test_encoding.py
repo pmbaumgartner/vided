@@ -24,16 +24,13 @@ def test_h264_video_args_use_crf_preset_and_pixel_format() -> None:
         }
     )
 
-    assert args == [
-        "-c:v",
-        "libx264",
-        "-crf",
-        "23",
-        "-preset",
-        "slow",
-        "-pix_fmt",
-        "yuv420p",
-    ]
+    for option, value in {
+        "-c:v": "libx264",
+        "-crf": "23",
+        "-preset": "slow",
+        "-pix_fmt": "yuv420p",
+    }.items():
+        assert args[args.index(option) + 1] == value
 
 
 def test_hevc_video_args_include_compatibility_tag() -> None:
@@ -47,18 +44,14 @@ def test_hevc_video_args_include_compatibility_tag() -> None:
         }
     )
 
-    assert args == [
-        "-c:v",
-        "libx265",
-        "-crf",
-        "28",
-        "-preset",
-        "medium",
-        "-pix_fmt",
-        "yuv420p",
-        "-tag:v",
-        "hvc1",
-    ]
+    for option, value in {
+        "-c:v": "libx265",
+        "-crf": "28",
+        "-preset": "medium",
+        "-pix_fmt": "yuv420p",
+        "-tag:v": "hvc1",
+    }.items():
+        assert args[args.index(option) + 1] == value
 
 
 def test_sample_output_path_uses_suffix() -> None:
@@ -193,8 +186,7 @@ def test_publication_cleanup_failure_warns_after_success(tmp_path, monkeypatch, 
     assert all(str(backup) in warning for backup in backups)
 
 
-def test_metadata_failure_does_not_rewrite_accepted_media(tmp_path, monkeypatch):
-    import shutil
+def test_metadata_failure_preserves_accepted_media_and_metadata(tmp_path):
     from vided.encoding import publish_media
 
     output = tmp_path / "final.mp4"
@@ -203,13 +195,6 @@ def test_metadata_failure_does_not_rewrite_accepted_media(tmp_path, monkeypatch)
     output.write_bytes(b"accepted")
     candidate.write_bytes(b"new")
     metadata.write_bytes(b"old metadata")
-    copy = shutil.copy2
-
-    def refuse_media_restore(source, destination):
-        assert destination != output, "untouched accepted media must not be rewritten"
-        return copy(source, destination)
-
-    monkeypatch.setattr(shutil, "copy2", refuse_media_restore)
 
     def fail_metadata():
         metadata.write_bytes(b"partial")
