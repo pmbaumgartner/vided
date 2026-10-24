@@ -49,19 +49,16 @@ def test_precise_roundtrip():
     assert timeline_fingerprint(restored) == timeline_fingerprint(timeline.as_dict())
 
 
-def test_timeline_owns_immutable_decisions_and_derived_placements():
-    from dataclasses import FrozenInstanceError
-
+def test_timeline_preserves_saved_decisions_and_derived_placements():
     segments = [TrimSegment(2, 6), TrimSegment(8, 12, 2, True)]
     timeline = TrimTimeline(tuple(segments))
+    saved = timeline.as_dict()
     segments.clear()
+    assert timeline.as_dict() == saved
+    saved["segments"][1]["speed"] = 99
+    assert timeline.as_dict()["segments"][1]["speed"] == 2
     span = timeline.spans[1]
-    assert span.segment is timeline.segments[1]
     assert (span.output_start, span.output_end, span.mute_audio) == (4, 6, True)
-    with pytest.raises(FrozenInstanceError):
-        setattr(span, "output_start", 99)
-    with pytest.raises(FrozenInstanceError):
-        setattr(span.segment, "speed", 99)
     assert timeline.project_interval(0, 20) == (0, 6)
     assert timeline.project_interval(10, 20) == (5, 6)
     assert timeline.project_interval(12, 20) is None

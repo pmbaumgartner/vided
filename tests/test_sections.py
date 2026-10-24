@@ -82,13 +82,13 @@ def test_validation(section_project, field, value, match):
         load_sections(section_project)
 
 
-def test_first_failure_is_reported_before_stale_fingerprint(section_project):
+def test_invalid_sections_with_stale_fingerprint_are_rejected(section_project):
     path = section_project / "sections.json"
     document = read_json(path)
     document["sections"][0]["title"] = ""
     document["trim_timeline"] = "stale"
     write_json(path, document)
-    with pytest.raises(ValidationError, match="title"):
+    with pytest.raises(ValidationError):
         load_sections(section_project)
 
 

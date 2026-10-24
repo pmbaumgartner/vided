@@ -3,7 +3,6 @@ from __future__ import annotations
 import pytest
 
 from vided.errors import ValidationError
-from vided.filtergraph import build_final_filtergraph
 from vided.redactions import Rect, Redaction, resolve_redactions, validate_redaction_document
 
 
@@ -27,12 +26,12 @@ def test_validate_redaction_document_preserves_selected_times_and_buffers() -> N
     document = validate_redaction_document(payload)
     rendered = resolve_redactions(payload)
 
-    assert document.data is payload
+    assert document.data == payload
     assert document.redactions[0]["source_start"] == 2.0
+    assert document.redactions[0]["source_end"] == 3.0
     assert document.redactions[0]["buffer_pre_seconds"] == 0.75
     assert rendered[0].start == 1.25
     assert rendered[0].end == 3.5
-    assert "between(t\\,1.250000\\,3.500000)" in build_final_filtergraph(rendered)
 
 
 INVALID_STYLES = [

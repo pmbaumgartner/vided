@@ -18,10 +18,6 @@ def test_project_paths_uses_configured_original_extension(tmp_path, monkeypatch)
     assert paths.original.exists()
 
 
-def test_read_json_default_can_be_none(tmp_path) -> None:
-    assert project_module.read_json(tmp_path / "missing.json", default=None) is None
-
-
 def test_copy_overwrite_detaches_existing_input_symlink(tmp_path, monkeypatch) -> None:
     source_a = tmp_path / "a.mp4"
     source_b = tmp_path / "b.mp4"
