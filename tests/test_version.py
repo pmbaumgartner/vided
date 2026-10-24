@@ -2,13 +2,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import vided
-from vided import _version
+from vided import _version, cli
 
 
-def test_dunder_version_uses_dynamic_helper() -> None:
-    assert vided.__version__ == _version.get_version()
-    assert vided.__version__ != "0.1.7"
+def test_cli_identifies_controlled_project_version(tmp_path: Path, monkeypatch, capsys) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text('[project]\nname = "vided"\nversion = "0.42.7"\n', encoding="utf-8")
+    monkeypatch.setattr(_version, "_repo_pyproject", lambda: pyproject)
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out.strip() == "0.42.7"
 
 
 def test_version_from_pyproject_reads_matching_project(tmp_path: Path) -> None:
