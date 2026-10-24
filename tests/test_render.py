@@ -433,7 +433,13 @@ def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, so
     final = project / "output" / "final.mp4"
     final.parent.mkdir()
     final.write_bytes(b"existing final")
-    preserved = [trimmed, final, project / "project.json", project / "redactions.json"]
+    preserved = [
+        project / "input" / "original.mp4",
+        trimmed,
+        final,
+        project / "project.json",
+        project / "redactions.json",
+    ]
     before = {p: p.read_bytes() for p in preserved}
     _capture_command(monkeypatch)
 
@@ -696,3 +702,41 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
     if source == "original":
         assert "trim=start=5:end=13" in graph
         assert "volume=0" in graph
+
+
+@pytest.mark.parametrize(
+    "target,alias",
+    [
+        ("input/original.mp4", False),
+        ("work/trimmed.mp4", True),
+        ("output/final.mp4", False),
+        ("project.json", False),
+        ("work/transcript.md", False),
+        ("overlays.json", False),
+        ("selected.mp4", False),
+    ],
+)
+def test_render_rejects_reserved_sample_before_preparation(tmp_path, monkeypatch, target, alias):
+    project = _project_with_redaction_and_timeline(tmp_path)
+    reserved = project / target
+    reserved.parent.mkdir(parents=True, exist_ok=True)
+    if target != "project.json":
+        reserved.write_bytes(b"protected")
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    destination = project / "alias.mp4" if alias else reserved
+    if alias:
+        destination.symlink_to(reserved)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("reserved sample must fail before preparation")
+
+    monkeypatch.setattr(render, "_prepare_render", unexpected)
+    with pytest.raises(ValidationError):
+        render_project(
+            project,
+            output=Path("selected.mp4"),
+            sample_duration=1,
+            sample_output=destination,
+            overwrite=True,
+        )
+    assert {p: p.read_bytes() for p in before} == before

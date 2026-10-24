@@ -170,6 +170,25 @@ def make_handler(project_root: Path):
             if parsed.path != "/api/redactions":
                 _error(self, 404, f"Not found: {parsed.path}")
                 return
+            # Check authority against the actual local endpoint, not an attacker-controlled
+            # Host. JSON excludes browser-simple writes; any supplied Origin must match.
+            address, port = self.connection.getsockname()[:2]
+            hosts = {address}
+            if address == "127.0.0.1":
+                hosts.add("localhost")
+            authorities = {f"{host}:{port}" for host in hosts}
+            if port == 80:
+                authorities.update(hosts)
+            authority = self.headers.get("Host", "")
+            origin = self.headers.get("Origin")
+            if authority not in authorities or (
+                origin is not None and origin != f"http://{authority}"
+            ):
+                _error(self, 403, "Redaction writes require the UI's own origin")
+                return
+            if self.headers.get_content_type() != "application/json":
+                _error(self, 415, "Redaction writes require application/json")
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length).decode("utf-8")

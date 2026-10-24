@@ -360,6 +360,7 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     plan.output.write_bytes(b"existing trim")
     metadata = project / "project.json"
     metadata_before = metadata.read_bytes()
+    original_before = plan.original.read_bytes()
     result = trimmer.run_trim_plan(
         plan,
         dry_run=dry_run,
@@ -377,6 +378,7 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     assert result.path.exists() is not dry_run
     assert plan.output.read_bytes() == b"existing trim"
     assert metadata.read_bytes() == metadata_before
+    assert plan.original.read_bytes() == original_before
 
 
 def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
@@ -824,3 +826,37 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
     assert "overlay=" in graph
     assert "fps=fps=12" not in graph
     assert "-tag:v" not in samples[0]
+
+
+@pytest.mark.parametrize(
+    "target,alias",
+    [
+        ("input/original.mp4", True),
+        ("work/trimmed.mp4", False),
+        ("output/final.mp4", False),
+        ("project.json", False),
+        ("work/transcript.json", False),
+        ("sections.json", False),
+    ],
+)
+def test_trim_rejects_reserved_sample_before_preparation(basic_project, monkeypatch, target, alias):
+    project = basic_project.root
+    patch_probe_media(monkeypatch, trimmer)
+    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
+    plan = trimmer.plan_trim(project)
+    reserved = project / target
+    reserved.parent.mkdir(parents=True, exist_ok=True)
+    if target != "project.json":
+        reserved.write_bytes(b"protected")
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+    destination = project / "alias.mp4" if alias else reserved
+    if alias:
+        destination.symlink_to(reserved)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("reserved sample must fail before preparation")
+
+    monkeypatch.setattr(trimmer, "ensure_tool", unexpected)
+    with pytest.raises(ValidationError):
+        trimmer.run_trim_plan(plan, sample_duration=1, sample_output=destination, overwrite=True)
+    assert {p: p.read_bytes() for p in before} == before

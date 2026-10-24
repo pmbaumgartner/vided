@@ -169,3 +169,15 @@ def test_audio_preview_rejects_invalid_manual_start(trimmed_project, monkeypatch
             start=10.0,
             dry_run=True,
         )
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("option", ["start", "duration"])
+def test_preview_rejects_nonfinite_window(trimmed_project, monkeypatch, value, option):
+    patch_probe_media(monkeypatch, audio_preview, duration=10.0)
+    calls = capture_media_commands(monkeypatch, audio_preview)
+    with pytest.raises(ValueError, match="finite"):
+        audio_preview.render_audio_preview(
+            trimmed_project.root, audio_preset="level", dry_run=True, **{option: value}
+        )
+    assert not calls

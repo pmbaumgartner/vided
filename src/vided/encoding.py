@@ -17,6 +17,7 @@ from .ffmpeg import VideoInfo, probe_media
 
 if TYPE_CHECKING:
     from .compression import CompressionDecision
+    from .project import ProjectPaths
 
 
 @dataclass(frozen=True)
@@ -59,8 +60,8 @@ def sample_duration_seconds(value: float | int | None) -> float | None:
     if value is None:
         return None
     duration = float(value)
-    if duration <= 0:
-        raise ValidationError("sample duration must be greater than 0 seconds")
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValidationError("sample duration must be finite and greater than 0 seconds")
     return duration
 
 
@@ -259,6 +260,23 @@ class OutputMediaPaths:
     sample_dir: Path
     sample_label: str
     compression_label: str | None = None
+    protected_paths: tuple[Path, ...] = ()
+
+
+def protected_project_paths(p: ProjectPaths) -> tuple[Path, ...]:
+    """Authoritative project artifacts that a disposable sample must not replace."""
+    return (
+        p.original,
+        p.trimmed,
+        p.output_dir / "final.mp4",
+        p.project_json,
+        p.redactions_json,
+        p.sections_json,
+        p.root / "overlays.json",
+        p.transcript_json,
+        p.transcript_md,
+        p.frames_json,
+    )
 
 
 def run_output_media(
@@ -309,7 +327,9 @@ def run_output_media(
         )
         if not output.is_absolute():
             output = resolved.root / output
-        if output.resolve() == final_output.resolve():
+        if output.resolve() in {
+            path.resolve() for path in (final_output, *resolved.protected_paths)
+        }:
             raise ValidationError(sample_collision_error)
     if output.exists() and not overwrite and not dry_run:
         raise FileExistsError(

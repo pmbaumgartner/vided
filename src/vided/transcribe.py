@@ -296,10 +296,12 @@ def transcribe_project(
     cfg = load_project(project)
     p = project_paths(project, config=cfg)
     json_path, md_path = p.transcript_json, p.transcript_md
-    if json_path.exists() and not overwrite:
-        raise ProjectError(
-            f"Transcript already exists: {json_path}. Use --overwrite to replace it."
-        )
+    if not overwrite:
+        for destination in (json_path, md_path):
+            if destination.exists():
+                raise ProjectError(
+                    f"Transcript already exists: {destination}. Use --overwrite to replace it."
+                )
     cap = PROFILE_CAPS[profile]
     import numpy as np
     import onnxruntime

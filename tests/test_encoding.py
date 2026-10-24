@@ -219,3 +219,56 @@ def test_metadata_failure_does_not_rewrite_accepted_media(tmp_path, monkeypatch)
         publish_media(candidate, output, metadata=metadata, write_metadata=fail_metadata)
     assert output.read_bytes() == b"accepted"
     assert metadata.read_bytes() == b"old metadata"
+
+
+@pytest.mark.parametrize("duration", [float("nan"), float("inf"), float("-inf")])
+def test_nonfinite_sample_duration_rejected_before_paths(duration):
+    from vided.encoding import run_output_media
+
+    def unexpected(*args):
+        pytest.fail("invalid duration must fail before resolving paths or preparing")
+
+    with pytest.raises(ValidationError, match="finite"):
+        run_output_media(
+            paths=unexpected,
+            prepare=unexpected,
+            sample_duration=duration,
+            sample_collision_error="collision",
+            exists_label="output",
+            dry_run=True,
+        )
+
+
+def test_reserved_sample_paths_follow_custom_project_media_paths(tmp_path):
+    from vided.encoding import OutputMediaPaths, protected_project_paths, run_output_media
+    from vided.project import project_paths
+
+    project = project_paths(
+        tmp_path, config={"original_path": "custom/source.mp4", "trimmed_path": "custom/cut.mp4"}
+    )
+    paths = OutputMediaPaths(
+        tmp_path / "chosen.mp4",
+        tmp_path,
+        project.work_dir,
+        project.output_dir,
+        "test",
+        protected_paths=protected_project_paths(project),
+    )
+
+    def unexpected(*args):
+        pytest.fail("reserved paths must fail before preparation")
+
+    for destination in (project.original, project.trimmed):
+        destination.parent.mkdir(exist_ok=True)
+        destination.write_bytes(b"preserved")
+        with pytest.raises(ValidationError, match="reserved"):
+            run_output_media(
+                paths=paths,
+                prepare=unexpected,
+                sample_duration=1,
+                sample_output=destination,
+                sample_collision_error="reserved",
+                exists_label="output",
+                overwrite=True,
+            )
+        assert destination.read_bytes() == b"preserved"

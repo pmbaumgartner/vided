@@ -292,7 +292,8 @@ Move/resize geometry is a temporary preview until mouseup or Enter commits it
 once and autosaves. Enter also exits editing. Escape, changing selection, or ending
 the edit with Done/the edit toggle discards an unfinished gesture; a later mouseup
 cannot restore it. Saved status refers to committed geometry, and unrelated saves
-never persist preview geometry.
+never persist preview geometry. UI writes require JSON, and any browser Origin must
+match the local UI endpoint; unrelated web origins cannot change saved protections.
 
 Styles must be objects with type `blur` (default) or `solid`. Blur supports only
 `boxblur`, integer `luma_radius` >= 1 and integer `luma_power` >= 0; defaults are
@@ -384,7 +385,9 @@ replacing the final destination; copy/probe failure leaves the prior final usabl
 
 For a short sample, use `--sample-duration SECONDS` with `trim` or `render`.
 An optional `--sample-output output/probe.mp4` chooses the sample path and requires
-`--sample-duration`. Samples preserve the full trimmed/final video and project timeline.
+`--sample-duration`. Durations must be finite and positive. Samples preserve original
+input, full trimmed/final video, and project decisions; destinations cannot alias these
+artifacts or transcript files.
 
 Render a final-video contact sheet from a custom final video:
 

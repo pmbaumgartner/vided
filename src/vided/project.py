@@ -135,6 +135,8 @@ def create_project(
     original_ext = source.suffix.lower() or ".mp4"
     original_path = p.input_dir / f"original{original_ext}"
     if copy_input:
+        if original_path.is_symlink():
+            original_path.unlink()
         shutil.copy2(source, original_path)
     else:
         if original_path.exists() or original_path.is_symlink():

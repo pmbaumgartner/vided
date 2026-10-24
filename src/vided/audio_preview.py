@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,15 +188,15 @@ def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> TrimTime
 
 def _preview_duration(value: float | None) -> float:
     duration = DEFAULT_PREVIEW_DURATION if value is None else float(value)
-    if duration <= 0:
-        raise ValidationError("audio preview duration must be greater than 0")
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValidationError("audio preview duration must be finite and greater than 0")
     return duration
 
 
 def _preview_start(value: float) -> float:
     start = float(value)
-    if start < 0:
-        raise ValidationError("audio preview start must be greater than or equal to 0")
+    if not math.isfinite(start) or start < 0:
+        raise ValidationError("audio preview start must be finite and greater than or equal to 0")
     return start
 
 

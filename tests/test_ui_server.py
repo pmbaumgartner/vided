@@ -44,7 +44,12 @@ def test_redaction_api_returns_resolved_view_without_changing_editable_data(
         editable = payload["redactions"]
         editable["redactions"][0]["rect"]["x"] = 1
         document["redactions"][0]["rect"]["x"] = 1
-        request = Request(f"{url}/api/redactions", json.dumps(editable).encode(), method="PUT")
+        request = Request(
+            f"{url}/api/redactions",
+            json.dumps(editable).encode(),
+            headers={"Content-Type": "application/json", "Origin": url},
+            method="PUT",
+        )
         with urlopen(request) as response:
             payload = json.load(response)
         assert payload["redactions"]["timeline"] == "output"
@@ -75,7 +80,12 @@ def test_redaction_api_rejects_invalid_style_before_replacing_document(
         }
     ]
     with served_ui(basic_project.root) as url:
-        request = Request(f"{url}/api/redactions", json.dumps(document).encode(), method="PUT")
+        request = Request(
+            f"{url}/api/redactions",
+            json.dumps(document).encode(),
+            headers={"Content-Type": "application/json"},
+            method="PUT",
+        )
         with pytest.raises(HTTPError) as exc:
             urlopen(request)
         assert exc.value.code == 400

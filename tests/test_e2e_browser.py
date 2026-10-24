@@ -54,6 +54,58 @@ def expect_redactions_saved(page: Page) -> Iterator[None]:
     expect(page.locator("#saveState")).to_have_text("Saved")
 
 
+@pytest.mark.browser
+def test_cross_origin_post_cannot_erase_redactions(browser_page, basic_project, served_ui):
+    path = basic_project.paths.redactions_json
+    write_json(
+        path,
+        {
+            "timeline": "source",
+            "redactions": [
+                {
+                    "id": "private",
+                    "source_start": 0,
+                    "source_end": 1,
+                    "rect": {"x": 0, "y": 0, "w": 10, "h": 10},
+                }
+            ],
+        },
+    )
+    saved = path.read_bytes()
+    page = browser_page
+    with served_ui(basic_project.root) as target, served_ui(basic_project.root) as foreign:
+        page.goto(foreign)
+        with page.expect_response(
+            lambda response: (
+                response.url == f"{target}/api/redactions" and response.request.method == "POST"
+            )
+        ) as attack:
+            page.evaluate(
+                """target => fetch(target + '/api/redactions', {
+                    method: 'POST', mode: 'no-cors',
+                    headers: {'Content-Type': 'text/plain'},
+                    body: JSON.stringify({timeline: 'output', redactions: []})
+                }).then(response => response.type)""",
+                target,
+            )
+        assert attack.value.status in (403, 415)
+        assert path.read_bytes() == saved
+
+        page.goto(target)
+        status = page.evaluate(
+            """async () => {
+                const {redactions} = await (await fetch('/api/redactions')).json();
+                redactions.redactions[0].rect.x = 1;
+                return (await fetch('/api/redactions', {
+                    method: 'PUT', headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(redactions)
+                })).status;
+            }"""
+        )
+        assert status == 200
+        assert read_json(path)["redactions"][0]["rect"]["x"] == 1
+
+
 @pytest.mark.e2e
 @pytest.mark.browser
 def test_short_fixture_browser_workflow_renders_final_output(

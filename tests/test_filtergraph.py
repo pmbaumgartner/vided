@@ -20,7 +20,10 @@ def test_final_filtergraph_contains_crop_blur_and_overlay() -> None:
         "boxblur=luma_radius=18:luma_power=3:chroma_radius=18:chroma_power=3:"
         "enable='between(t\\,1.000000\\,2.000000)'"
     ) in graph
-    assert "overlay=x=10:y=20:eof_action=pass:enable='between(t\\,1.000000\\,2.000000)'" in graph
+    assert (
+        "overlay=x=10:y=20:format=yuv444:eof_action=pass:enable='between(t\\,1.000000\\,2.000000)'"
+        in graph
+    )
     assert "[vout]" in graph
 
 
@@ -42,7 +45,7 @@ def test_chroma_radius_is_clamped_for_small_rectangles() -> None:
             )
         ]
     )
-    assert "boxblur=luma_radius=3:luma_power=3:chroma_radius=1:chroma_power=3" in graph
+    assert "boxblur=luma_radius=3:luma_power=3:chroma_radius=3:chroma_power=3" in graph
 
 
 def test_empty_blur_style_uses_defaults() -> None:
@@ -95,3 +98,81 @@ def test_overlays_follow_redactions_with_input_indices_and_windows() -> None:
     assert "fade=out:st=7.750000:d=0.25:alpha=1[ov1]" in graph
     assert "[composite0][ov1]overlay=" in graph
     assert "enable='between(t\\,4.000000\\,8.000000)'[done]" in graph
+
+
+def test_encoded_blur_covers_odd_edges_without_spilling(tmp_path) -> None:
+    import shutil
+    import subprocess
+
+    import pytest
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is required")
+
+    def run(*args: str) -> bytes:
+        return subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", *args], check=True, capture_output=True
+        ).stdout
+
+    # Lossless 4:2:0 source: asymmetric high-frequency luma and neutral chroma.
+    # Compare decoded encoded pixels, including disabled frames and every outside pixel.
+    plane = bytes(30 + (x * 73 + y * 37 + x * y * 11) % 190 for y in range(64) for x in range(64))
+    frame = plane + bytes([128]) * 2048
+    raw = tmp_path / "source.yuv"
+    raw.write_bytes(frame * 4)
+    source = tmp_path / "source.mkv"
+    run(
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "yuv420p",
+        "-video_size",
+        "64x64",
+        "-framerate",
+        "1",
+        "-i",
+        str(raw),
+        "-c:v",
+        "ffv1",
+        str(source),
+    )
+
+    for width, height in [(21, 21), (3, 5)]:
+        rect = Rect(11, 11, width, height)
+        graph = build_final_filtergraph([Redaction("r", 1, 2, rect, {})])
+        output = tmp_path / f"blur-{width}-{height}.mkv"
+        run(
+            "-i",
+            str(source),
+            "-filter_complex",
+            graph,
+            "-map",
+            "[vout]",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+            str(output),
+        )
+        decoded = run("-i", str(output), "-f", "rawvideo", "-pix_fmt", "yuv420p", "-")
+        assert len(decoded) == len(frame) * 4
+        for t in range(4):
+            actual = decoded[t * len(frame) : (t + 1) * len(frame)]
+            if t not in (1, 2):
+                assert actual == frame
+                continue
+            changed = {
+                (index % 64, index // 64)
+                for index, (before, after) in enumerate(zip(plane, actual[:4096], strict=True))
+                if before != after
+            }
+            region = {(x, y) for y in range(11, 11 + height) for x in range(11, 11 + width)}
+            assert changed <= region
+            for edge in (
+                {(11, y) for y in range(11, 11 + height)},
+                {(10 + width, y) for y in range(11, 11 + height)},
+                {(x, 11) for x in range(11, 11 + width)},
+                {(x, 10 + height) for x in range(11, 11 + width)},
+            ):
+                assert changed & edge
+            assert actual[4096:] == frame[4096:]

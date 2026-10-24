@@ -17,6 +17,7 @@ from .encoding import (
     PreparedMediaJob,
     OutputMediaPaths,
     run_output_media,
+    protected_project_paths,
     MediaResult,
     video_encode_args,
 )
@@ -135,7 +136,13 @@ def render_project(
         elif not destination.is_absolute():
             destination = p.root / destination
         return OutputMediaPaths(
-            destination, p.root, p.work_dir, destination.parent, destination.stem, destination.stem
+            destination,
+            p.root,
+            p.work_dir,
+            destination.parent,
+            destination.stem,
+            destination.stem,
+            protected_paths=protected_project_paths(p),
         )
 
     def prepare(duration: float | None, mode: str) -> PreparedMediaJob:
@@ -163,7 +170,7 @@ def render_project(
         prepare=prepare,
         sample_duration=sample_duration,
         sample_output=sample_output,
-        sample_collision_error="render sample output cannot be the final output path",
+        sample_collision_error="render sample output cannot replace project artifacts or the full output",
         exists_label="Final video",
         compress=compress,
         compression_priority=compression_priority,

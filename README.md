@@ -199,8 +199,9 @@ output.
 
 For an explicit short sample, use `--sample-duration SECONDS` on `trim` or
 `render`. Add `--sample-output output/probe.mp4` to choose its path;
-`--sample-output` requires `--sample-duration`. Samples leave the full trimmed
-or final video and project timeline unchanged.
+`--sample-output` requires `--sample-duration`. Durations must be finite and positive.
+Samples leave the original, full trimmed/final video, and project decisions unchanged;
+sample paths cannot alias those artifacts or transcript files.
 
 Render a contact sheet preview:
 
@@ -219,7 +220,8 @@ uvx --from 'vided[transcribe]' vided transcribe my-video --profile low-memory --
 ```
 
 This writes `work/transcript.json` (source times) and `work/transcript.md`
-(output times). Existing transcripts require `--overwrite`. The default `fast`
+(output times). If either transcript file exists, replacement requires `--overwrite`.
+The default `fast`
 profile uses 60-second chunks; `low-memory` uses 20-second chunks. Both use the
 same int8 model; performance and memory vary by machine and recording, and
 neither promises better accuracy. A successful full `vided trim` refreshes the
@@ -589,7 +591,8 @@ uvx vided doctor
   after the last frame are omitted. Extraction seeks each sample separately;
   dense sampling of long videos takes longer. This is not for frame-perfect cuts.
 - Rotation metadata and unusual pixel aspect ratios are not normalized.
-- The local UI server binds to `127.0.0.1` by default. Do not expose it publicly.
+- The local UI server binds to `127.0.0.1` by default. Browser saves require same-origin
+  JSON requests. Do not expose it publicly.
 
 ## Development
 

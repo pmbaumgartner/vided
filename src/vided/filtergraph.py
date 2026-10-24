@@ -79,17 +79,16 @@ def _build_redaction_filtergraph(
         return ";\n".join(parts)
 
     split_labels = "".join(f"[r{idx}src]" for idx in range(len(blur)))
-    parts.append(f"[{base_label}]split={len(blur) + 1}[base]{split_labels}")
+    parts.append(f"[{base_label}]format=yuv444p,split={len(blur) + 1}[base]{split_labels}")
 
     for idx, r in enumerate(blur):
         requested_radius = r.style.get("luma_radius", 18)
         power = r.style.get("luma_power", 3)
-        # Keep radii legal for cropped yuv420p streams. Chroma planes are usually smaller
-        # than luma planes, so explicitly set a smaller chroma radius instead of letting
-        # ffmpeg copy the luma radius into chroma_radius.
-        min_side = max(1, min(r.rect.w, r.rect.h))
-        luma_radius = max(1, min(requested_radius, max(1, min_side // 2)))
-        chroma_radius = max(1, min(requested_radius, max(1, min_side // 4)))
+        # Full-resolution planes keep odd crop sizes and positions exact.
+        # Retain a positive radius so unsupported tiny crops cannot silently skip blur.
+        min_side = min(r.rect.w, r.rect.h)
+        luma_radius = max(1, min(requested_radius, min_side // 2))
+        chroma_radius = luma_radius
         enable = _expr_between(r.start, r.end)
         parts.append(
             f"[r{idx}src]crop=w={r.rect.w}:h={r.rect.h}:x={r.rect.x}:y={r.rect.y},"
@@ -103,7 +102,7 @@ def _build_redaction_filtergraph(
         enable = _expr_between(r.start, r.end)
         parts.append(
             f"[{current}][r{idx}]overlay=x={r.rect.x}:y={r.rect.y}:"
-            f"eof_action=pass:enable='{enable}'[{out}]"
+            f"format=yuv444:eof_action=pass:enable='{enable}'[{out}]"
         )
         current = out
 

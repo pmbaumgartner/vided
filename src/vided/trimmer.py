@@ -19,6 +19,7 @@ from .encoding import (
     PreparedMediaJob,
     OutputMediaPaths,
     run_output_media,
+    protected_project_paths,
     MediaResult,
     video_encode_args,
 )
@@ -868,11 +869,18 @@ def run_trim_plan(
         save_project(plan.project_root, cfg)
 
     result = run_output_media(
-        paths=OutputMediaPaths(plan.output, p.root, p.work_dir, p.output_dir, "trim"),
+        paths=OutputMediaPaths(
+            plan.output,
+            p.root,
+            p.work_dir,
+            p.output_dir,
+            "trim",
+            protected_paths=(*protected_project_paths(p), plan.original),
+        ),
         prepare=prepare,
         sample_duration=sample_duration,
         sample_output=sample_output,
-        sample_collision_error="trim sample output cannot be the project trimmed video path",
+        sample_collision_error="trim sample output cannot replace project artifacts or the full output",
         exists_label="Trimmed file",
         compress=plan.compress,
         compression_priority=plan.compression_priority,

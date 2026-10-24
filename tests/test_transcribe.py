@@ -287,3 +287,27 @@ def test_invalid_transcript_timeline_rejected(basic_project, timeline):
     with pytest.raises(ValidationError):
         t.refresh_transcript_markdown(project)
     assert paths.transcript_md.read_text(encoding="utf-8") == "previous transcript"
+
+
+@pytest.mark.parametrize("destination", ["transcript_json", "transcript_md"])
+def test_existing_transcript_rejected_before_expensive_work(
+    basic_project, monkeypatch, destination
+):
+    p = project_paths(basic_project.root)
+    existing = getattr(p, destination)
+    contents = b"existing transcript\n"
+    existing.write_bytes(contents)
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("Existing transcript must be rejected before extraction or model work")
+
+    monkeypatch.setattr(t, "extract_vad_audio", unexpected_work)
+    monkeypatch.setattr(t, "SileroOnnxVadModel", unexpected_work)
+    monkeypatch.setattr(t, "recognize_chunks", unexpected_work)
+
+    with pytest.raises(ProjectError, match="--overwrite"):
+        t.transcribe_project(basic_project.root)
+
+    assert existing.read_bytes() == contents
+    other = p.transcript_md if destination == "transcript_json" else p.transcript_json
+    assert not other.exists()
