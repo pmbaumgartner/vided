@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 import json
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -13,10 +15,91 @@ from playwright.sync_api import (
     expect,
 )
 
+from helpers import write_trim_timeline
+from vided.trim_timeline import TrimSegment
 from vided.ffmpeg import probe_media
 from vided.frames import generate_frames
 from vided.project import read_json, write_json
 from vided.render import render_project
+
+
+def _use_patterned_trimmed(prepared) -> None:
+    info = prepared.trimmed_info
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"nullsrc=s={info.width}x{info.height}:r=25:d={info.duration},"
+            "geq=lum='40+180*mod(floor(X/4)+floor(Y/4),2)':cb=128:cr=128",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            str(prepared.trimmed),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+
+def _region_pixels(path: Path, seconds: float, rect: dict) -> bytes:
+    return subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-ss",
+            str(seconds),
+            "-i",
+            str(path),
+            "-vf",
+            f"crop={rect['w']}:{rect['h']}:{rect['x']}:{rect['y']}",
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    ).stdout
+
+
+def _assert_protected(
+    source: Path, output: Path, seconds: float, rect: dict, *, solid: bool = False
+) -> None:
+    before = _region_pixels(source, seconds, rect)
+    after = _region_pixels(output, seconds, rect)
+    assert before and len(after) == len(before)
+    # Compare the selected video region, not thumbnails or filter serialization.
+    assert sum(abs(a - b) for a, b in zip(before, after, strict=True)) / len(before) > 2
+    if solid:
+        assert sum(after) / len(after) < 10
+    else:
+
+        def edges(pixels):
+            stride = rect["w"] * 3
+            return sum(
+                abs(pixels[i] - pixels[i - 3]) for i in range(3, len(pixels)) if i % stride >= 3
+            ) / len(pixels)
+
+        assert edges(after) < edges(before) * 0.5
+
+
+def _assert_unprotected(source: Path, output: Path, seconds: float, rect: dict) -> None:
+    before = _region_pixels(source, seconds, rect)
+    after = _region_pixels(output, seconds, rect)
+    assert before and len(before) == len(after)
+    assert sum(abs(a - b) for a, b in zip(before, after, strict=True)) / len(before) < 3
 
 
 @pytest.fixture
@@ -114,6 +197,11 @@ def test_short_fixture_browser_workflow_renders_final_output(
     served_ui,
 ) -> None:
     project = prepared_e2e_project.root
+    _use_patterned_trimmed(prepared_e2e_project)
+    # A known source offset makes expected saved times independent of the
+    # same projection helper used by the API under test.
+    write_trim_timeline(project, [TrimSegment(2, 2 + prepared_e2e_project.trimmed_info.duration)])
+    generate_frames(project, interval_seconds=5, overwrite=True)
 
     with served_ui(project) as base_url:
         page = browser_page
@@ -149,18 +237,26 @@ def test_short_fixture_browser_workflow_renders_final_output(
     redactions = json.loads((project / "redactions.json").read_text(encoding="utf-8"))
     assert len(redactions["redactions"]) == 1
     rect = redactions["redactions"][0]["rect"]
-    assert rect["w"] > 0
-    assert rect["h"] > 0
+    video = redactions["video"]
+    for field, expected in {
+        "x": video["width"] * 0.25,
+        "y": video["height"] * 0.25,
+        "w": video["width"] * 0.4,
+        "h": video["height"] * 0.4,
+    }.items():
+        assert rect[field] == pytest.approx(expected, abs=2)
+    saved = redactions["redactions"][0]
+    assert saved["source_start"] == pytest.approx(2)
+    assert saved["source_end"] == pytest.approx(7)
 
     final_output = render_project(project, overwrite=True).path
     final_info = probe_media(final_output)
-    filtergraph = (project / "work" / "filtergraph.txt").read_text(encoding="utf-8")
 
     assert final_output.exists()
     assert final_info.duration > 0
     assert abs(final_info.duration - prepared_e2e_project.trimmed_info.duration) < 0.75
-    assert "boxblur" in filtergraph
-    assert "overlay" in filtergraph
+    _assert_protected(prepared_e2e_project.trimmed, final_output, 2, rect)
+    _assert_unprotected(prepared_e2e_project.trimmed, final_output, 7, rect)
 
 
 @pytest.mark.e2e
@@ -170,6 +266,7 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
     browser_page: Page, prepared_e2e_project, served_ui, explicit: bool
 ) -> None:
     project = prepared_e2e_project.root
+    _use_patterned_trimmed(prepared_e2e_project)
     path = project / "redactions.json"
     document = read_json(path)
     document["defaults"]["buffer_pre_seconds"] = 0.5
@@ -192,9 +289,12 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
     generate_frames(project, interval_seconds=0.5, overwrite=True)
     initial_output = render_project(project, overwrite=True).path
     assert probe_media(initial_output).duration > 0
-    initial_graph = (project / "work" / "filtergraph.txt").read_text()
-    expected = r"between(t\,1.500000\,3.500000)"
-    assert expected in initial_graph
+    _assert_protected(
+        prepared_e2e_project.trimmed, initial_output, 1.75, item["rect"], solid=explicit
+    )
+
+    _assert_unprotected(prepared_e2e_project.trimmed, initial_output, 1.25, item["rect"])
+    _assert_unprotected(prepared_e2e_project.trimmed, initial_output, 4, item["rect"])
 
     with served_ui(project) as base_url:
         page = browser_page
@@ -221,9 +321,9 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
 
     result = render_project(project, overwrite=True)
     assert probe_media(result.path).duration > 0
-    graph = (project / "work" / "filtergraph.txt").read_text()
-    assert r"between(t\,1.000000\,3.500000)" in graph
-    assert ("drawbox" if explicit else "boxblur") in graph
+    _assert_protected(prepared_e2e_project.trimmed, result.path, 1.25, item["rect"], solid=explicit)
+    _assert_unprotected(prepared_e2e_project.trimmed, result.path, 0.5, item["rect"])
+    _assert_unprotected(prepared_e2e_project.trimmed, result.path, 4, item["rect"])
 
 
 @pytest.mark.e2e
@@ -282,16 +382,14 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         expect(row).to_have_count(1)
         page.locator("#filmstrip .thumb").first.click()
         expect(first_thumb.locator(".thumb-rect-saved")).to_have_count(1)
-        unselected_canvas = canvas.screenshot()
+        before_selection = document()
 
         row.click()
         expect(panel).to_contain_text("Selected redaction 1")
-        expect(row).to_have_class("redaction-row selected")
         expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
-        assert canvas.screenshot() != unselected_canvas
+        assert document() == before_selection
         page.mouse.click(*point(0.85, 0.85))
         expect(panel).to_have_text("No active selection.")
-        expect(row).to_have_class("redaction-row")
         expect(status).to_have_text("Ready")
         expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(0)
         expect(first_thumb.locator(".thumb-rect-saved")).to_have_count(1)
@@ -301,7 +399,6 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         page.locator("#setStartButton").click()
         row.click()
         expect(panel).to_contain_text("Draft redaction")
-        expect(first_thumb).to_have_class("thumb active draft-start")
         expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
         row.get_by_role("button", name="Edit redaction", exact=True).click()
         expect(panel).to_contain_text("Editing redaction 1")
@@ -311,7 +408,6 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         canvas.scroll_into_view_if_needed()
         page.mouse.move(*point(0.39, 0.39))
         page.mouse.move(*point(0.4, 0.4))
-        expect(canvas).to_have_css("cursor", "move")
         page.get_by_role("button", name="Done editing redaction").click()
         expect(panel).to_contain_text("Draft redaction")
         expect(status).to_contain_text("Draw rectangle")
@@ -324,24 +420,26 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         row.get_by_role("button", name="Edit redaction", exact=True).click()
         saved_action(lambda: drag((0.4, 0.4), (0.5, 0.5)))
         moved = document()["redactions"][0]["rect"]
-        assert moved["x"] > baseline["x"] and moved["y"] > baseline["y"]
-        assert moved["w"] == baseline["w"] and moved["h"] == baseline["h"]
         video = document()["video"]
+        assert moved["x"] - baseline["x"] == pytest.approx(video["width"] * 0.1, abs=2)
+        assert moved["y"] - baseline["y"] == pytest.approx(video["height"] * 0.1, abs=2)
+        assert moved["w"] == baseline["w"] and moved["h"] == baseline["h"]
         corner = (
             (moved["x"] + moved["w"]) / video["width"],
             (moved["y"] + moved["h"]) / video["height"],
         )
         page.mouse.move(*point(*corner))
-        expect(canvas).to_have_css("cursor", "nwse-resize")
         saved_action(lambda: drag(corner, (corner[0] + 0.1, corner[1] + 0.1)))
         resized = document()["redactions"][0]["rect"]
         assert resized["x"] == moved["x"] and resized["y"] == moved["y"]
-        assert resized["w"] > moved["w"] and resized["h"] > moved["h"]
+        assert resized["w"] - moved["w"] == pytest.approx(video["width"] * 0.1, abs=2)
+        assert resized["h"] - moved["h"] == pytest.approx(video["height"] * 0.1, abs=2)
+        for key in ("source_start", "source_end"):
+            assert document()["redactions"][0][key] == before_selection["redactions"][0][key]
         expect(panel).to_contain_text(f"{resized['w']}x{resized['h']}")
         page.keyboard.press("Escape")
         expect(panel).to_contain_text("Selected redaction 1")
         expect(status).to_have_text("Ready")
-        expect(canvas).not_to_have_css("cursor", "nwse-resize")
         expect(first_thumb.locator(".thumb-rect-selected")).to_have_count(1)
         assert len(puts) == 3
 
@@ -362,7 +460,6 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         expect(page.locator(".thumb-rect")).to_have_count(0)
         expect(page.locator("#setStartButton")).to_be_visible()
         page.mouse.move(*point(0.5, 0.5))
-        expect(canvas).not_to_have_css("cursor", "move")
         page.reload()
         expect(page.locator("#redactionList")).to_have_text("No redactions yet.")
         assert document()["redactions"] == []

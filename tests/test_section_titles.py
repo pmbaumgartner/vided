@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import shutil
+import subprocess
+
 
 from PIL import Image
 import pytest
@@ -58,9 +61,29 @@ def test_skip_first_section_only_for_opening_title(section_project, kind, start,
 
 @pytest.mark.parametrize("sample", [None, 5])
 @pytest.mark.parametrize("source", ["trimmed", "original"])
-def test_cli_section_titles_without_sidecar(section_project, monkeypatch, sample, source):
-    capture_media_commands(monkeypatch, render)
-    patch_probe_media(monkeypatch, render, duration=20)
+def test_cli_section_titles_without_sidecar(section_project, sample, source):
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.skip("ffmpeg/ffprobe required")
+    original = section_project / "input/original.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=1280x720:r=2:d=20",
+            "-c:v",
+            "libx264",
+            str(original),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+    shutil.copyfile(original, section_project / "work/trimmed.mp4")
     args = ["render", str(section_project), "--section-titles", "--render-source", source]
     if sample:
         args.extend(["--sample-duration", str(sample)])
@@ -69,9 +92,34 @@ def test_cli_section_titles_without_sidecar(section_project, monkeypatch, sample
         with Image.open(section_project / f"work/overlays/{index:02d}.png") as image:
             assert image.size == (1280, 720)
             assert image.getchannel("A").getbbox() is not None
-    graph = (section_project / "work/filtergraph.txt").read_text()
-    assert "[1:v]format=rgba" in graph
-    assert "[2:v]format=rgba" in graph
+    output = section_project / "output" / ("final-sample-current.mp4" if sample else "final.mp4")
+    # A black synthetic source makes merged banner pixels distinguishable without
+    # snapshotting fonts or generated filter labels. Samples need only Intro.
+    for seconds in [2] if sample else [2, 19]:
+        pixels = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(seconds),
+                "-i",
+                str(output),
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "gray",
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        ).stdout
+        assert len(pixels) == 1280 * 720
+        assert sum(value > 80 for value in pixels) > 100
+        assert max(pixels[: 1280 * 200]) < 20
 
 
 def test_render_keeps_resolved_state_when_project_metadata_changes(section_project, monkeypatch):

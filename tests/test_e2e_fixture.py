@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 from urllib.request import Request, urlopen
 
@@ -54,6 +55,31 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
 ) -> None:
     project = prepared_full_e2e_project.root
     frames = prepared_full_e2e_project.frames
+    # Seed just the selected area: the rest of the real fixture stays intact.
+    # This makes one protected tile distinguishable without a NASA snapshot.
+    marked = project / "work/marked.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(prepared_full_e2e_project.trimmed),
+            "-vf",
+            "drawbox=x=60:y=40:w=180:h=140:color=green:t=fill",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "copy",
+            str(marked),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=30,
+    )
+
+    marked.replace(prepared_full_e2e_project.trimmed)
 
     with served_ui(project) as base_url:
         assert _read_json(f"{base_url}/api/health") == {"ok": True}
@@ -71,7 +97,7 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
                 "selected_start_seconds": 5.0,
                 "selected_end_seconds": 11.0,
                 "rect": {"x": 60, "y": 40, "w": 180, "h": 140},
-                "style": {"type": "blur", "filter": "boxblur", "luma_radius": 18},
+                "style": {"type": "solid", "color": "magenta"},
             },
             {
                 "id": "e2e-redaction-middle",
@@ -118,7 +144,6 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
     final_video = render_project(project, overwrite=True).path
     final_sheet = render_contact_sheet(project, source="final", overwrite=True)
     final_info = probe_media(final_video)
-    filtergraph = (project / "work" / "filtergraph.txt").read_text(encoding="utf-8")
 
     assert preview_sheet == paths(project).output_dir / "contact-sheet-preview.jpg"
     assert final_sheet == paths(project).output_dir / "contact-sheet.jpg"
@@ -127,10 +152,48 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
     assert final_video.exists()
     assert final_info.duration > 0
     assert abs(final_info.duration - prepared_full_e2e_project.trimmed_info.duration) < 0.75
-    assert "boxblur" in filtergraph
-    assert "overlay" in filtergraph
+    for seconds, protected in [(2, False), (8, True), (14, False)]:
+        pixels = subprocess.run(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-ss",
+                str(seconds),
+                "-i",
+                str(final_video),
+                "-vf",
+                "crop=100:80:80:60",
+                "-frames:v",
+                "1",
+                "-pix_fmt",
+                "rgb24",
+                "-f",
+                "rawvideo",
+                "-",
+            ],
+            check=True,
+            capture_output=True,
+            timeout=30,
+        ).stdout
+        assert len(pixels) == 100 * 80 * 3
+        channels = [sum(pixels[c::3]) / (100 * 80) for c in range(3)]
+        # Coarse color identity tolerates the fixture's BT.709 conversion.
+        if protected:
+            assert channels[0] > 220 and channels[2] > 220 and channels[1] < 80
+        else:
+            assert channels[1] > 90 and channels[0] < 30 and channels[2] < 30
 
     with Image.open(preview_sheet) as preview, Image.open(final_sheet) as final:
         assert preview.size[0] > 0
         assert preview.size[1] > 0
         assert final.size == preview.size
+        # A clear/wrong-source sheet cannot contain the selected magenta patch.
+        pixels = final.convert("RGB").tobytes()
+        assert (
+            sum(
+                r > 200 and b > 200 and g < 80
+                for r, g, b in zip(pixels[0::3], pixels[1::3], pixels[2::3], strict=True)
+            )
+            > 100
+        )

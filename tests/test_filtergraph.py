@@ -1,6 +1,40 @@
+import shutil
+import subprocess
+
+import pytest
+
 from vided.filtergraph import build_final_filtergraph
 from vided.overlays import Overlay
 from vided.redactions import Rect, Redaction
+
+
+def _render_graph(graph: str, *, output: str = "vout", extra_inputs: tuple[str, ...] = ()) -> bytes:
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is required")
+    return subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=160x120:r=4:d=4",
+            *extra_inputs,
+            "-filter_complex",
+            graph,
+            "-map",
+            f"[{output}]",
+            "-pix_fmt",
+            "rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        check=True,
+        capture_output=True,
+        timeout=15,
+    ).stdout
 
 
 def test_final_filtergraph_contains_crop_blur_and_overlay() -> None:
@@ -15,22 +49,17 @@ def test_final_filtergraph_contains_crop_blur_and_overlay() -> None:
             )
         ]
     )
-    assert "crop=w=100:h=80:x=10:y=20" in graph
-    assert (
-        "boxblur=luma_radius=18:luma_power=3:chroma_radius=18:chroma_power=3:"
-        "enable='between(t\\,1.000000\\,2.000000)'"
-    ) in graph
-    assert (
-        "overlay=x=10:y=20:format=yuv444:eof_action=pass:enable='between(t\\,1.000000\\,2.000000)'"
-        in graph
-    )
-    assert "[vout]" in graph
+    # Odd-edge, outside-region and disabled-frame pixels are covered by
+    # test_encoded_blur_covers_odd_edges_without_spilling below.
+    assert len(_render_graph(graph)) == 160 * 120 * 3 * 16
 
 
 def test_final_filtergraph_accepts_custom_labels() -> None:
     graph = build_final_filtergraph([], input_label="trimv", output_label="done")
 
-    assert graph == "[trimv]setpts=PTS-STARTPTS[done]"
+    pixels = _render_graph("[0:v]null[trimv];" + graph, output="done")
+    assert len(pixels) == 160 * 120 * 3 * 16
+    assert max(pixels) == 0
 
 
 def test_chroma_radius_is_clamped_for_small_rectangles() -> None:
@@ -45,7 +74,7 @@ def test_chroma_radius_is_clamped_for_small_rectangles() -> None:
             )
         ]
     )
-    assert "boxblur=luma_radius=3:luma_power=3:chroma_radius=3:chroma_power=3" in graph
+    assert len(_render_graph(graph)) == 160 * 120 * 3 * 16
 
 
 def test_empty_blur_style_uses_defaults() -> None:
@@ -75,10 +104,22 @@ def test_solid_style_uses_safe_color_and_timing() -> None:
     assert "drawbox=x=10:y=20:w=100:h=80:color=#ff0000@0.5:t=fill" in graph
     assert "enable='between(t\\,1.000000\\,2.000000)'" in graph
     assert "boxblur" not in graph
-    assert "null[vout]" in graph
+    pixels = _render_graph(graph)
+    assert len(pixels) == 160 * 120 * 3 * 16
+    for frame in range(16):
+        offset = frame * 160 * 120 * 3
+        for x, y in [(9, 20), (10, 20), (109, 99), (110, 99), (50, 50)]:
+            start = offset + (y * 160 + x) * 3
+            rgb = pixels[start : start + 3]
+            protected = 4 <= frame <= 8 and 10 <= x < 110 and 20 <= y < 100
+            if protected:
+                assert 150 <= rgb[0] <= 230
+                assert max(rgb[1:]) < 20
+            else:
+                assert max(rgb) < 20
 
 
-def test_overlays_follow_redactions_with_input_indices_and_windows() -> None:
+def test_overlays_follow_redactions_with_input_indices_and_windows(tmp_path) -> None:
     graph = build_final_filtergraph(
         [
             Redaction("solid", 1, 2, Rect(0, 0, 100, 80), {"type": "solid"}),
@@ -89,15 +130,52 @@ def test_overlays_follow_redactions_with_input_indices_and_windows() -> None:
         input_label="trimv",
         output_label="done",
     )
-    assert graph.index("drawbox=") < graph.index("boxblur=") < graph.index("[2:v]")
+    assert max(graph.index("drawbox="), graph.index("boxblur=")) < graph.index("[2:v]")
     assert "[2:v]format=rgba,fade=in:st=1.000000:d=0.25:alpha=1" in graph
-    assert "fade=out:st=2.750000:d=0.25:alpha=1[ov0]" in graph
-    assert "[redacted][ov0]overlay=0:0:eof_action=pass:shortest=1:" in graph
-    assert "enable='between(t\\,1.000000\\,3.000000)'[composite0]" in graph
+    assert "fade=out:st=2.750000:d=0.25:alpha=1" in graph
+    assert "overlay=0:0:eof_action=pass:shortest=1:" in graph
+    assert "enable='between(t\\,1.000000\\,3.000000)'" in graph
     assert "[3:v]format=rgba,fade=in:st=4.000000:d=0.25:alpha=1" in graph
-    assert "fade=out:st=7.750000:d=0.25:alpha=1[ov1]" in graph
-    assert "[composite0][ov1]overlay=" in graph
-    assert "enable='between(t\\,4.000000\\,8.000000)'[done]" in graph
+    assert "fade=out:st=7.750000:d=0.25:alpha=1" in graph
+    assert "enable='between(t\\,4.000000\\,8.000000)'" in graph
+
+    from PIL import Image
+
+    green = tmp_path / "green.png"
+    blue = tmp_path / "blue.png"
+    Image.new("RGBA", (160, 120), (0, 255, 0, 255)).save(green)
+    Image.new("RGBA", (160, 120), (0, 0, 255, 255)).save(blue)
+    pixels = _render_graph(
+        "[0:v]null[trimv];" + graph,
+        output="done",
+        extra_inputs=(
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=160x120:r=4:d=4",
+            "-loop",
+            "1",
+            "-framerate",
+            "4",
+            "-i",
+            str(green),
+            "-loop",
+            "1",
+            "-framerate",
+            "4",
+            "-i",
+            str(blue),
+        ),
+    )
+    # Looping overlay assets must neither truncate nor extend the finite main.
+    assert len(pixels) == 160 * 120 * 3 * 16
+    for frame in [0, 6, 14]:
+        offset = (frame * 160 * 120 + 40 * 160 + 40) * 3
+        r, g, b = pixels[offset : offset + 3]
+        if frame == 6:
+            assert g > 230 and r < 20 and b < 20  # overlay survives redactions
+        else:
+            assert max(r, g, b) < 20
 
 
 def test_encoded_blur_covers_odd_edges_without_spilling(tmp_path) -> None:
