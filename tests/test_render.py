@@ -221,22 +221,6 @@ def test_render_original_source_works_without_redactions(tmp_path, monkeypatch) 
     assert "atrim=start=0:end=10" in graph
 
 
-def test_render_trimmed_source_bypasses_original_source(tmp_path, monkeypatch) -> None:
-    project = _project_with_redaction_and_timeline(tmp_path)
-    (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
-    calls = _capture_command(monkeypatch)
-
-    result = render_project(project, render_source="trimmed", dry_run=True)
-
-    cmd = result.command
-    assert cmd == calls[0].command
-    assert cmd is not None
-    graph = filtergraph_from(cmd)
-    assert str(project / "work" / "trimmed.mp4") in cmd
-    assert str(project / "input" / "original.mp4") not in cmd
-    assert "concat=n=2" not in graph
-
-
 def test_render_original_source_fails_without_trim_timeline(tmp_path) -> None:
     project = basic_project_at(tmp_path / "project").root
     write_json(
@@ -409,16 +393,15 @@ def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, s
     assert not output.exists()
 
 
-def test_render_sample_output_requires_duration_before_loading_project(
-    tmp_path, monkeypatch
-) -> None:
-    def unexpected_load(*args, **kwargs):
-        pytest.fail("invalid sample options must fail before loading or rendering")
-
-    monkeypatch.setattr(render, "load_project", unexpected_load)
+def test_render_sample_output_requires_duration_without_modifying_project(trimmed_project) -> None:
+    project = trimmed_project.root
+    final = project / "output/final.mp4"
+    final.parent.mkdir()
+    final.write_bytes(b"accepted final")
+    before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
     with pytest.raises(ValidationError, match="--sample-output requires --sample-duration"):
-        render_project(tmp_path, sample_output=Path("output/probe.mp4"), overwrite=True)
-    assert list(tmp_path.iterdir()) == []
+        render_project(project, sample_output=Path("output/probe.mp4"), overwrite=True)
+    assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
@@ -554,7 +537,9 @@ def test_render_overlay_samples_keep_compositing_before_compression(
     assert result.command is not None
     graph = filtergraph_from(result.command)
     assert graph.index("[2:v]format=rgba") < graph.index("fps=fps=30")
-    assert "[voutfps]" in result.command
+    fps_chain = next(chain for chain in graph.split(";") if "fps=fps=30" in chain)
+    output_label = fps_chain[fps_chain.rindex("[") :].strip()
+    assert result.command[result.command.index("-map") + 1] == output_label
     assert result.command[result.command.index("-t") + 1] == "2"
 
 

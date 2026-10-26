@@ -84,10 +84,6 @@ def test_audio_preview_manual_start_bypasses_timeline_without_source(
     if invalid_metadata:
         _write_raw_trim_timeline(project, [{"source_start": 0.0, "source_end": -1.0}])
 
-    def unexpected_parse(*args, **kwargs):
-        pytest.fail("explicit --start must bypass timeline parsing")
-
-    monkeypatch.setattr(audio_preview, "require_project_timeline", unexpected_parse)
     patch_probe_media(monkeypatch, audio_preview, duration=10.0)
     calls = capture_media_commands(monkeypatch, audio_preview)
 

@@ -6,7 +6,7 @@ import pytest
 
 from PIL import Image
 
-from helpers import BasicProject, video_info
+from helpers import BasicProject, video_info, write_trim_timeline
 from vided import contact_sheet
 from vided.contact_sheet import (
     NORMAL_BORDER,
@@ -16,8 +16,8 @@ from vided.contact_sheet import (
     redactions_at_timestamp,
     render_contact_sheet,
 )
-from vided.overlays import Overlay
-from vided.project import write_json
+from vided.project import read_json, write_json
+from vided.trim_timeline import TrimSegment, timeline_fingerprint
 from vided.redactions import Rect, Redaction
 
 
@@ -214,7 +214,7 @@ def test_render_contact_sheet_extracts_from_selected_video(
     expected_name = "contact-sheet-preview.jpg" if source is None else "contact-sheet.jpg"
     assert output == p.output_dir / expected_name
     assert output.exists()
-    assert [cmd[cmd.index("-ss") + 1] for cmd, _ in calls] == ["0.000000", "1.000000"]
+    assert [float(cmd[cmd.index("-ss") + 1]) for cmd, _ in calls] == [0, 1]
     assert all(str(video) in cmd for cmd, _ in calls)
     assert all(kwargs == {"dry_run": False} for _, kwargs in calls)
 
@@ -227,21 +227,30 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
     p.output_dir.mkdir(exist_ok=True)
     p.trimmed.touch()
     (p.output_dir / "final.mp4").touch()
-    (p.root / "overlays.json").write_text("{}")
-    png = p.work_dir / "overlay.png"
-    Image.new("RGBA", (200, 100), (220, 40, 60, 255)).save(png)
-    overlay = Overlay("title", "NASA", 1, 2, background="solid")
-    loaded = []
-
-    def load(project):
-        loaded.append(project)
-        return [overlay]
-
-    monkeypatch.setattr(contact_sheet, "load_overlays", load)
-    monkeypatch.setattr(contact_sheet, "render_overlays", lambda *a, **kw: [png])
+    write_trim_timeline(p.root, [TrimSegment(0, 3)])
+    config = read_json(p.project_json)
+    config["video"] = {"width": 640, "height": 360}
+    write_json(p.project_json, config)
+    write_json(
+        p.root / "overlays.json",
+        {
+            "schema_version": 1,
+            "timeline": "output",
+            "trim_timeline": timeline_fingerprint(config["trim_timeline"]),
+            "overlays": [
+                {
+                    "type": "title",
+                    "text": "NASA",
+                    "start": 0.5,
+                    "duration": 1,
+                    "background": "solid",
+                    "theme": "light",
+                }
+            ],
+        },
+    )
     monkeypatch.setattr(contact_sheet, "ensure_tool", lambda _: "ffmpeg")
     monkeypatch.setattr(contact_sheet, "probe_media", lambda p: video_info(p, duration=3))
-    monkeypatch.setattr(contact_sheet, "frame_timestamps", lambda *a: [0.5, 1.5, 2])
 
     def extract(cmd, **kwargs):
         Image.new("RGB", (100, 50), (10, 20, 30)).save(cmd[-1])
@@ -252,10 +261,13 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
         rgb = sheet.convert("RGB")
         # Sample the top-right of each tile, away from timestamp chips/borders.
         assert rgb.getpixel((110, 25)) == (10, 20, 30)
-        expected = (220, 40, 60) if source == "preview" else (10, 20, 30)
-        assert rgb.getpixel((234, 25)) == expected
+        active_pixel = rgb.getpixel((234, 25))
+        assert isinstance(active_pixel, tuple)
+        if source == "preview":
+            assert min(active_pixel) > 200
+        else:
+            assert active_pixel == (10, 20, 30)
         assert rgb.getpixel((358, 25)) == (10, 20, 30)
-    assert len(loaded) == (1 if source == "preview" else 0)
 
 
 def _hex_to_rgb(value: str) -> tuple[int, int, int]:

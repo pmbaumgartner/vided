@@ -4,14 +4,19 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from http.server import ThreadingHTTPServer
+import importlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import threading
+import wave
 
 import pytest
+from PIL import Image
 
-from helpers import BasicProject, basic_project_at
+from helpers import BasicProject, basic_project_at, video_info, write_trim_timeline
+from vided.trim_timeline import TrimSegment
 from vided.ffmpeg import VideoInfo, probe_media
 from vided.frames import generate_frames
 from vided.project import create_project
@@ -75,6 +80,72 @@ def basic_project(tmp_path: Path) -> BasicProject:
 @pytest.fixture
 def trimmed_project(basic_project: BasicProject) -> BasicProject:
     basic_project.paths.trimmed.write_bytes(b"trimmed video")
+    return basic_project
+
+
+@pytest.fixture
+def media_commands(monkeypatch) -> list[list[str]]:
+    """Fake external media I/O while keeping planning, rendering and persistence real."""
+    commands: list[list[str]] = []
+
+    def run(command, *, dry_run=False, output="none"):
+        commands.append(list(command))
+        audio = b"\x00\x20" * (16000 * 20)
+        if output == "bytes":
+            return subprocess.CompletedProcess(command, 0, audio, b"")
+        if not dry_run:
+            destination = Path(command[-1])
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            if destination.suffix == ".wav":
+                duration = 65 if destination.name == "transcribe.wav" else 20
+                with wave.open(str(destination), "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(16000)
+                    wav.writeframes(b"\x00\x20" * (16000 * duration))
+            elif destination.suffix in {".jpg", ".png"}:
+                width = 640
+                if "-vf" in command:
+                    width = int(command[command.index("-vf") + 1].split("=")[1].split(":")[0])
+                Image.new("RGB", (width, width * 9 // 16), "navy").save(destination)
+            else:
+                codec = command[command.index("-c:v") + 1] if "-c:v" in command else "copy"
+                destination.write_bytes(b"e" * (64 if codec == "libx265" else 128))
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    for name in (
+        "ffmpeg",
+        "project",
+        "trimmer",
+        "render",
+        "encoding",
+        "compression",
+        "frames",
+        "contact_sheet",
+        "audio_preview",
+        "vad",
+    ):
+        module = importlib.import_module(f"vided.{name}")
+        if hasattr(module, "ensure_tool"):
+            monkeypatch.setattr(module, "ensure_tool", lambda tool: tool)
+        if hasattr(module, "probe_media"):
+            monkeypatch.setattr(
+                module,
+                "probe_media",
+                lambda path: video_info(
+                    path, duration=20, audio_sample_rate=16000, audio_channels=1
+                ),
+            )
+        if hasattr(module, "run_command"):
+            monkeypatch.setattr(module, "run_command", run)
+    return commands
+
+
+@pytest.fixture
+def media_project(basic_project: BasicProject, media_commands) -> BasicProject:
+    basic_project.paths.original.write_bytes(b"o" * 10000)
+    basic_project.paths.trimmed.write_bytes(b"t" * 10000)
+    write_trim_timeline(basic_project.root, [TrimSegment(0, 20)])
     return basic_project
 
 

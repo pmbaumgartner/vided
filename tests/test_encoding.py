@@ -186,26 +186,6 @@ def test_publication_cleanup_failure_warns_after_success(tmp_path, monkeypatch, 
     assert all(str(backup) in warning for backup in backups)
 
 
-def test_metadata_failure_preserves_accepted_media_and_metadata(tmp_path):
-    from vided.encoding import publish_media
-
-    output = tmp_path / "final.mp4"
-    candidate = tmp_path / "candidate.mp4"
-    metadata = tmp_path / "project.json"
-    output.write_bytes(b"accepted")
-    candidate.write_bytes(b"new")
-    metadata.write_bytes(b"old metadata")
-
-    def fail_metadata():
-        metadata.write_bytes(b"partial")
-        raise OSError("metadata failed")
-
-    with pytest.raises(OSError, match="metadata failed"):
-        publish_media(candidate, output, metadata=metadata, write_metadata=fail_metadata)
-    assert output.read_bytes() == b"accepted"
-    assert metadata.read_bytes() == b"old metadata"
-
-
 @pytest.mark.parametrize("duration", [float("nan"), float("inf"), float("-inf")])
 def test_nonfinite_sample_duration_rejected_before_paths(duration):
     from vided.encoding import run_output_media

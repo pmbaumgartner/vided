@@ -23,12 +23,6 @@ class BasicProject:
     paths: ProjectPaths
 
 
-@dataclass(frozen=True)
-class GenerateFramesCall:
-    project_root: Path
-    kwargs: dict[str, object]
-
-
 def video_info(
     path: Path,
     *,
@@ -150,19 +144,6 @@ def write_existing_frame_state(
     if with_metadata:
         write_json(p.frames_json, {"frames": [{"image": image}]})
     return p.frames_json
-
-
-def stub_generate_frames(
-    monkeypatch: Any, module: Any, frames_json: Path
-) -> list[GenerateFramesCall]:
-    calls: list[GenerateFramesCall] = []
-
-    def fake_generate_frames(project_root: Path, **kwargs: object) -> Path:
-        calls.append(GenerateFramesCall(project_root=project_root, kwargs=kwargs))
-        return frames_json
-
-    monkeypatch.setattr(module, "generate_frames", fake_generate_frames)
-    return calls
 
 
 def stub_trim_segments(monkeypatch: Any, *segments: TrimSegment) -> None:

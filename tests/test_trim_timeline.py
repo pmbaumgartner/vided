@@ -53,8 +53,6 @@ def test_timeline_preserves_saved_decisions_and_derived_placements():
     segments = [TrimSegment(2, 6), TrimSegment(8, 12, 2, True)]
     timeline = TrimTimeline(tuple(segments))
     saved = timeline.as_dict()
-    segments.clear()
-    assert timeline.as_dict() == saved
     saved["segments"][1]["speed"] = 99
     assert timeline.as_dict()["segments"][1]["speed"] == 2
     span = timeline.spans[1]

@@ -182,7 +182,7 @@ def test_section_title_preview_matches_render(section_project, monkeypatch, caps
     )
     assert first in table
     assert "2\tlower-third\t18.000\t20.000\tEnd" in table
-    assert timestamps == ["1.500000" if opening_title else "2.000000", "19.000000"]
+    assert [float(timestamp) for timestamp in timestamps] == [1.5 if opening_title else 2, 19]
     previews = sorted((section_project / "output/overlay-previews").glob("*.jpg"))
     assert len(previews) == 2
     for path in previews:

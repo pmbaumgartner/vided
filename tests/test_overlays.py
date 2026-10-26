@@ -74,7 +74,7 @@ def test_overlays_cli_preview_and_overwrite(overlay_project, monkeypatch, capsys
     assert "1\ttitle\t0.000\t3.000\tUniverse NASA" in output.out
     assert "2\tlower-third\t5.000\t9.000\tLight-years" in output.out
     assert output.err == ""
-    assert [cmd[cmd.index("-ss") + 1] for cmd in calls] == ["1.500000", "7.000000"]
+    assert [float(cmd[cmd.index("-ss") + 1]) for cmd in calls] == [1.5, 7]
     assert all(cmd[cmd.index("-i") + 1] == str(p.trimmed) for cmd in calls)
     previews = sorted((p.output_dir / "overlay-previews").glob("*.jpg"))
     assert [path.name for path in previews] == ["01.jpg", "02.jpg"]

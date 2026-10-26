@@ -6,12 +6,13 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
+from PIL import Image
+
+from vided.frames import generate_frames
 
 from helpers import (
     BasicProject,
     video_info,
-    GenerateFramesCall,
-    stub_generate_frames,
     write_existing_frame_state,
 )
 from vided import ui_server
@@ -94,79 +95,58 @@ def test_redaction_api_rejects_invalid_style_before_replacing_document(
     assert path.read_bytes() == saved
 
 
-def test_ensure_ui_frames_generates_missing_frames(
-    basic_project: BasicProject, monkeypatch
-) -> None:
-    project = basic_project.root
-    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
-
-    assert ui_server.ensure_ui_frames(project) == basic_project.paths.frames_json
-    assert calls == [
-        GenerateFramesCall(
-            project,
-            {"interval_seconds": None, "thumbnail_width": None, "overwrite": False},
-        )
-    ]
+def test_ensure_ui_frames_generates_missing_frames(media_project) -> None:
+    assert ui_server.ensure_ui_frames(media_project.root) == media_project.paths.frames_json
+    _assert_frames(media_project, interval=1, width=640)
 
 
-def test_ensure_ui_frames_regenerates_when_metadata_is_missing(
-    basic_project: BasicProject, monkeypatch
-) -> None:
-    project = basic_project.root
-    write_existing_frame_state(project, with_metadata=False)
-    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
-
-    assert ui_server.ensure_ui_frames(project) == basic_project.paths.frames_json
-    assert calls == [
-        GenerateFramesCall(
-            project,
-            {"interval_seconds": None, "thumbnail_width": None, "overwrite": True},
-        )
-    ]
+def test_ensure_ui_frames_regenerates_when_metadata_is_missing(media_project) -> None:
+    write_existing_frame_state(media_project.root, with_metadata=False)
+    assert ui_server.ensure_ui_frames(media_project.root) == media_project.paths.frames_json
+    _assert_frames(media_project, interval=1, width=640)
 
 
-def test_ensure_ui_frames_skips_existing_frames(basic_project: BasicProject, monkeypatch) -> None:
-    project = basic_project.root
-    write_existing_frame_state(project)
-    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
-
-    assert ui_server.ensure_ui_frames(project) is None
-    assert calls == []
-
-
-def test_ensure_ui_frames_regenerates_when_requested(
-    basic_project: BasicProject, monkeypatch
-) -> None:
-    project = basic_project.root
-    write_existing_frame_state(project)
-    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
-
-    assert ui_server.ensure_ui_frames(project, regenerate=True) == basic_project.paths.frames_json
-    assert calls == [
-        GenerateFramesCall(
-            project,
-            {"interval_seconds": None, "thumbnail_width": None, "overwrite": True},
-        )
-    ]
+def test_ensure_ui_frames_skips_existing_frames(media_project) -> None:
+    generate_frames(media_project.root)
+    image = media_project.paths.frames_dir / "frame_000001.jpg"
+    Image.new("RGB", (640, 360), "red").save(image)
+    before = {p: p.read_bytes() for p in media_project.paths.frames_dir.iterdir()}
+    assert ui_server.ensure_ui_frames(media_project.root) is None
+    assert {p: p.read_bytes() for p in before} == before
 
 
-def test_ensure_ui_frames_regenerates_when_frame_options_change(
-    basic_project: BasicProject, monkeypatch
-) -> None:
-    project = basic_project.root
-    write_existing_frame_state(project)
-    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
-
+def test_ensure_ui_frames_regenerates_when_requested(media_project) -> None:
+    generate_frames(media_project.root)
+    image = media_project.paths.frames_dir / "frame_000001.jpg"
+    Image.new("RGB", (640, 360), "red").save(image)
+    cached = image.read_bytes()
     assert (
-        ui_server.ensure_ui_frames(project, interval_seconds=0.5, thumbnail_width=960)
-        == basic_project.paths.frames_json
+        ui_server.ensure_ui_frames(media_project.root, regenerate=True)
+        == media_project.paths.frames_json
     )
-    assert calls == [
-        GenerateFramesCall(
-            project,
-            {"interval_seconds": 0.5, "thumbnail_width": 960, "overwrite": True},
-        )
+    _assert_frames(media_project, interval=1, width=640)
+    assert image.read_bytes() != cached
+
+
+def test_ensure_ui_frames_regenerates_when_frame_options_change(media_project) -> None:
+    generate_frames(media_project.root)
+    assert (
+        ui_server.ensure_ui_frames(media_project.root, interval_seconds=0.5, thumbnail_width=960)
+        == media_project.paths.frames_json
+    )
+    _assert_frames(media_project, interval=0.5, width=960)
+
+
+def _assert_frames(project: BasicProject, *, interval: float, width: int) -> None:
+    document = read_json(project.paths.frames_json)
+    assert document["interval_seconds"] == interval
+    assert document["thumbnail_width"] == width
+    assert [f["time"] for f in document["frames"]] == [
+        index * interval for index in range(int(20 / interval))
     ]
+    for frame in document["frames"]:
+        with Image.open(project.paths.work_dir / frame["image"]) as image:
+            assert image.size == (width, width * 9 // 16)
 
 
 def test_output_inverse_boundaries_and_geometry_roundtrip() -> None:
@@ -220,23 +200,31 @@ def test_output_inverse_boundaries_and_geometry_roundtrip() -> None:
     assert (reloaded["selected_start_seconds"], reloaded["selected_end_seconds"]) == (2, 4)
 
 
-def test_frames_reuse_requires_timeline_fingerprint(basic_project, monkeypatch) -> None:
+def test_frames_reuse_requires_timeline_fingerprint(media_project) -> None:
     from vided.trim_timeline import timeline_fingerprint
 
-    project = basic_project.root
+    project = media_project.root
     write_existing_frame_state(project)
-    config = read_json(basic_project.paths.project_json)
+    config = read_json(media_project.paths.project_json)
     config["trim_timeline"] = {"segments": [{"source_start": 0, "source_end": 5}]}
-    write_json(basic_project.paths.project_json, config)
-    calls = stub_generate_frames(monkeypatch, ui_server, basic_project.paths.frames_json)
+    write_json(media_project.paths.project_json, config)
     ui_server.ensure_ui_frames(project)
-    assert len(calls) == 1
-    frames = read_json(basic_project.paths.frames_json)
-    frames["trim_timeline"] = timeline_fingerprint(config["trim_timeline"])
-    write_json(basic_project.paths.frames_json, frames)
+    _assert_frames(media_project, interval=1, width=640)
+    first = read_json(media_project.paths.frames_json)
+    assert first["trim_timeline"] == timeline_fingerprint(config["trim_timeline"])
+    image = media_project.paths.frames_dir / "frame_000001.jpg"
+    Image.new("RGB", (640, 360), "red").save(image)
+    cached = image.read_bytes()
+    metadata = media_project.paths.frames_json.read_bytes()
     assert ui_server.ensure_ui_frames(project) is None
-    assert len(calls) == 1
+    assert image.read_bytes() == cached
+    assert media_project.paths.frames_json.read_bytes() == metadata
+
     config["trim_timeline"]["segments"] = [{"source_start": 5, "source_end": 10}]
-    write_json(basic_project.paths.project_json, config)
+    write_json(media_project.paths.project_json, config)
     ui_server.ensure_ui_frames(project)
-    assert len(calls) == 2
+    _assert_frames(media_project, interval=1, width=640)
+    assert image.read_bytes() != cached
+    updated = read_json(media_project.paths.frames_json)
+    assert updated["trim_timeline"] == timeline_fingerprint(config["trim_timeline"])
+    assert updated["trim_timeline"] != first["trim_timeline"]

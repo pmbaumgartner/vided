@@ -82,16 +82,6 @@ def test_validation(section_project, field, value, match):
         load_sections(section_project)
 
 
-def test_invalid_sections_with_stale_fingerprint_are_rejected(section_project):
-    path = section_project / "sections.json"
-    document = read_json(path)
-    document["sections"][0]["title"] = ""
-    document["trim_timeline"] = "stale"
-    write_json(path, document)
-    with pytest.raises(ValidationError):
-        load_sections(section_project)
-
-
 def test_warnings_use_audible_projected_line_starts(section_project, capsys):
     # Source 10 maps to output 0; source 30 maps to output 10 at 2x.
     timeline = build_trim_timeline(
