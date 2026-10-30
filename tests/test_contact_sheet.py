@@ -6,36 +6,32 @@ import pytest
 
 from PIL import Image
 
-from helpers import BasicProject, video_info, write_trim_timeline
+from helpers import BasicProject, video_info, write_project_config
 from vided import contact_sheet
 from vided.contact_sheet import (
     NORMAL_BORDER,
     REDACTION_BORDER,
     compose_contact_sheet,
-    frame_overlaps_redaction,
     redactions_at_timestamp,
     render_contact_sheet,
 )
-from vided.project import read_json, write_json
-from vided.trim_timeline import TrimSegment, timeline_fingerprint
-from vided.redactions import Rect, Redaction
+from vided.project import write_json
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.redactions import BlurStyle, Rect, Redaction
 
 
-def test_frame_overlap_uses_half_open_redaction_ranges() -> None:
+def test_active_redactions_use_half_open_ranges() -> None:
     redactions = [
         Redaction(
             id="r1",
             start=1.0,
             end=2.0,
             rect=Rect(x=0, y=0, w=10, h=10),
-            style={"type": "blur"},
+            style=BlurStyle(),
         )
     ]
 
-    assert not frame_overlaps_redaction(0.99, redactions)
-    assert frame_overlaps_redaction(1.0, redactions)
-    assert not frame_overlaps_redaction(2.0, redactions)
-    assert not frame_overlaps_redaction(2.01, redactions)
+    assert redactions_at_timestamp(0.99, redactions) == []
     assert redactions_at_timestamp(1.0, redactions) == redactions
     assert redactions_at_timestamp(2.0, redactions) == []
 
@@ -56,7 +52,7 @@ def test_compose_contact_sheet_highlights_redacted_frames(tmp_path) -> None:
                 start=0.5,
                 end=1.5,
                 rect=Rect(x=0, y=0, w=10, h=10),
-                style={"type": "blur"},
+                style=BlurStyle(),
             )
         ],
         output=output,
@@ -88,7 +84,7 @@ def test_compose_contact_sheet_draws_preview_rectangles(tmp_path) -> None:
                 start=0.5,
                 end=1.5,
                 rect=Rect(x=20, y=20, w=40, h=40),
-                style={"type": "blur"},
+                style=BlurStyle(),
             )
         ],
         output=output,
@@ -118,7 +114,7 @@ def test_preview_blur_only_changes_redaction_region() -> None:
                 start=0.0,
                 end=1.0,
                 rect=Rect(x=8, y=0, w=4, h=10),
-                style={"type": "blur"},
+                style=BlurStyle(),
             )
         ],
         video_size=(20, 10),
@@ -183,7 +179,6 @@ def test_render_contact_sheet_extracts_from_selected_video(
         p.redactions_json,
         {
             "timeline": "source",
-            "video": {"duration": 2.0, "width": 20, "height": 10},
             "redactions": [
                 {
                     "id": "r1",
@@ -227,16 +222,16 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
     p.output_dir.mkdir(exist_ok=True)
     p.trimmed.touch()
     (p.output_dir / "final.mp4").touch()
-    write_trim_timeline(p.root, [TrimSegment(0, 3)])
-    config = read_json(p.project_json)
-    config["video"] = {"width": 640, "height": 360}
-    write_json(p.project_json, config)
+    timeline = TrimTimeline((TrimSegment(0, 3),))
+    write_project_config(
+        p.root, video=video_info(p.original, width=640, height=360), trim_timeline=timeline
+    )
     write_json(
         p.root / "overlays.json",
         {
             "schema_version": 1,
             "timeline": "output",
-            "trim_timeline": timeline_fingerprint(config["trim_timeline"]),
+            "trim_timeline": timeline_fingerprint(timeline),
             "overlays": [
                 {
                     "type": "title",

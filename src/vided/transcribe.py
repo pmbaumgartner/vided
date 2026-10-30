@@ -10,20 +10,15 @@ import sys
 import time
 from typing import Any, Literal, Protocol
 
-from .errors import ProjectError
-from .project import load_project, project_paths, read_json, write_json
+from .config import VadSettings
+from .errors import ProjectError, already_exists
+from .project import Project, read_json, write_json
 from .time_ranges import TimeRange
-from .trim_timeline import (
-    TrimTimeline,
-    project_timeline,
-    timeline_fingerprint,
-)
+from .trim_timeline import TrimTimeline, timeline_fingerprint
 from .vad import (
     VAD_CHUNK_SAMPLES,
     VAD_SAMPLE_RATE,
     SileroOnnxVadModel,
-    VadSettings,
-    default_onnx_model_path,
     extract_vad_audio,
     ranges_from_speech_probabilities,
     read_wav_16k_mono_float32,
@@ -273,18 +268,16 @@ def transcript_markdown(
     return "\n".join(header + lines) + "\n"
 
 
-def refresh_transcript_markdown(project: Path) -> None:
+def refresh_transcript_markdown(project: Project) -> None:
     """Re-project persisted source-time segments without loading or running ASR."""
-    p = project_paths(project)
+    p = project.paths
     if not p.transcript_json.exists():
         return
     data = read_json(p.transcript_json)
-    segments = source_segments(data)
-    cfg = load_project(project)
     markdown = transcript_markdown(
-        segments,
+        source_segments(data),
         source_duration=data["source_duration"],
-        timeline=project_timeline(cfg),
+        timeline=project.timeline,
     )
     p.transcript_md.write_text(markdown, encoding="utf-8")
 
@@ -293,25 +286,18 @@ def transcribe_project(
     project: Path, *, profile: TranscribeProfile = "fast", overwrite: bool = False
 ) -> tuple[Path, Path, float, float]:
     started = time.monotonic()
-    cfg = load_project(project)
-    p = project_paths(project, config=cfg)
+    loaded = Project.load(project)
+    p = loaded.paths
     json_path, md_path = p.transcript_json, p.transcript_md
     if not overwrite:
         for destination in (json_path, md_path):
             if destination.exists():
-                raise ProjectError(
-                    f"Transcript already exists: {destination}. Use --overwrite to replace it."
-                )
+                raise already_exists("Transcript", destination)
     cap = PROFILE_CAPS[profile]
-    import numpy as np
-    import onnxruntime
-
     audio = extract_vad_audio(p.original, p.transcribe_wav)
-    samples = read_wav_16k_mono_float32(audio, np_module=np)
+    samples = read_wav_16k_mono_float32(audio)
     duration = len(samples) / VAD_SAMPLE_RATE
-    vad = SileroOnnxVadModel(
-        model_path=default_onnx_model_path(), onnxruntime_module=onnxruntime, np_module=np
-    )
+    vad = SileroOnnxVadModel()
     probabilities = speech_probabilities(samples, vad)
     ranges = ranges_from_speech_probabilities(
         probabilities,
@@ -320,9 +306,7 @@ def transcribe_project(
     )
     chunks = plan_chunks(ranges, probabilities, max_chunk_seconds=cap)
     segments = recognize_chunks(samples, chunks)
-    markdown = transcript_markdown(
-        segments, source_duration=duration, timeline=project_timeline(cfg)
-    )
+    markdown = transcript_markdown(segments, source_duration=duration, timeline=loaded.timeline)
     write_json(
         json_path,
         {

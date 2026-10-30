@@ -4,13 +4,12 @@ import math
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from .audio_presets import audio_filter_for_preset, normalize_audio_preset
+from .audio_presets import get_audio_preset
+from .encoding import MediaResult
+from .media_command import audio_encode_args
 from .errors import ProjectError, ValidationError
 from .ffmpeg import (
-    VideoInfo,
-    audio_encode_args,
     ensure_tool,
     ffmpeg_base_args,
     ffmpeg_input_args,
@@ -19,8 +18,8 @@ from .ffmpeg import (
     probe_media,
     run_command,
 )
-from .project import load_project, project_paths
-from .trim_timeline import TimelineSpan, TrimTimeline, require_project_timeline
+from .project import Project
+from .trim_timeline import TimelineSpan
 
 DEFAULT_PREVIEW_DURATION = 15.0
 
@@ -29,16 +28,6 @@ DEFAULT_PREVIEW_DURATION = 15.0
 class AudioPreviewWindow:
     start: float
     duration: float
-    automatic: bool
-    fallback: bool = False
-
-
-@dataclass(frozen=True)
-class AudioPreviewResult:
-    path: Path
-    command: list[str]
-    dry_run: bool
-    wrote_files: bool
 
 
 def render_audio_preview(
@@ -50,29 +39,25 @@ def render_audio_preview(
     output: Path | None = None,
     overwrite: bool = False,
     dry_run: bool = False,
-) -> AudioPreviewResult:
+) -> MediaResult:
     ensure_tool("ffmpeg")
-    cfg = load_project(project_root)
-    p = project_paths(project_root, config=cfg)
+    project = Project.load(project_root)
+    p = project.paths
     trimmed = p.trimmed
     if not trimmed.exists():
         raise FileNotFoundError(f"Trimmed video not found: {trimmed}. Run `vided trim` first.")
 
     media_info = probe_media(trimmed)
-    preset = normalize_audio_preset(audio_preset)
-    audio_filter = audio_filter_for_preset(preset)
+    preset = get_audio_preset(audio_preset)
+    audio_filter = preset.filter_chain
     window = select_audio_preview_window(
-        project_root,
-        cfg=cfg,
-        media_info=media_info,
-        start=start,
-        duration=duration,
+        project, media_duration=media_info.duration, start=start, duration=duration
     )
 
     if output is None:
-        output = p.output_dir / f"audio-preview-{preset}-{_seconds_label(window.start)}.mp4"
-    elif not output.is_absolute():
-        output = p.root / output
+        output = p.output_dir / f"audio-preview-{preset.name}-{_seconds_label(window.start)}.mp4"
+    else:
+        output = project.resolve(output)
     if not dry_run:
         output.parent.mkdir(parents=True, exist_ok=True)
 
@@ -92,15 +77,13 @@ def render_audio_preview(
     if audio_filter is None:
         cmd.extend(["-map", "0:a?", "-c:a", "copy"])
     elif media_info.has_audio:
-        render_cfg = cfg.get("render", {})
-        render_cfg = render_cfg if isinstance(render_cfg, dict) else {}
         cmd.extend(
             [
                 "-map",
                 "0:a:0",
                 "-af",
                 audio_filter,
-                *audio_encode_args(render_cfg),
+                *audio_encode_args(project.config.render),
             ]
         )
     else:
@@ -108,39 +91,29 @@ def render_audio_preview(
             "warning: audio preset requested but trimmed video has no audio stream", file=sys.stderr
         )
 
-    cmd.extend(ffmpeg_output_args(output, drop_non_media=True))
+    cmd.extend(ffmpeg_output_args(output))
     run_command(cmd, dry_run=dry_run)
-    return AudioPreviewResult(
-        path=output,
-        command=cmd,
-        dry_run=dry_run,
-        wrote_files=not dry_run,
-    )
+    return MediaResult(output, cmd)
 
 
 def select_audio_preview_window(
-    project_root: Path,
+    project: Project,
     *,
-    cfg: dict[str, Any] | None = None,
-    media_info: VideoInfo | None = None,
+    media_duration: float,
     start: float | None = None,
     duration: float | None = None,
 ) -> AudioPreviewWindow:
-    cfg = load_project(project_root) if cfg is None else cfg
-    p = project_paths(project_root, config=cfg)
-    media_info = probe_media(p.trimmed) if media_info is None else media_info
     requested_duration = _preview_duration(duration)
-    media_duration = max(0.0, float(media_info.duration))
+    media_duration = max(0.0, float(media_duration))
 
     if start is not None:
         start_seconds = _preview_start(start)
         return AudioPreviewWindow(
             start=start_seconds,
             duration=_cap_duration(requested_duration, start_seconds, media_duration),
-            automatic=False,
         )
 
-    segment = _longest_preview_segment(project_root, cfg)
+    segment = _longest_preview_segment(project)
     if segment is None:
         print(
             "warning: no normal-speed audio segment found; previewing from the start",
@@ -149,8 +122,6 @@ def select_audio_preview_window(
         return AudioPreviewWindow(
             start=0.0,
             duration=_cap_duration(requested_duration, 0.0, media_duration),
-            automatic=True,
-            fallback=True,
         )
 
     return AudioPreviewWindow(
@@ -160,30 +131,25 @@ def select_audio_preview_window(
             segment.output_start,
             media_duration,
         ),
-        automatic=True,
     )
 
 
-def _longest_preview_segment(project_root: Path, cfg: dict[str, Any]) -> TimelineSpan | None:
+def _longest_preview_segment(project: Project) -> TimelineSpan | None:
+    timeline = project.timeline
+    if timeline is None:
+        raise ProjectError(
+            "Automatic audio preview requires saved trim timeline metadata. "
+            "Pass --start in trimmed-video seconds to choose a snippet, "
+            f"or re-trim with `vided trim {project.root} --overwrite`."
+        )
     candidates = [
         item
-        for item in _trim_timeline_segments(project_root, cfg).spans
+        for item in timeline.spans
         if item.output_duration > 0 and not item.mute_audio and abs(item.speed - 1.0) < 0.000001
     ]
     if not candidates:
         return None
     return max(candidates, key=lambda item: (item.output_duration, -item.output_start))
-
-
-def _trim_timeline_segments(project_root: Path, cfg: dict[str, Any]) -> TrimTimeline:
-    try:
-        return require_project_timeline(cfg)
-    except ValidationError as exc:
-        raise ProjectError(
-            "Automatic audio preview requires valid saved trim timeline metadata. "
-            "Pass --start in trimmed-video seconds to choose a snippet, "
-            f"or re-trim with `vided trim {project_root} --overwrite`."
-        ) from exc
 
 
 def _preview_duration(value: float | None) -> float:
@@ -208,9 +174,5 @@ def _cap_duration(duration: float, start: float, media_duration: float) -> float
     return min(duration, max(0.0, media_duration - start))
 
 
-def _format_seconds(value: float) -> str:
-    return ffmpeg_seconds(value)
-
-
 def _seconds_label(value: float) -> str:
-    return _format_seconds(value).replace(".", "p") + "s"
+    return ffmpeg_seconds(value).replace(".", "p") + "s"

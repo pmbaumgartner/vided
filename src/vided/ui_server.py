@@ -2,18 +2,16 @@ from __future__ import annotations
 
 import json
 import mimetypes
-from math import isfinite
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
-from .frames import generate_frames
-from .project import project_paths, read_json, write_json
-from .redactions import resolve_redactions, validate_redaction_document
-from .errors import ValidationError
-from .trim_timeline import project_timeline, timeline_fingerprint
+from .config import FrameSettings
+from .frames import frames_are_current, generate_frames
+from .project import Project, read_json
+from .redactions import apply_editor_view, editor_view, load_redactions, save_redactions
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -41,82 +39,8 @@ def _safe_join(base: Path, relative: str) -> Path | None:
     return candidate
 
 
-def _redaction_payload(
-    document: dict[str, Any], project: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    """Output-time editor DTO, deliberately distinct from the source document."""
-    validate_redaction_document(document)
-    timeline = project_timeline(project or {})
-    items, resolved = [], []
-    for item in document.get("redactions", []):
-        interval = (
-            timeline.project_interval(item["source_start"], item["source_end"])
-            if timeline is not None
-            else (item["source_start"], item["source_end"])
-        )
-        if interval is None:
-            continue
-        view = {k: v for k, v in item.items() if k not in ("source_start", "source_end")}
-        view.update(selected_start_seconds=interval[0], selected_end_seconds=interval[1])
-        items.append(view)
-        effective = resolve_redactions({**document, "redactions": [item]}, timeline)[0]
-        resolved.append(
-            dict(effective_start_seconds=effective.start, effective_end_seconds=effective.end)
-        )
-    video = dict(document.get("video", {}))
-    if timeline is not None:
-        video["duration"] = timeline.output_duration
-    return {
-        "redactions": {**document, "timeline": "output", "video": video, "redactions": items},
-        "resolved_redactions": resolved,
-    }
-
-
-def _source_document(
-    payload: dict[str, Any], previous: dict[str, Any], project: dict[str, Any]
-) -> dict[str, Any]:
-    if payload.get("timeline") != "output":
-        raise ValidationError("editor timeline must be output")
-    timeline = project_timeline(project)
-    old_views = _redaction_payload(previous, project)["redactions"]["redactions"]
-    old = {item.get("id"): item for item in previous.get("redactions", [])}
-    views = {item.get("id"): item for item in old_views}
-    # Invisible, removed source intervals remain available for future retrims.
-    items = [item for item in previous.get("redactions", []) if item.get("id") not in views]
-    for item in payload.get("redactions", []):
-        start, end = float(item["selected_start_seconds"]), float(item["selected_end_seconds"])
-        if not isfinite(start) or not isfinite(end) or start < 0 or end <= start:
-            raise ValidationError("output selection must be finite, non-negative and advancing")
-        prior_view = views.get(item.get("id"))
-        if prior_view is not None and (start, end) == (
-            prior_view["selected_start_seconds"],
-            prior_view["selected_end_seconds"],
-        ):
-            prior = old[item.get("id")]
-            source_start, source_end = prior["source_start"], prior["source_end"]
-        else:
-            source_start = (
-                timeline.inverse_point(start, boundary="start") if timeline is not None else start
-            )
-            source_end = (
-                timeline.inverse_point(end, boundary="end") if timeline is not None else end
-            )
-        if source_start is None or source_end is None:
-            raise ValidationError("selection is outside output timeline")
-        clean = {
-            k: v
-            for k, v in item.items()
-            if k not in ("selected_start_seconds", "selected_end_seconds")
-        }
-        clean.update(source_start=source_start, source_end=source_end)
-        items.append(clean)
-    result = {**previous, "defaults": payload.get("defaults", {}), "redactions": items}
-    validate_redaction_document(result)
-    return result
-
-
 def make_handler(project_root: Path):
-    p = project_paths(project_root)
+    p = Project.load(project_root).paths
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
@@ -143,15 +67,8 @@ def make_handler(project_root: Path):
                 elif route == "/api/project":
                     self._send_project()
                 elif route == "/api/redactions":
-                    _json_response(
-                        self,
-                        _redaction_payload(
-                            read_json(
-                                p.redactions_json, default={"timeline": "source", "redactions": []}
-                            ),
-                            read_json(p.project_json, default={}),
-                        ),
-                    )
+                    project = Project.load(p.root)
+                    _json_response(self, editor_view(load_redactions(project), project.timeline))
                 elif route == "/api/health":
                     _json_response(self, {"ok": True})
                 else:
@@ -193,31 +110,18 @@ def make_handler(project_root: Path):
                 length = int(self.headers.get("Content-Length", "0"))
                 body = self.rfile.read(length).decode("utf-8")
                 payload = json.loads(body)
-                project = read_json(p.project_json, default={})
-                previous = read_json(
-                    p.redactions_json, default={"timeline": "source", "redactions": []}
-                )
-                document = _source_document(payload, previous, project)
-                response = _redaction_payload(document, project)
-                write_json(p.redactions_json, document)
-                _json_response(self, response)
+                project = Project.load(p.root)
+                document = apply_editor_view(payload, load_redactions(project), project.timeline)
+                save_redactions(project, document)
+                _json_response(self, editor_view(document, project.timeline))
             except Exception as exc:
                 _error(self, 400, str(exc))
 
         def _send_project(self) -> None:
-            project = read_json(p.project_json, default={})
+            project = Project.load(p.root)
             frames = read_json(p.frames_json, default={"frames": []})
-            redactions = read_json(
-                p.redactions_json, default={"timeline": "source", "redactions": []}
-            )
-            _json_response(
-                self,
-                {
-                    "project": project,
-                    "frames": frames,
-                    **_redaction_payload(redactions, project),
-                },
-            )
+            redactions = editor_view(load_redactions(project), project.timeline)
+            _json_response(self, {"frames": frames, **redactions})
 
         def _send_file(self, path: Path) -> None:
             if not path.exists() or not path.is_file():
@@ -241,10 +145,6 @@ def create_server(
     return ThreadingHTTPServer((host, port), make_handler(project_root))
 
 
-def _has_frame_images(frames_dir: Path) -> bool:
-    return frames_dir.exists() and next(frames_dir.glob("frame_*.jpg"), None) is not None
-
-
 def ensure_ui_frames(
     project_root: Path,
     *,
@@ -252,36 +152,20 @@ def ensure_ui_frames(
     thumbnail_width: int | None = None,
     regenerate: bool = False,
 ) -> Path | None:
-    p = project_paths(project_root)
-    if not p.project_json.exists():
-        raise FileNotFoundError(f"Project not found: {p.project_json}")
-
-    has_images = _has_frame_images(p.frames_dir)
-    has_frame_options = interval_seconds is not None or thumbnail_width is not None
-    project = read_json(p.project_json)
-    timeline = project_timeline(project)
-    fingerprint = timeline_fingerprint(timeline) if timeline is not None else None
-    frames = read_json(p.frames_json, default={})
-    same_timeline = frames.get("trim_timeline") == fingerprint
-    if (
-        p.frames_json.exists()
-        and has_images
-        and not regenerate
-        and not has_frame_options
-        and same_timeline
-    ):
+    project = Project.load(project_root)
+    frames = project.config.frames
+    settings = FrameSettings(
+        frames.interval_seconds if interval_seconds is None else interval_seconds,
+        frames.thumbnail_width if thumbnail_width is None else thumbnail_width,
+    )
+    if not regenerate and frames_are_current(project, settings):
         return None
 
-    if p.frames_json.exists() and has_images:
+    if project.paths.frames_json.exists():
         print("Regenerating thumbnails before opening the UI.")
     else:
         print("Frames not found. Generating thumbnails before opening the UI.")
-    return generate_frames(
-        project_root,
-        interval_seconds=interval_seconds,
-        thumbnail_width=thumbnail_width,
-        overwrite=has_images,
-    )
+    return generate_frames(project, settings=settings, overwrite=True)
 
 
 def run_ui(

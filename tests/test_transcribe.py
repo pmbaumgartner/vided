@@ -11,9 +11,8 @@ import pytest
 
 from vided import transcribe as t
 from vided.errors import ProjectError
-from vided.project import project_paths
 from vided.time_ranges import TimeRange
-from vided.trim_timeline import parse_trim_timeline, project_timeline
+from vided.trim_timeline import TrimSegment, TrimTimeline, parse_trim_timeline
 
 
 class FakeModel:
@@ -120,21 +119,10 @@ def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
     segments = [
         t.Segment(f"s{i:04d}", "c0001", w.start, w.text, [w]) for i, w in enumerate(words, 1)
     ]
-    timeline = {
-        "segments": [
-            {"source_start": 0, "source_end": 2},
-            {
-                "source_start": 4,
-                "source_end": 6,
-                "speed": 2,
-                "mute_audio": True,
-            },
-            {"source_start": 7, "source_end": 10},
-        ]
-    }
-    markdown = t.transcript_markdown(
-        segments, source_duration=10, timeline=project_timeline({"trim_timeline": timeline})
+    timeline = TrimTimeline(
+        (TrimSegment(0, 2), TrimSegment(4, 6, speed=2, mute_audio=True), TrimSegment(7, 10))
     )
+    markdown = t.transcript_markdown(segments, source_duration=10, timeline=timeline)
     assert "Timeline: trimmed output" in markdown
     assert "Duration: 6.0 s" in markdown
     assert f"Trim timeline: {t.timeline_fingerprint(timeline)}" in markdown
@@ -152,7 +140,7 @@ def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
 @pytest.mark.parametrize("profile,cap", [("fast", 60), ("low-memory", 20)])
 def test_project_profiles_metadata_and_overwrite(basic_project, monkeypatch, profile, cap) -> None:
     project = basic_project.root
-    p = project_paths(project)
+    p = basic_project.paths
     monkeypatch.setattr(t, "extract_vad_audio", lambda source, output: output)
     monkeypatch.setattr(t, "read_wav_16k_mono_float32", lambda *a, **k: np.zeros(65 * 16000))
     monkeypatch.setattr(t, "SileroOnnxVadModel", lambda **k: None)
@@ -173,7 +161,7 @@ def test_project_profiles_metadata_and_overwrite(basic_project, monkeypatch, pro
     assert data["segments"]
     assert duration == 65 and elapsed > 0
     assert md_path.exists()
-    with pytest.raises(ProjectError, match="--overwrite"):
+    with pytest.raises(FileExistsError, match="--overwrite"):
         t.transcribe_project(project)
     t.transcribe_project(project, overwrite=True, **kwargs)
     assert json_path == p.work_dir / "transcript.json"
@@ -206,7 +194,7 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
     assert [word.start for line in lines for word in line.words] == [0, 0.5, 2, 3]
     assert omitted == 4
     markdown = t.transcript_markdown(
-        segments, source_duration=11, timeline=project_timeline({"trim_timeline": timeline})
+        segments, source_duration=11, timeline=parse_trim_timeline(timeline["segments"])
     )
     assert "[00:00:00.0] Keep this" in markdown
     assert "[00:00:02.0] Resume now." in markdown
@@ -271,29 +259,11 @@ def test_cut_middle_word_splits_sentence_without_claiming_output_pause():
     assert "Left-out words: 1" in markdown
 
 
-@pytest.mark.parametrize("timeline", [{"segments": []}, None, [], "invalid"])
-def test_invalid_transcript_timeline_rejected(basic_project, timeline):
-    from vided.errors import ValidationError
-    from vided.project import load_project, write_json
-
-    project = basic_project.root
-    paths = project_paths(project)
-    write_json(paths.transcript_json, {"source_duration": 10, "segments": []})
-    paths.transcript_md.write_text("previous transcript", encoding="utf-8")
-    cfg = load_project(project)
-    cfg["trim_timeline"] = timeline
-    write_json(project / "project.json", cfg)
-
-    with pytest.raises(ValidationError):
-        t.refresh_transcript_markdown(project)
-    assert paths.transcript_md.read_text(encoding="utf-8") == "previous transcript"
-
-
 @pytest.mark.parametrize("destination", ["transcript_json", "transcript_md"])
 def test_existing_transcript_rejected_before_expensive_work(
     basic_project, monkeypatch, destination
 ):
-    p = project_paths(basic_project.root)
+    p = basic_project.paths
     existing = getattr(p, destination)
     contents = b"existing transcript\n"
     existing.write_bytes(contents)
@@ -305,7 +275,7 @@ def test_existing_transcript_rejected_before_expensive_work(
     monkeypatch.setattr(t, "SileroOnnxVadModel", unexpected_work)
     monkeypatch.setattr(t, "recognize_chunks", unexpected_work)
 
-    with pytest.raises(ProjectError, match="--overwrite"):
+    with pytest.raises(FileExistsError, match="--overwrite"):
         t.transcribe_project(basic_project.root)
 
     assert existing.read_bytes() == contents

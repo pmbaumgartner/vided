@@ -1,21 +1,14 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
 from typing import Literal
 
 from ._version import get_version
+from .errors import already_exists
 
 AgentName = Literal["codex", "claude"]
-
-
-@dataclass(frozen=True)
-class SkillInstallResult:
-    path: Path
-    wrote: bool
-    dry_run: bool
 
 
 def skill_destination(agent: AgentName) -> Path:
@@ -53,16 +46,12 @@ def install_skill(
     *,
     overwrite: bool = False,
     dry_run: bool = False,
-) -> SkillInstallResult:
+) -> Path:
     destination = skill_destination(agent)
     if destination.exists() and not overwrite:
-        raise FileExistsError(
-            f"Skill already exists: {destination}. Use --overwrite to replace it."
-        )
+        raise already_exists("Skill", destination)
 
-    if dry_run:
-        return SkillInstallResult(path=destination, wrote=False, dry_run=True)
-
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    destination.write_text(load_packaged_skill(), encoding="utf-8")
-    return SkillInstallResult(path=destination, wrote=True, dry_run=False)
+    if not dry_run:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text(load_packaged_skill(), encoding="utf-8")
+    return destination

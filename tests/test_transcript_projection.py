@@ -1,23 +1,17 @@
 import pytest
 
-from vided.trim_timeline import (
-    TrimTimeline,
-    parse_trim_timeline,
-    timeline_fingerprint,
-)
-from vided.trim_timeline import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 
 
 @pytest.fixture
 def segments() -> TrimTimeline:
-    timeline = build_trim_timeline(
-        [
+    return TrimTimeline(
+        (
             TrimSegment(source_start=2.0, source_end=6.0),
             TrimSegment(source_start=8.0, source_end=24.0, speed=8.0, mute_audio=True),
             TrimSegment(source_start=24.0, source_end=28.0),
-        ]
+        )
     )
-    return parse_trim_timeline(timeline["segments"])
 
 
 @pytest.mark.parametrize(
@@ -43,16 +37,6 @@ def test_muted_times_are_projected_but_identifiable(segments) -> None:
     assert audible is not None and not audible.mute_audio
 
 
-def test_fingerprint_ignores_metadata_and_key_order() -> None:
-    timeline = build_trim_timeline([TrimSegment(source_start=2.0, source_end=6.0)])
-    reordered = {
-        "segments": [dict(reversed(list(timeline["segments"][0].items())))],
-        "schema_version": 99,
-    }
-    fingerprint = timeline_fingerprint(timeline)
-    assert timeline_fingerprint(reordered) == fingerprint
-
-
 @pytest.mark.parametrize(
     "changed",
     [
@@ -63,5 +47,5 @@ def test_fingerprint_ignores_metadata_and_key_order() -> None:
     ],
 )
 def test_fingerprint_changes_with_timeline(changed) -> None:
-    original = build_trim_timeline([TrimSegment(source_start=2.0, source_end=6.0)])
-    assert timeline_fingerprint(build_trim_timeline([changed])) != timeline_fingerprint(original)
+    original = TrimTimeline((TrimSegment(source_start=2.0, source_end=6.0),))
+    assert timeline_fingerprint(TrimTimeline((changed,))) != timeline_fingerprint(original)

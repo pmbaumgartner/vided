@@ -9,9 +9,9 @@ import tempfile
 import re
 import unicodedata
 
-from .encoding import video_encode_args
+from .media_command import audio_encode_args, video_encode_args
+from .errors import ValidationError, already_exists
 from .ffmpeg import (
-    audio_encode_args,
     ensure_tool,
     ffmpeg_base_args,
     ffmpeg_input_args,
@@ -19,7 +19,7 @@ from .ffmpeg import (
     ffmpeg_seconds,
     run_command,
 )
-from .project import load_project, project_paths
+from .project import Project
 from .sections import load_sections
 
 OWNERSHIP_MANIFEST = ".vided-sections.json"
@@ -35,18 +35,16 @@ def split_project(
     project: Path, *, final_video: Path | None = None, overwrite: bool = False
 ) -> list[Path]:
     """Stage a complete owned set, then publish with rollback on rename failure."""
-    sections = load_sections(project)
-    config = load_project(project)
-    p = project_paths(project, config=config)
-    source = final_video if final_video is not None else p.output_dir / "final.mp4"
-    if not source.is_absolute():
-        source = p.root / source
+    loaded = Project.load(project)
+    sections = load_sections(loaded)
+    p = loaded.paths
+    source = p.final if final_video is None else loaded.resolve(final_video)
     if not source.is_file():
         raise FileNotFoundError(f"Missing {source}. Run vided render first.")
 
     output_dir = p.output_dir / "sections"
     if output_dir.is_symlink():
-        raise ValueError(f"Sections output directory must not be a symlink: {output_dir}")
+        raise ValidationError(f"Sections output directory must not be a symlink: {output_dir}")
     outputs = [
         output_dir / section_filename(number, section.title)
         for number, section in enumerate(sections, 1)
@@ -54,9 +52,7 @@ def split_project(
     # Check every destination before writing any part.
     for output in outputs:
         if not overwrite and (output.exists() or output.is_symlink()):
-            raise FileExistsError(
-                f"Output already exists: {output}. Use --overwrite to replace it."
-            )
+            raise already_exists("Output", output)
 
     owned = _load_owned_section_names(output_dir)
     # Ownership covers files, never manually created directory trees.
@@ -66,7 +62,7 @@ def split_project(
             raise IsADirectoryError(f"Section export cannot replace a directory: {candidate}")
 
     ensure_tool("ffmpeg")
-    render_config = config.get("render", {})
+    encoding = loaded.config.render
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".sections-stage-", dir=output_dir.parent))
     try:
@@ -81,9 +77,9 @@ def split_project(
             command.extend(["-ss", ffmpeg_seconds(section.start)])
             command.extend(ffmpeg_input_args(source))
             command.extend(["-t", ffmpeg_seconds(section.duration)])
-            command.extend(video_encode_args(render_config))
-            command.extend(audio_encode_args(render_config))
-            command.extend(ffmpeg_output_args(staging / output.name, drop_non_media=True))
+            command.extend(video_encode_args(encoding))
+            command.extend(audio_encode_args(encoding))
+            command.extend(ffmpeg_output_args(staging / output.name))
             run_command(command)
         staged_manifest = staging / OWNERSHIP_MANIFEST
         staged_manifest.unlink(missing_ok=True)
@@ -110,7 +106,7 @@ def _load_owned_section_names(output_dir: Path) -> list[str]:
         or "\0" in name
         for name in owned
     ):
-        raise ValueError(f"Invalid sections ownership manifest: {manifest}")
+        raise ValidationError(f"Invalid sections ownership manifest: {manifest}")
     return owned
 
 

@@ -12,33 +12,42 @@ from vided.frames import generate_frames
 
 from helpers import (
     BasicProject,
-    video_info,
     write_existing_frame_state,
+    write_trim_timeline,
 )
 from vided import ui_server
-from vided.project import default_redactions, read_json, write_json
+from vided.project import Project, read_json, write_json
+from vided.redactions import BlurStyle, new_project_redactions, save_redactions
+from vided.trim_timeline import TrimSegment, timeline_fingerprint
 
 
 def test_redaction_api_returns_resolved_view_without_changing_editable_data(
     basic_project: BasicProject, served_ui
 ) -> None:
     path = basic_project.paths.redactions_json
-    document = default_redactions(video_info(path), source_path=path)
-    document["defaults"]["buffer_pre_seconds"] = 0.5
-    document["defaults"]["buffer_post_seconds"] = 0.5
-    document["redactions"] = [
-        {
-            "id": "face",
-            "source_start": 2,
-            "source_end": 3,
-            "rect": {"x": 0, "y": 0, "w": 100, "h": 80},
-        }
-    ]
+    document = {
+        "schema_version": 1,
+        "timeline": "source",
+        "defaults": {
+            "buffer_pre_seconds": 0.5,
+            "buffer_post_seconds": 0.5,
+            "style": BlurStyle().as_dict(),
+        },
+        "redactions": [
+            {
+                "id": "face",
+                "source_start": 2,
+                "source_end": 3,
+                "rect": {"x": 0, "y": 0, "w": 100, "h": 80},
+            }
+        ],
+    }
     write_json(path, document)
     with served_ui(basic_project.root) as url:
         with urlopen(f"{url}/api/project") as response:
             payload = json.load(response)
         assert payload["redactions"]["timeline"] == "output"
+        assert payload["redactions"]["video"] == {"width": 1920, "height": 1080, "duration": 10}
         assert payload["resolved_redactions"] == [
             {"effective_start_seconds": 1.5, "effective_end_seconds": 3.5}
         ]
@@ -67,7 +76,8 @@ def test_redaction_api_rejects_invalid_style_before_replacing_document(
     basic_project: BasicProject, served_ui, style
 ) -> None:
     path = basic_project.paths.redactions_json
-    write_json(path, default_redactions(video_info(path), source_path=path))
+    project = Project.load(basic_project.root)
+    save_redactions(project, new_project_redactions(project.config.video))
     saved = path.read_bytes()
     document = deepcopy(read_json(path))
     document["timeline"] = "output"
@@ -107,7 +117,7 @@ def test_ensure_ui_frames_regenerates_when_metadata_is_missing(media_project) ->
 
 
 def test_ensure_ui_frames_skips_existing_frames(media_project) -> None:
-    generate_frames(media_project.root)
+    generate_frames(Project.load(media_project.root))
     image = media_project.paths.frames_dir / "frame_000001.jpg"
     Image.new("RGB", (640, 360), "red").save(image)
     before = {p: p.read_bytes() for p in media_project.paths.frames_dir.iterdir()}
@@ -116,7 +126,7 @@ def test_ensure_ui_frames_skips_existing_frames(media_project) -> None:
 
 
 def test_ensure_ui_frames_regenerates_when_requested(media_project) -> None:
-    generate_frames(media_project.root)
+    generate_frames(Project.load(media_project.root))
     image = media_project.paths.frames_dir / "frame_000001.jpg"
     Image.new("RGB", (640, 360), "red").save(image)
     cached = image.read_bytes()
@@ -129,7 +139,7 @@ def test_ensure_ui_frames_regenerates_when_requested(media_project) -> None:
 
 
 def test_ensure_ui_frames_regenerates_when_frame_options_change(media_project) -> None:
-    generate_frames(media_project.root)
+    generate_frames(Project.load(media_project.root))
     assert (
         ui_server.ensure_ui_frames(media_project.root, interval_seconds=0.5, thumbnail_width=960)
         == media_project.paths.frames_json
@@ -149,69 +159,14 @@ def _assert_frames(project: BasicProject, *, interval: float, width: int) -> Non
             assert image.size == (width, width * 9 // 16)
 
 
-def test_output_inverse_boundaries_and_geometry_roundtrip() -> None:
-    from vided.ui_server import _redaction_payload, _source_document
-
-    project = {
-        "trim_timeline": {
-            "segments": [
-                {"source_start": 2, "source_end": 4},
-                {"source_start": 8, "source_end": 12, "speed": 2, "mute_audio": True},
-            ]
-        }
-    }
-    source = {
-        "timeline": "source",
-        "redactions": [{"id": "r", "source_start": 1, "source_end": 10, "rect": {"w": 2, "h": 2}}],
-    }
-    view = _redaction_payload(source, project)["redactions"]
-    assert (
-        view["redactions"][0]["selected_start_seconds"],
-        view["redactions"][0]["selected_end_seconds"],
-    ) == (0, 3)
-    view["redactions"][0]["rect"] = {"w": 3, "h": 3}
-    saved = _source_document(view, source, project)
-    assert saved["redactions"][0]["source_start"] == 1
-    assert saved["redactions"][0]["source_end"] == 10
-    view["redactions"][0]["selected_start_seconds"] = 2
-    saved = _source_document(view, source, project)
-    assert saved["redactions"][0]["source_start"] == 8
-    view["redactions"][0]["selected_start_seconds"] = 0
-    view["redactions"][0]["selected_end_seconds"] = 2
-    saved = _source_document(view, source, project)
-    assert saved["redactions"][0]["source_end"] == 4
-
-    # A newly drawn selection uses the later side of the cut and traverses
-    # the sped-up segment. Reloading must show the exact authored interval.
-    view["redactions"] = [
-        {
-            "id": "new",
-            "selected_start_seconds": 2,
-            "selected_end_seconds": 4,
-            "rect": {"w": 3, "h": 3},
-        }
-    ]
-    saved = _source_document(view, source, project)
-    assert (saved["redactions"][0]["source_start"], saved["redactions"][0]["source_end"]) == (
-        8,
-        12,
-    )
-    reloaded = _redaction_payload(saved, project)["redactions"]["redactions"][0]
-    assert (reloaded["selected_start_seconds"], reloaded["selected_end_seconds"]) == (2, 4)
-
-
 def test_frames_reuse_requires_timeline_fingerprint(media_project) -> None:
-    from vided.trim_timeline import timeline_fingerprint
-
     project = media_project.root
     write_existing_frame_state(project)
-    config = read_json(media_project.paths.project_json)
-    config["trim_timeline"] = {"segments": [{"source_start": 0, "source_end": 5}]}
-    write_json(media_project.paths.project_json, config)
+    write_trim_timeline(project, [TrimSegment(0, 5)])
     ui_server.ensure_ui_frames(project)
     _assert_frames(media_project, interval=1, width=640)
     first = read_json(media_project.paths.frames_json)
-    assert first["trim_timeline"] == timeline_fingerprint(config["trim_timeline"])
+    assert first["trim_timeline"] == timeline_fingerprint(Project.load(project).require_timeline())
     image = media_project.paths.frames_dir / "frame_000001.jpg"
     Image.new("RGB", (640, 360), "red").save(image)
     cached = image.read_bytes()
@@ -220,11 +175,12 @@ def test_frames_reuse_requires_timeline_fingerprint(media_project) -> None:
     assert image.read_bytes() == cached
     assert media_project.paths.frames_json.read_bytes() == metadata
 
-    config["trim_timeline"]["segments"] = [{"source_start": 5, "source_end": 10}]
-    write_json(media_project.paths.project_json, config)
+    write_trim_timeline(project, [TrimSegment(5, 10)])
     ui_server.ensure_ui_frames(project)
     _assert_frames(media_project, interval=1, width=640)
     assert image.read_bytes() != cached
     updated = read_json(media_project.paths.frames_json)
-    assert updated["trim_timeline"] == timeline_fingerprint(config["trim_timeline"])
+    assert updated["trim_timeline"] == timeline_fingerprint(
+        Project.load(project).require_timeline()
+    )
     assert updated["trim_timeline"] != first["trim_timeline"]

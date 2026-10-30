@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 
 class VidedError(Exception):
     """Base class for expected vided errors."""
@@ -15,3 +17,8 @@ class ValidationError(VidedError, ValueError):
 
 class ExternalToolError(VidedError, RuntimeError):
     """Raised when an external media tool is missing or fails."""
+
+
+def already_exists(label: str, path: Path) -> FileExistsError:
+    """The overwrite refusal shared by commands that accept --overwrite."""
+    return FileExistsError(f"{label} already exists: {path}. Use --overwrite to replace it.")

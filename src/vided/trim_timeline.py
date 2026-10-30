@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 import hashlib
 import json
@@ -42,24 +42,12 @@ class TrimSegment:
 
 @dataclass(frozen=True)
 class TimelineSpan:
-    timeline: TrimTimeline = field(repr=False)
+    """A retained segment placed on the output timeline."""
+
     index: int
-
-    def __post_init__(self) -> None:
-        if not 0 <= self.index < len(self.timeline.segments):
-            raise ValidationError("trim span index is out of range")
-
-    @property
-    def segment(self) -> TrimSegment:
-        return self.timeline.segments[self.index]
-
-    @property
-    def output_start(self) -> float:
-        return self.timeline._output_ends[self.index - 1] if self.index else 0.0
-
-    @property
-    def output_end(self) -> float:
-        return self.timeline._output_ends[self.index]
+    segment: TrimSegment
+    output_start: float
+    output_end: float
 
     @property
     def source_start(self) -> float:
@@ -86,30 +74,28 @@ class TimelineSpan:
 class TrimTimeline:
     segments: tuple[TrimSegment, ...]
     spans: tuple[TimelineSpan, ...] = field(init=False, compare=False, repr=False)
-    _output_ends: tuple[float, ...] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "segments", tuple(self.segments))
-        output_ends = []
+        if not self.segments:
+            raise ValidationError("trim timeline needs at least one segment")
+        spans = []
         output = 0.0
         previous_end = 0.0
-        for segment in self.segments:
+        for index, segment in enumerate(self.segments):
             if segment.source_start < previous_end:
                 raise ValidationError("trim segments must be ordered and nonoverlapping")
             end = output + segment.source_duration / segment.speed
             if not math.isfinite(end) or end <= output:
                 raise ValidationError("trim output spans must be finite and advancing")
-            output_ends.append(end)
+            spans.append(TimelineSpan(index, segment, output, end))
             output = end
             previous_end = segment.source_end
-        object.__setattr__(self, "_output_ends", tuple(output_ends))
-        object.__setattr__(
-            self, "spans", tuple(TimelineSpan(self, index) for index in range(len(self.segments)))
-        )
+        object.__setattr__(self, "spans", tuple(spans))
 
     @property
     def output_duration(self) -> float:
-        return self.spans[-1].output_end if self.spans else 0.0
+        return self.spans[-1].output_end
 
     def containing_source_span(self, t: float) -> TimelineSpan | None:
         _validate_point(t)
@@ -151,15 +137,13 @@ class TrimTimeline:
                         return span.source_end
                     return span.source_start + (t - span.output_start) * span.speed
             return None
-        index = bisect_right(self._output_ends, t)
+        index = bisect_right(self.spans, t, key=lambda s: s.output_end)
         if index < len(self.spans) and t >= 0:
             span = self.spans[index]
             return span.source_start + (t - span.output_start) * span.speed
         return None
 
     def as_dict(self) -> dict[str, Any]:
-        if not self.segments:
-            raise ValidationError("empty trim timeline cannot be persisted")
         return {
             "segments": [
                 dict(
@@ -179,8 +163,8 @@ def _validate_point(t: float) -> None:
 
 
 def parse_trim_timeline(raw: Any) -> TrimTimeline:
-    if not isinstance(raw, list) or not raw:
-        raise ValidationError("trim_timeline segments must be a nonempty list")
+    if not isinstance(raw, list):
+        raise ValidationError("trim_timeline segments must be a list")
     segments = []
     for item in raw:
         if not isinstance(item, Mapping):
@@ -192,36 +176,7 @@ def parse_trim_timeline(raw: Any) -> TrimTimeline:
     return TrimTimeline(tuple(segments))
 
 
-def project_timeline(project: Mapping[str, Any]) -> TrimTimeline | None:
-    """Missing metadata is identity; malformed metadata is an error."""
-    if "trim_timeline" not in project:
-        return None
-    raw = project["trim_timeline"]
-    if not isinstance(raw, Mapping):
-        raise ValidationError("trim_timeline must be an object")
-    return parse_trim_timeline(raw.get("segments"))
-
-
-def require_project_timeline(
-    project: Mapping[str, Any], *, missing_message: str = "Run vided trim first"
-) -> TrimTimeline:
-    """Load a saved timeline for features that require a prior trim."""
-    timeline = project_timeline(project)
-    if timeline is None:
-        raise ValidationError(missing_message)
-    return timeline
-
-
-def build_trim_timeline(segments: Sequence[TrimSegment]) -> dict[str, Any]:
-    return TrimTimeline(tuple(segments)).as_dict()
-
-
-def timeline_fingerprint(trim_timeline: TrimTimeline | Mapping[str, Any]) -> str:
-    timeline = (
-        trim_timeline
-        if isinstance(trim_timeline, TrimTimeline)
-        else parse_trim_timeline(trim_timeline.get("segments"))
-    )
+def timeline_fingerprint(timeline: TrimTimeline) -> str:
     normalized = timeline.as_dict()["segments"]
     canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]

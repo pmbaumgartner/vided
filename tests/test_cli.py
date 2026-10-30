@@ -9,11 +9,11 @@ import tomllib
 import pytest
 from PIL import Image
 
-from helpers import filtergraph_from, patch_probe_media, stub_trim_segments
-from vided import cli, transcribe, trimmer
-from vided.project import load_project, read_json, save_project, write_json
+from helpers import filtergraph_from, patch_probe_media, stub_trim_segments, write_trim_timeline
+from vided import cli, encoding, transcribe, trimmer
+from vided.project import Project, read_json, write_json
 from vided.skill_installer import load_packaged_skill
-from vided.trim_timeline import project_timeline, build_trim_timeline, timeline_fingerprint
+from vided.trim_timeline import TrimTimeline, timeline_fingerprint
 
 
 def test_default_project_dir_is_derived_from_source_filename() -> None:
@@ -30,7 +30,7 @@ def test_init_uses_derived_project_dir_when_only_source_is_given(
     source.write_bytes(b"recording")
     assert cli.main(["init", source.name]) == 0
     project = tmp_path / "meeting-recording"
-    assert load_project(project)["original_path"] == "input/original.mov"
+    assert Project.load(project).config.original_path == Path("input/original.mov")
     original = project / "input/original.mov"
     assert original.read_bytes() == source.read_bytes()
     assert not original.is_symlink()
@@ -41,7 +41,7 @@ def test_init_accepts_explicit_output_dir_option(tmp_path, monkeypatch, media_co
     (tmp_path / "input.mp4").write_bytes(b"recording")
     assert cli.main(["init", "input.mp4", "--output-dir", "custom-project"]) == 0
     project = tmp_path / "custom-project"
-    assert load_project(project)["original_path"] == "input/original.mp4"
+    assert Project.load(project).config.original_path == Path("input/original.mp4")
     assert (project / "input/original.mp4").read_bytes() == b"recording"
     assert "Next: uvx vided trim <project>" in capsys.readouterr().out
 
@@ -54,7 +54,7 @@ def test_init_accepts_short_output_option_and_symlink(
     source.write_bytes(b"recording")
     assert cli.main(["init", source.name, "-o", "custom-project", "--symlink"]) == 0
     project = tmp_path / "custom-project"
-    assert load_project(project)["original_path"] == "input/original.mp4"
+    assert Project.load(project).config.original_path == Path("input/original.mp4")
     original = project / "input/original.mp4"
     assert original.is_symlink()
     assert original.resolve() == source
@@ -174,7 +174,7 @@ def test_ui_passes_frame_generation_options(media_project, monkeypatch, capsys) 
 
     monkeypatch.setattr(ui_server, "ThreadingHTTPServer", lambda *args: Server())
     monkeypatch.setattr(ui_server.webbrowser, "open", lambda url: pytest.fail("browser opened"))
-    frames.generate_frames(media_project.root)
+    frames.generate_frames(Project.load(media_project.root))
     frame = media_project.paths.frames_dir / "frame_000001.jpg"
     Image.new("RGB", (640, 360), "red").save(frame)
     assert (
@@ -356,8 +356,7 @@ def test_trim_passes_detector_and_vad_options(
         "speech_pad_ms": 125,
         "merge_speech_gap_seconds": 0.3,
     }
-    timeline = project_timeline(load_project(media_project.root))
-    assert timeline is not None
+    timeline = Project.load(media_project.root).require_timeline()
     assert timeline.segments[0].speed == 1
     assert timeline.segments[-1].speed == 8 and timeline.segments[-1].mute_audio
     assert 0 < timeline.output_duration < 20
@@ -383,34 +382,32 @@ def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch)
     segments = [
         transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
     ]
-    old_timeline = build_trim_timeline([trimmer.TrimSegment(source_start=0.0, source_end=10.0)])
-    cfg = load_project(project)
-    cfg["trim_timeline"] = old_timeline
-    save_project(project, cfg)
+    old_timeline = TrimTimeline((trimmer.TrimSegment(source_start=0.0, source_end=10.0),))
+    write_trim_timeline(project, old_timeline.segments)
     write_json(
         paths.transcript_json, {"source_duration": 10.0, "segments": [asdict(s) for s in segments]}
     )
     original_json = paths.transcript_json.read_bytes()
     old_markdown = transcribe.transcript_markdown(
-        segments, source_duration=10.0, timeline=project_timeline({"trim_timeline": old_timeline})
+        segments, source_duration=10.0, timeline=old_timeline
     )
     paths.transcript_md.write_text(old_markdown, encoding="utf-8")
 
     patch_probe_media(monkeypatch, trimmer)
     stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=2.0, source_end=10.0))
-    monkeypatch.setattr(trimmer, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
 
     def render(cmd, **kwargs):
         if not kwargs.get("dry_run"):
             Path(cmd[-1]).write_bytes(b"rendered")
 
-    monkeypatch.setattr(trimmer, "run_command", render)
+    monkeypatch.setattr(encoding, "run_command", render)
     monkeypatch.setattr(transcribe, "recognize_chunks", lambda *a, **k: pytest.fail("ASR ran"))
     assert cli.main(["trim", str(project)]) == 0
 
     markdown = paths.transcript_md.read_text(encoding="utf-8")
     assert paths.transcript_json.read_bytes() == original_json
-    new_timeline = load_project(project)["trim_timeline"]
+    new_timeline = Project.load(project).require_timeline()
     assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
     assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
     assert "[00:00:03.0] Hello." in markdown
@@ -474,8 +471,8 @@ def test_render_passes_audio_preset(media_project, media_commands) -> None:
     assert cli.main(["render", str(media_project.root), "--audio-preset", "voice-safe"]) == 0
     command = media_commands[-1]
     assert command[command.index("-i") + 1] == str(media_project.paths.trimmed)
-    filters = command[command.index("-af") + 1]
-    assert "loudnorm=I=-18" in filters and "acompressor=" in filters
+    graph = filtergraph_from(command)
+    assert "loudnorm=I=-18" in graph and "acompressor=" in graph
     assert command[command.index("-c:a") + 1] == "aac"
     assert (media_project.root / "output/final.mp4").read_bytes() == b"e" * 128
 
@@ -546,8 +543,7 @@ def test_trim_passes_smart_compression_options(media_project, media_commands) ->
     assert command[command.index("-c:v") + 1] == "libx265"
     assert "fps=fps=24" in filtergraph_from(command)
     assert media_project.paths.trimmed.read_bytes() == b"e" * 64
-    timeline = project_timeline(load_project(media_project.root))
-    assert timeline is not None and timeline.output_duration == 20
+    assert Project.load(media_project.root).require_timeline().output_duration == 20
 
 
 def test_render_sample_prints_sample_estimate(media_project, media_commands, capsys) -> None:
@@ -680,9 +676,9 @@ def test_ui_reports_invalid_frame_settings_before_media_work(
 ) -> None:
     from vided import frames
 
-    cfg = load_project(basic_project.root)
+    cfg = read_json(basic_project.paths.project_json)
     cfg["frames"] = {"interval_seconds": "invalid"}
-    save_project(basic_project.root, cfg)
+    write_json(basic_project.paths.project_json, cfg)
     basic_project.paths.trimmed.write_bytes(b"unchanged video")
     monkeypatch.setattr(frames, "ensure_tool", lambda _: "ffmpeg")
     monkeypatch.setattr(frames, "probe_media", lambda *_: pytest.fail("media work ran"))

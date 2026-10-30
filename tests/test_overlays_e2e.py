@@ -12,7 +12,7 @@ import pytest
 from helpers import write_sections
 from vided.ffmpeg import probe_media, run_command
 from vided.overlays import preview_overlays
-from vided.project import create_project, read_json, write_json
+from vided.project import Project, create_project, write_json
 from vided.render import RenderSource, render_project
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 from vided.trimmer import plan_trim, run_trim_plan
@@ -89,11 +89,11 @@ def test_overlay_pixels_and_duration(
             ]
         )
     project = tmp_path / "project"
-    create_project(media, project, copy_input=False)
+    created = create_project(media, project, copy_input=False)
     # Two non-contiguous source ranges ensure overlay times refer to output,
     # not the original media. Keep real rendering fast and deterministic.
     plan = replace(
-        plan_trim(project), timeline=TrimTimeline((TrimSegment(2, 4), TrimSegment(6, 8)))
+        plan_trim(created), timeline=TrimTimeline((TrimSegment(2, 4), TrimSegment(6, 8)))
     )
     trimmed = run_trim_plan(plan, overwrite=True).path
     expected_duration = probe_media(trimmed).duration
@@ -121,13 +121,12 @@ def test_overlay_pixels_and_duration(
         render_source=source,
         overwrite=True,
     ).path
-    config = read_json(project / "project.json")
     write_json(
         project / "overlays.json",
         {
             "schema_version": 1,
             "timeline": "output",
-            "trim_timeline": timeline_fingerprint(config["trim_timeline"]),
+            "trim_timeline": timeline_fingerprint(plan.timeline),
             "overlays": [{"type": kind, "text": "NASA", "start": 1, "duration": 2}],
         },
     )
@@ -151,7 +150,7 @@ def test_overlay_pixels_and_duration(
         bounds = badge.getchannel("A").getbbox()
     assert bounds is not None
     assert _difference(_frame(baseline, 1.5).crop(bounds), _frame(rendered, 1.5).crop(bounds)) > 5
-    previews = preview_overlays(project)
+    previews = preview_overlays(Project.load(project))
     assert len(previews) == 1
     with Image.open(previews[0]) as preview:
         assert _difference(preview.crop(bounds), _frame(rendered, 2).crop(bounds)) < 4
@@ -172,8 +171,8 @@ def test_section_titles_pixels_and_duration(
 ) -> None:
     require_tools("ffmpeg", "ffprobe")
     project = tmp_path / "project"
-    create_project(realistic_short_fixture, project, copy_input=False)
-    plan = replace(plan_trim(project), timeline=TrimTimeline((TrimSegment(2, 8),)))
+    created = create_project(realistic_short_fixture, project, copy_input=False)
+    plan = replace(plan_trim(created), timeline=TrimTimeline((TrimSegment(2, 8),)))
     run_trim_plan(plan, overwrite=True)
     baseline = render_project(
         project, output=Path("output/baseline.mp4"), render_source=source

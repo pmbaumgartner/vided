@@ -278,7 +278,8 @@ transcript lines produce warnings. vided does not check YouTube's chapter rules.
 Embed approved sections as MP4 chapters with `vided render my-video --chapters`.
 This validates `sections.json` before rendering and writes `work/chapters.ffmeta`.
 Chapters work with every full render path and `--output`; `--dry-run` prints the
-remux command without writing files. Sample renders (`--sample-duration`) omit chapters.
+single ffmpeg command, chapter metadata input included, without writing files. Sample
+renders (`--sample-duration`) omit chapters.
 
 Split the final video into one file per section (including its blur redactions):
 
@@ -380,6 +381,9 @@ but the final output should be based on the original source:
 ```bash
 uvx vided render my-video --render-source original --compress smart --overwrite
 ```
+
+Original-source renders also draw the speed indicator when `trim.speed_indicator` is
+enabled in `project.json`.
 
 If you only need automatic trimming and want `trim` to write `output/final.mp4`
 directly, use `--final`:
@@ -526,15 +530,21 @@ my-video/
 
 With VAD, Vided also writes `work/vad.wav` and `work/vad_ranges.json`.
 
-The UI displays output time, but `redactions.json` stores `source_start` and
-`source_end` with `timeline: "source"`. Rendering projects these intervals through
-the current trim, then applies buffers in output seconds. Retrims therefore keep
-redactions on the same source moments without manual fingerprint edits. If a
-retrim restores previously cut footage, Vided prints a notice to review it with
-`vided ui PROJECT`. UI thumbnails regenerate automatically when the trim fingerprint
-changes, even if the duration stays the same.
+`project.json` holds the probed source video, the `trim`, `render`, `frames`, and
+`audio` settings that commands use unless an option overrides them, and the saved
+`trim_timeline`. Omitted settings take their defaults; unknown fields and invalid
+values fail validation whenever a command loads the project.
 
-Trim and render encode to temporary sibling candidates, attach requested chapters,
+The UI displays output time, but `redactions.json` stores `source_start` and
+`source_end` with `timeline: "source"`. Each redaction needs a unique string `id`,
+and rectangles use the source video pixels recorded in `project.json`. Rendering
+projects these intervals through the current trim, then applies buffers in output
+seconds. Retrims therefore keep redactions on the same source moments without manual
+fingerprint edits. If a retrim restores previously cut footage, Vided prints a notice
+to review it with `vided ui PROJECT`. UI thumbnails regenerate automatically when the
+trim fingerprint changes, even if the duration stays the same.
+
+Trim and render encode to temporary sibling candidates (requested chapters included),
 probe and validate, then publish. The `trim --final` copy also stages and validates
 before replacing an existing final video. Caught replacement/metadata failures roll back to
 the last accepted media and trim metadata. This is not crash-atomic across files or

@@ -1,24 +1,25 @@
 from __future__ import annotations
 
+from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 import pytest
 
+from helpers import video_info, write_project_config
 from vided import cli, overlays as overlay_module
+from vided.config import SpeedIndicatorSettings, TrimSettings
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, render_overlays
-from vided.project import project_paths, read_json, write_json
-from vided.trim_timeline import timeline_fingerprint
-from vided.trim_timeline import TrimSegment, build_trim_timeline
+from vided.project import Project, read_json, write_json
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+
+VIDEO = video_info(Path("input/original.mp4"), width=1280, height=720)
 
 
 @pytest.fixture
 def overlay_project(tmp_path):
-    timeline = build_trim_timeline([TrimSegment(0, 20)])
-    write_json(
-        tmp_path / "project.json",
-        {"trim_timeline": timeline, "video": {"width": 1280, "height": 720}},
-    )
+    timeline = TrimTimeline((TrimSegment(0, 20),))
+    write_project_config(tmp_path, video=VIDEO, trim_timeline=timeline)
     write_json(
         tmp_path / "overlays.json",
         {
@@ -42,7 +43,9 @@ def change_document(project, **changes):
 
 
 def test_render_overlays_writes_full_frame_pngs(overlay_project):
-    paths = render_overlays(overlay_project)
+    paths = render_overlays(
+        Project.load(overlay_project), load_overlays(Project.load(overlay_project))
+    )
     assert paths == [
         overlay_project / "work/overlays/01.png",
         overlay_project / "work/overlays/02.png",
@@ -55,7 +58,7 @@ def test_render_overlays_writes_full_frame_pngs(overlay_project):
 
 
 def test_overlays_cli_preview_and_overwrite(overlay_project, monkeypatch, capsys):
-    p = project_paths(overlay_project)
+    p = Project.load(overlay_project).paths
     p.work_dir.mkdir()
     p.trimmed.touch()
     calls = []
@@ -118,14 +121,12 @@ def test_load_rejects_unfittable_overlay(overlay_project):
         overlay_project, overlays=[{"type": "title", "text": "Overflow" * 1000, "start": 0}]
     )
     with pytest.raises(ValidationError, match="overlay 1.*does not fit"):
-        load_overlays(overlay_project)
-    with pytest.raises(ValidationError, match="overlay 1.*does not fit"):
-        render_overlays(overlay_project)
+        load_overlays(Project.load(overlay_project))
     assert not (overlay_project / "work/overlays").exists()
 
 
 def test_defaults_and_clipping(overlay_project, capsys):
-    assert load_overlays(overlay_project) == [
+    assert load_overlays(Project.load(overlay_project)) == [
         Overlay("title", "Universe\nNASA", 0, 3, background="solid"),
         Overlay("lower-third", "Light-years", 5, 9, position="bottom-left"),
     ]
@@ -144,7 +145,7 @@ def test_defaults_and_clipping(overlay_project, capsys):
             }
         ],
     )
-    assert load_overlays(overlay_project) == [
+    assert load_overlays(Project.load(overlay_project)) == [
         Overlay("title", "End", 18, 20, subtitle="NASA", theme="light", background="dim")
     ]
 
@@ -155,7 +156,7 @@ def test_stale_fingerprint(overlay_project, value):
     with pytest.raises(
         ValidationError, match="Review the overlays against the new work/transcript.md"
     ):
-        load_overlays(overlay_project)
+        load_overlays(Project.load(overlay_project))
 
 
 @pytest.mark.parametrize(
@@ -170,7 +171,7 @@ def test_stale_fingerprint(overlay_project, value):
 def test_document_validation(overlay_project, changes, match):
     change_document(overlay_project, **changes)
     with pytest.raises(ValidationError, match=match):
-        load_overlays(overlay_project)
+        load_overlays(Project.load(overlay_project))
 
 
 @pytest.mark.parametrize(
@@ -197,13 +198,16 @@ def test_overlay_validation(overlay_project, fields, match):
         overlay_project, overlays=[{"type": "title", "text": "NASA", "start": 0, **fields}]
     )
     with pytest.raises(ValidationError, match=match):
-        load_overlays(overlay_project)
+        load_overlays(Project.load(overlay_project))
 
 
 def test_advisories_and_half_open_overlap(overlay_project, capsys):
-    cfg = read_json(overlay_project / "project.json")
-    cfg["trim"] = {"speed_indicator": {"enabled": True, "corner": "top-left"}}
-    write_json(overlay_project / "project.json", cfg)
+    write_project_config(
+        overlay_project,
+        video=VIDEO,
+        trim=TrimSettings(speed_indicator=SpeedIndicatorSettings(enabled=True, corner="top-left")),
+        trim_timeline=TrimTimeline((TrimSegment(0, 20),)),
+    )
     change_document(
         overlay_project,
         overlays=[
@@ -219,7 +223,7 @@ def test_advisories_and_half_open_overlap(overlay_project, capsys):
             {"type": "lower-third", "text": "NASA", "start": 0},
         ],
     )
-    assert len(load_overlays(overlay_project)) == 4
+    assert len(load_overlays(Project.load(overlay_project))) == 4
     warnings = capsys.readouterr().err
     assert "overlay 1 duration is shorter" in warnings
     assert "overlays 1 and 2 overlap at the same position" in warnings
@@ -228,17 +232,14 @@ def test_advisories_and_half_open_overlap(overlay_project, capsys):
 
 
 def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, capsys):
-    timeline = build_trim_timeline(
-        [
+    timeline = TrimTimeline(
+        (
             TrimSegment(10, 20, speed=2),
             TrimSegment(20, 30, mute_audio=True),
             TrimSegment(40, 50),
-        ]
+        )
     )
-    write_json(
-        overlay_project / "project.json",
-        {"trim_timeline": timeline, "video": {"width": 1280, "height": 720}},
-    )
+    write_project_config(overlay_project, video=VIDEO, trim_timeline=timeline)
     change_document(
         overlay_project,
         trim_timeline=timeline_fingerprint(timeline),
@@ -250,7 +251,7 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
         ],
     )
     write_json(
-        project_paths(overlay_project).transcript_json,
+        overlay_project / "work/transcript.json",
         {
             "segments": [
                 {
@@ -288,7 +289,7 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
             ]
         },
     )
-    load_overlays(overlay_project)
+    load_overlays(Project.load(overlay_project))
     warnings = capsys.readouterr().err
     assert "title overlay 1 overlaps unmuted transcript speech" in warnings
     assert "title overlay 2 overlaps unmuted transcript speech" in warnings
@@ -306,10 +307,10 @@ def test_trim_warns_without_failing(basic_project, monkeypatch, capsys, mode, co
     root = basic_project.root
     patch_probe_media(monkeypatch, trimmer, duration=20)
     stub_trim_segments(monkeypatch, TrimSegment(0, 20))
-    capture_media_commands(monkeypatch, trimmer)
+    capture_media_commands(monkeypatch)
     (root / "overlays.json").write_text(contents)
     trimmer.run_trim_plan(
-        trimmer.plan_trim(root),
+        trimmer.plan_trim(Project.load(root)),
         dry_run=mode == "dry-run",
         sample_duration=5 if mode == "sample" else None,
     )

@@ -7,12 +7,12 @@ import subprocess
 import pytest
 
 from helpers import basic_project_at, patch_probe_media, write_sections
-from vided import chapters, cli
+from vided import chapters, cli, encoding
 from vided.errors import ValidationError
-from vided.project import read_json, write_json
+from vided.project import Project, read_json, write_json
 import vided.render as render
 from vided.sections import Section, load_sections
-from vided.trim_timeline import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
 def _write_sections(project: Path) -> None:
@@ -27,10 +27,9 @@ def _write_sections(project: Path) -> None:
 
 @pytest.fixture
 def chapter_project(tmp_path):
-    project = basic_project_at(tmp_path / "project").root
-    cfg = read_json(project / "project.json")
-    cfg["trim_timeline"] = build_trim_timeline([TrimSegment(0, 10)])
-    write_json(project / "project.json", cfg)
+    project = basic_project_at(
+        tmp_path / "project", trim_timeline=TrimTimeline((TrimSegment(0, 10),))
+    ).root
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed video")
     _write_sections(project)
     return project
@@ -67,16 +66,17 @@ def test_invalid_sections_fail_before_any_rendering(chapter_project, monkeypatch
     def unexpected(*args, **kwargs):
         pytest.fail("invalid sections must be rejected before rendering")
 
-    monkeypatch.setattr(render, "copy_trimmed_to_final", unexpected)
     monkeypatch.setattr(render, "run_command", unexpected)
-    monkeypatch.setattr(chapters, "run_command", unexpected)
+    monkeypatch.setattr(encoding, "run_command", unexpected)
     with pytest.raises(ValidationError):
         render.render_project(chapter_project, chapters=True)
     assert not (chapter_project / "output").exists()
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
-def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys, monkeypatch, source):
+def test_chapters_dry_run_prints_command_without_writes(
+    chapter_project, capsys, monkeypatch, source
+):
     patch_probe_media(monkeypatch, render)
     before = {
         p.relative_to(chapter_project): p.read_bytes()
@@ -90,8 +90,9 @@ def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys, m
         == 0
     )
     stdout = capsys.readouterr().out
+    assert stdout.count("[dry-run] ffmpeg") == 1
+    assert f"-f ffmetadata -i {chapter_project / 'work' / 'chapters.ffmeta'}" in stdout
     assert "-map_chapters 1" in stdout
-    assert "-c copy" in stdout
     after = {
         p.relative_to(chapter_project): p.read_bytes()
         for p in chapter_project.rglob("*")
@@ -104,16 +105,13 @@ def test_chapters_dry_run_prints_remux_without_writes(chapter_project, capsys, m
 def test_sample_skips_chapters_even_when_sections_are_invalid(chapter_project, monkeypatch, source):
     (chapter_project / "sections.json").write_text("not JSON", encoding="utf-8")
     patch_probe_media(monkeypatch, render)
-    monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(render, "run_command", lambda *args, **kwargs: None)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("sample render must not remux chapters")
-
-    monkeypatch.setattr(render, "remux_chapters", unexpected)
+    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
+    monkeypatch.setattr(encoding, "run_command", lambda *args, **kwargs: None)
     result = render.render_project(
         chapter_project, render_source=source, chapters=True, sample_duration=1, dry_run=True
     )
+    assert result.command is not None
+    assert "ffmetadata" not in result.command
     assert result.sample is not None
     assert result.path != chapter_project / "output" / "final.mp4"
     assert not result.path.exists()
@@ -127,7 +125,7 @@ def test_copy_path_chapters_protect_existing_output(chapter_project, monkeypatch
     def unexpected(*args, **kwargs):
         pytest.fail("existing output must be checked before ffmpeg runs")
 
-    monkeypatch.setattr(chapters, "run_command", unexpected)
+    monkeypatch.setattr(render, "run_command", unexpected)
     with pytest.raises(FileExistsError, match="--overwrite"):
         render.render_project(chapter_project, chapters=True)
     assert output.read_bytes() == b"existing final"
@@ -145,13 +143,9 @@ def test_cli_chapters_fixture_titles_and_times(prepared_e2e_project, mode):
             project / "redactions.json",
             {
                 "timeline": "source",
-                "video": {
-                    "duration": prepared_e2e_project.trimmed_info.duration,
-                    "width": prepared_e2e_project.trimmed_info.width,
-                    "height": prepared_e2e_project.trimmed_info.height,
-                },
                 "redactions": [
                     {
+                        "id": "r1",
                         "source_start": 0,
                         "source_end": 1,
                         "rect": {"x": 10, "y": 10, "w": 40, "h": 40},
@@ -171,7 +165,7 @@ def test_cli_chapters_fixture_titles_and_times(prepared_e2e_project, mode):
         text=True,
     )
     actual = json.loads(result.stdout)["chapters"]
-    expected = load_sections(project)
+    expected = load_sections(Project.load(project))
     assert len(actual) == len(expected)
     for chapter, section in zip(actual, expected, strict=True):
         assert chapter["tags"]["title"] == section.title

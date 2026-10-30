@@ -151,7 +151,8 @@ uvx vided render project-dir --chapters --overwrite
 
 `--chapters` validates `sections.json` before rendering and writes
 `work/chapters.ffmeta`. It works with all full render paths and `--output`.
-`--dry-run` prints the remux command; `--sample-duration` renders omit chapters.
+`--dry-run` prints the one ffmpeg command, chapter metadata input included;
+`--sample-duration` renders omit chapters.
 
 After section approval, split the rendered final video when requested:
 
@@ -278,9 +279,12 @@ missing, invalid, or stale sections fail before rendering.
 
 ## Redaction contract
 
-`redactions.json` uses `timeline: "source"` and a single `source_start`/`source_end`
-pair per redaction. The browser authors and displays output time; the server converts
-selections to source time on save. Render projects through the current trim, drops
+`redactions.json` holds only `schema_version`, `timeline: "source"`, `defaults`, and
+`redactions`. Each redaction needs a unique, non-empty string `id`, one
+`source_start`/`source_end` pair, and a `rect` in pixels of the source video recorded
+in `project.json` `video`; `style` and `buffer_pre_seconds`/`buffer_post_seconds` are
+optional. Unknown fields fail validation. The browser authors and displays output time;
+the server converts selections to source time on save. Render projects through the current trim, drops
 wholly removed intervals, then applies pre/post buffers in output seconds (clipped
 to output duration). Defaults remain authoritative for buffers and style.
 Retrims preserve source coverage automatically, with no redaction fingerprint edits.
@@ -297,9 +301,10 @@ match the local UI endpoint; unrelated web origins cannot change saved protectio
 
 Styles must be objects with type `blur` (default) or `solid`. Blur supports only
 `boxblur`, integer `luma_radius` >= 1 and integer `luma_power` >= 0; defaults are
-18 and 3. Solid accepts a safe ffmpeg color string (default `black`). Invalid
-styles fail validation before saving. Python callers use `resolve_redactions`
-for effective domain objects; it does not render media.
+18 and 3. Solid accepts a safe ffmpeg color string (default `black`). A redaction
+without `style` uses `defaults.style`. Invalid styles fail validation before saving.
+Python callers use `resolve_redactions(load_redactions(project), project.timeline)` with
+`project = Project.load(root)` for effective domain objects; it does not render media.
 
 ## Useful Variations
 
@@ -352,6 +357,9 @@ but the final output should be based on the original source:
 uvx vided render project-dir --render-source original --compress smart --overwrite
 ```
 
+Original-source renders also draw the speed indicator when `trim.speed_indicator` is enabled in
+`project.json`.
+
 When the user explicitly wants `trim` to write `output/final.mp4` directly, use `--final`:
 
 ```bash
@@ -377,7 +385,7 @@ The selected candidate replaces inherited codec-tag and FPS-cap settings, cleari
 `--max-fps 24` for smaller review artifacts when motion smoothness matters less. Compressed
 outputs fail by default if the encoded file would be larger than its source; use `--allow-larger`
 only when a larger quality-focused output is intentional. Trim/render publish validated
-sibling candidates only after encoding and requested chapter remuxing. Failed replacements
+sibling candidates only after encoding (requested chapters included). Failed replacements
 preserve accepted media and trim metadata; optional derived refresh failures warn after
 success. Recovery covers caught failures, not crashes or concurrent writers. Failed rollback
 reports retained backup paths. `trim --final` also stages and validates its copy before
@@ -437,6 +445,8 @@ uvx vided doctor
   statistics are suppressed.
 - Invalid media settings, time ranges, and redaction geometry are validation errors. Use finite,
   non-negative times, ordered ranges, and positive rectangle dimensions; correct the input before retrying.
+- Every command validates the whole `project.json` (`trim`, `render`, `frames`, `audio`,
+  `trim_timeline`) on load: omitted settings take defaults, unknown fields are errors.
 - Do not edit generated media by hand. Use vided commands to create projects, trim, review, and
   render.
 - `project.json` stores authoritative source intervals, speed, and mute flags, not independent

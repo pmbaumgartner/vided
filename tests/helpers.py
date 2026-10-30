@@ -1,20 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import vided.trimmer as trimmer_module
+from vided.config import ProjectConfig, TrimSettings, project_config_dict
 from vided.ffmpeg import VideoInfo
-from vided.project import ProjectPaths, project_paths, read_json, write_json
-from vided.trim_timeline import TrimSegment, build_trim_timeline, timeline_fingerprint
-from vided.trimmer import (
-    TrimOptions,
-    build_trim_command,
-    plan_trim,
-)
+from vided.project import Project, ProjectPaths, write_json
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.media_command import build_media_graph
+from vided.trimmer import plan_trim
 
 
 @dataclass(frozen=True)
@@ -58,77 +55,27 @@ def video_info(
     )
 
 
-def write_basic_project(
-    project: Path,
-    *,
-    trim_overrides: Mapping[str, Any] | None = None,
-    render_overrides: Mapping[str, Any] | None = None,
-) -> Path:
+def project_config(**changes: Any) -> ProjectConfig:
+    """The real defaults for a 10-second 1080p input/original.mp4, plus changes."""
+    original = Path("input/original.mp4")
+    return replace(ProjectConfig(original_path=original, video=video_info(original)), **changes)
+
+
+def write_project_config(project: Path, **changes: Any) -> None:
+    write_json(project / "project.json", project_config_dict(project_config(**changes)))
+
+
+def write_basic_project(project: Path, **changes: Any) -> Path:
     (project / "input").mkdir(parents=True)
     (project / "work").mkdir()
     (project / "input" / "original.mp4").write_bytes(b"")
-
-    trim = _merged(
-        {
-            "detector": "audio",
-            "mode": "hybrid",
-            "margin": "0.2s",
-            "smooth": "0.2s,0.1s",
-            "audio_threshold": 0.04,
-            "long_silence_min_seconds": 1.5,
-            "silent_speed": 8.0,
-            "mute_silent_audio": True,
-            "speed_indicator": {
-                "enabled": False,
-                "corner": "top-right",
-                "style": "dark",
-                "min_display_seconds": 1.0,
-            },
-            "vad": {
-                "threshold": 0.5,
-                "min_speech_duration_ms": 250,
-                "min_silence_duration_ms": 300,
-                "speech_pad_ms": 150,
-                "merge_speech_gap_seconds": 0.25,
-                "manual_keep_ranges": [],
-            },
-        },
-        trim_overrides,
-    )
-    render = _merged(
-        {
-            "video_codec": "libx264",
-            "crf": 16,
-            "preset": "medium",
-            "pixel_format": "yuv420p",
-            "audio_bitrate": "192k",
-        },
-        render_overrides,
-    )
-    write_json(
-        project / "project.json",
-        {
-            "original_path": "input/original.mp4",
-            "trimmed_path": "work/trimmed.mp4",
-            "trim": trim,
-            "render": render,
-        },
-    )
+    write_project_config(project, **changes)
     return project
 
 
-def basic_project_at(
-    project: Path,
-    *,
-    trim_overrides: Mapping[str, Any] | None = None,
-    render_overrides: Mapping[str, Any] | None = None,
-) -> BasicProject:
-    root = write_basic_project(
-        project,
-        trim_overrides=trim_overrides,
-        render_overrides=render_overrides,
-    )
-    return BasicProject(root=root, paths=project_paths(root))
+def basic_project_at(project: Path, **changes: Any) -> BasicProject:
+    root = write_basic_project(project, **changes)
+    return BasicProject(root=root, paths=Project.load(root).paths)
 
 
 def write_existing_frame_state(
@@ -137,7 +84,7 @@ def write_existing_frame_state(
     with_metadata: bool = True,
     image: str = "frames/frame_000001.jpg",
 ) -> Path:
-    p = project_paths(project)
+    p = Project.load(project).paths
     frame_path = p.work_dir / image
     frame_path.parent.mkdir(parents=True, exist_ok=True)
     frame_path.write_bytes(b"jpg")
@@ -176,28 +123,13 @@ def filtergraph_from(cmd: Sequence[str]) -> str:
 def build_trim_command_for_test(
     project: Path,
     *,
-    options: TrimOptions | None = None,
+    settings: TrimSettings | None = None,
     allow_vad_detection: bool = False,
 ) -> list[str]:
-    plan = plan_trim(project, options=options, allow_vad_detection=allow_vad_detection)
-    return build_trim_command(plan)
-
-
-def _merged(base: Mapping[str, Any], overrides: Mapping[str, Any] | None) -> dict[str, Any]:
-    result = deepcopy(dict(base))
-    if overrides is None:
-        return result
-    _deep_update(result, overrides)
-    return result
-
-
-def _deep_update(target: dict[str, Any], updates: Mapping[str, Any]) -> None:
-    for key, value in updates.items():
-        existing = target.get(key)
-        if isinstance(existing, dict) and isinstance(value, Mapping):
-            _deep_update(existing, value)
-        else:
-            target[key] = value
+    plan = plan_trim(
+        Project.load(project), settings=settings, allow_vad_detection=allow_vad_detection
+    )
+    return build_media_graph(plan.media_spec, plan.encoding).command(plan.project.paths.trimmed)
 
 
 @dataclass(frozen=True)
@@ -206,7 +138,11 @@ class CommandCall:
     dry_run: bool
 
 
-def capture_media_commands(monkeypatch: Any, module: Any) -> list[CommandCall]:
+def capture_media_commands(monkeypatch: Any, module: Any = None) -> list[CommandCall]:
+    """Record ffmpeg commands (trim/render encodes by default), writing placeholder media."""
+    import vided.encoding as encoding
+
+    module = module or encoding
     calls: list[CommandCall] = []
     monkeypatch.setattr(module, "ensure_tool", lambda _: "ffmpeg")
 
@@ -222,19 +158,18 @@ def capture_media_commands(monkeypatch: Any, module: Any) -> list[CommandCall]:
 
 
 def write_trim_timeline(project: Path, segments: Sequence[TrimSegment]) -> None:
-    config = read_json(project / "project.json")
-    config["trim_timeline"] = build_trim_timeline(list(segments))
-    write_json(project / "project.json", config)
+    loaded = Project.load(project)
+    timeline = TrimTimeline(tuple(segments))
+    replace(loaded, config=replace(loaded.config, trim_timeline=timeline)).save()
 
 
 def write_sections(project: Path, sections: Sequence[Mapping[str, Any]]) -> None:
-    config = read_json(project / "project.json")
     write_json(
         project / "sections.json",
         {
             "schema_version": 1,
             "timeline": "output",
-            "trim_timeline": timeline_fingerprint(config["trim_timeline"]),
+            "trim_timeline": timeline_fingerprint(Project.load(project).require_timeline()),
             "sections": list(sections),
         },
     )

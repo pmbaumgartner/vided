@@ -15,7 +15,7 @@
       </div>
       <div class="top-actions">
         <span id="saveState" class="save-state" aria-live="polite">Saved</span>
-        <button id="saveButton" class="primary" type="button" hidden>Retry save</button>
+        <button id="saveButton" class="primary" type="button" aria-label="Retry autosave" hidden>Retry save</button>
       </div>
     </header>
 
@@ -45,11 +45,11 @@
             <div class="meta-chip draft-status" id="draftStatus">Ready</div>
           </div>
           <div class="draft-action-buttons">
-            <button id="setStartButton" type="button" aria-keyshortcuts="S">Set start <kbd>S</kbd></button>
-            <button id="saveDraftButton" type="button" aria-keyshortcuts="Enter">
+            <button id="setStartButton" type="button" aria-keyshortcuts="S" aria-label="Set start">Set start <kbd>S</kbd></button>
+            <button id="saveDraftButton" type="button" aria-keyshortcuts="Enter" aria-label="Add redaction">
               Add redaction <kbd>Enter</kbd>
             </button>
-            <button id="clearDraftButton" class="danger" type="button" aria-keyshortcuts="Escape">
+            <button id="clearDraftButton" class="danger" type="button" aria-keyshortcuts="Escape" aria-label="Clear draft redaction">
               Clear <kbd>Esc</kbd>
             </button>
           </div>
@@ -116,6 +116,6 @@
       </button>
     </footer>
 
-    <script src="/static/app.js"></script>
+    <script type="module" src="/static/app.js"></script>
   </body>
 </html>

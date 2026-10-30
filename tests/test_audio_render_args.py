@@ -9,7 +9,7 @@ import vided.render as render
 
 def test_render_audio_preset_none_uses_copy_fast_path(trimmed_project, monkeypatch) -> None:
     project = trimmed_project.root
-    calls = capture_media_commands(monkeypatch, render)
+    calls = capture_media_commands(monkeypatch)
     patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="none", dry_run=True)
@@ -22,7 +22,7 @@ def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
     trimmed_project, monkeypatch
 ) -> None:
     project = trimmed_project.root
-    calls = capture_media_commands(monkeypatch, render)
+    calls = capture_media_commands(monkeypatch)
     patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="level", dry_run=True)
@@ -31,10 +31,10 @@ def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
     assert cmd == calls[0].command
     assert calls[0].dry_run is True
     assert cmd is not None
-    assert "-filter_complex" not in cmd
-    assert cmd[cmd.index("-map") + 1] == "0:v:0"
+    maps = [cmd[i + 1] for i, arg in enumerate(cmd[:-1]) if arg == "-map"]
+    assert maps[0] == "0:v:0"
     assert cmd[cmd.index("-c:v") + 1] == "copy"
-    assert cmd[cmd.index("-af") + 1] == audio_filter_for_preset("level")
+    assert filtergraph_from(cmd) == f"[0:a]{audio_filter_for_preset('level')}{maps[1]}"
     assert cmd[cmd.index("-c:a") + 1] == "aac"
 
 
@@ -46,9 +46,9 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
         project / "redactions.json",
         {
             "timeline": "source",
-            "video": {"duration": 10.0, "width": 1920, "height": 1080},
             "redactions": [
                 {
+                    "id": "r1",
                     "source_start": 1.0,
                     "source_end": 2.0,
                     "rect": {"x": 10, "y": 20, "w": 100, "h": 80},
@@ -57,7 +57,7 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
             ],
         },
     )
-    calls = capture_media_commands(monkeypatch, render)
+    calls = capture_media_commands(monkeypatch)
     patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="voice-safe", dry_run=True)
@@ -80,7 +80,7 @@ def test_render_audio_preset_warns_and_renders_video_only_without_audio(
     trimmed_project, monkeypatch, capsys
 ) -> None:
     project = trimmed_project.root
-    calls = capture_media_commands(monkeypatch, render)
+    calls = capture_media_commands(monkeypatch)
     patch_probe_media(monkeypatch, render, has_audio=False)
 
     result = render.render_project(project, audio_preset="level", dry_run=True)
@@ -98,7 +98,7 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
 ) -> None:
     project = trimmed_project.root
     patch_probe_media(monkeypatch, render)
-    capture_media_commands(monkeypatch, render)
+    capture_media_commands(monkeypatch)
     write_trim_timeline(project, [TrimSegment(0, 10)])
     from vided.project import read_json
 
@@ -118,6 +118,7 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
             "timeline": "source",
             "redactions": [
                 {
+                    "id": "r1",
                     "source_start": 1,
                     "source_end": 2,
                     "rect": {"x": 0, "y": 0, "w": 10, "h": 10},
@@ -135,7 +136,7 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
 def test_render_sample_has_bounded_media_output_options(trimmed_project, monkeypatch) -> None:
     project = trimmed_project.root
     patch_probe_media(monkeypatch, render)
-    capture_media_commands(monkeypatch, render)
+    capture_media_commands(monkeypatch)
     write_trim_timeline(project, [TrimSegment(0, 10)])
     result = render.render_project(
         project, render_source="original", sample_duration=2.5, dry_run=True

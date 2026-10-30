@@ -1,17 +1,21 @@
 from __future__ import annotations
 
-from PIL import ImageFont
 import pytest
 
 from vided.errors import ValidationError
 from vided.image_badge import fit_overlay, render_lower_third, render_title_card
 from vided.overlays import Overlay
 
-from vided.image_badge import DARK_BADGE_STYLE, LIGHT_BADGE_STYLE, render_text_badge
+from vided.image_badge import (
+    DARK_BADGE_STYLE,
+    LIGHT_BADGE_STYLE,
+    bundled_font,
+    render_text_badge,
+)
 
 
 def test_render_text_badge_generates_non_empty_rgba_image() -> None:
-    font = ImageFont.load_default(size=16)
+    font = bundled_font(16, bold=True)
 
     image = render_text_badge("1.25s", font, style=DARK_BADGE_STYLE)
 
@@ -22,8 +26,8 @@ def test_render_text_badge_generates_non_empty_rgba_image() -> None:
 
 
 def test_render_text_badge_applies_style_and_scales_with_font() -> None:
-    small_font = ImageFont.load_default(size=14)
-    large_font = ImageFont.load_default(size=28)
+    small_font = bundled_font(14, bold=True)
+    large_font = bundled_font(28, bold=True)
 
     dark = render_text_badge("8x", small_font, style=DARK_BADGE_STYLE)
     light = render_text_badge("8x", small_font, style=LIGHT_BADGE_STYLE)

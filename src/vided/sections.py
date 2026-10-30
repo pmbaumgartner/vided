@@ -3,25 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from pathlib import Path
 import sys
 from typing import Any, Literal, cast
 
 from .errors import ValidationError
-from .output_document import (
-    read_document,
-    validate_envelope,
-    validate_fingerprint,
-    warn_stale_document,
-)
-from .project import ProjectPaths, load_project, project_paths
+from .output_document import read_document, validate_envelope, validate_fingerprint
+from .project import Project
 from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
-from .trim_timeline import (
-    TrimTimeline,
-    require_project_timeline,
-)
 
+SectionFormat = Literal["text", "youtube"]
 STALE_SECTIONS = (
     "sections.json trim_timeline does not match the current trim. "
     "Review the sections against the new work/transcript.md and update trim_timeline."
@@ -39,18 +30,10 @@ class Section:
         return self.end - self.start
 
 
-def load_sections(project: Path) -> list[Section]:
+def load_sections(project: Project) -> list[Section]:
     """Validate sections, derive touching ends, and print advisory warnings to stderr."""
-    cfg = load_project(project)
-    p = project_paths(project, config=cfg)
-    timeline = require_project_timeline(
-        cfg, missing_message="Run vided trim before defining output sections"
-    )
-    return _load_sections(p, timeline)
-
-
-def _load_sections(p: ProjectPaths, segments: TrimTimeline | None) -> list[Section]:
-    """Read section annotations against the caller's resolved output timeline."""
+    segments = project.require_timeline("Run vided trim before defining output sections")
+    p = project.paths
     document = validate_envelope(read_document(p.sections_json), "sections.json")
     raw = document.get("sections")
     if not isinstance(raw, list) or not raw:
@@ -63,8 +46,6 @@ def _load_sections(p: ProjectPaths, segments: TrimTimeline | None) -> list[Secti
         if not isinstance(title, str) or not title.strip() or title.splitlines() != [title]:
             raise ValidationError(f"section {index} title must be non-empty with no line breaks")
         titles.append(title)
-    if segments is None:
-        raise ValidationError("Run vided trim before defining output sections")
     duration = segments.output_duration
     starts = [parse_timestamp(item["start"]) for item in raw]
     if starts[0] != 0:
@@ -102,12 +83,7 @@ def _load_sections(p: ProjectPaths, segments: TrimTimeline | None) -> list[Secti
     return sections
 
 
-def warn_stale_sections(project: Path, timeline: TrimTimeline | dict[str, Any]) -> None:
-    """A successful trim must not fail because an optional sections file is stale."""
-    warn_stale_document(project_paths(project).sections_json, timeline, STALE_SECTIONS)
-
-
-def format_sections(sections: list[Section], *, format: Literal["text", "youtube"] = "text") -> str:
+def format_sections(sections: list[Section], *, format: SectionFormat = "text") -> str:
     if format == "youtube":
         use_hours = sections[-1].end >= 3600
         lines = []

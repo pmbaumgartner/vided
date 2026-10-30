@@ -4,38 +4,35 @@ import io
 import re
 import sys
 from contextlib import redirect_stdout
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, is_dataclass, replace
 from importlib.metadata import version
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any
 
 import cyclopts
 from cyclopts import App, Parameter
 
 from ._version import get_version
-from .audio_presets import list_audio_presets
+from .audio_presets import AudioPresetName, list_audio_presets
 from .audio_preview import render_audio_preview
-from .compression import format_compression_decision, format_compression_result
-from .contact_sheet import render_contact_sheet
+from .compression import (
+    CompressionMode,
+    CompressionPriority,
+    format_compression_decision,
+    format_compression_result,
+)
+from .config import Detector, SpeedIndicatorCorner, SpeedIndicatorStyle, TrimMode
+from .contact_sheet import ContactSheetSource, render_contact_sheet
 from .encoding import MediaResult, format_sample_estimate, validate_sample_options
-from .errors import ValidationError, VidedError
-from .ffmpeg import ToolError, ensure_tool
-from .project import create_project, project_paths
-from .redactions import load_redactions, resolve_redactions, validate_redaction_document
-from .render import copy_trimmed_to_final, render_project
-from .skill_installer import install_skill
-from .trimmer import TrimOptions, VadOptions, plan_trim, run_trim_plan
-
-Detector = Literal["audio", "vad"]
-TrimMode = Literal["hybrid", "speed", "cut", "keep"]
-SpeedIndicatorCorner = Literal["top-left", "top-right", "bottom-left", "bottom-right"]
-SpeedIndicatorStyle = Literal["dark", "light"]
-AudioPreset = Literal["none", "level", "voice-safe"]
-AgentName = Literal["codex", "claude"]
-ContactSheetSource = Literal["preview", "final"]
-RenderSource = Literal["trimmed", "original"]
-CompressionMode = Literal["off", "smart"]
-CompressionPriority = Literal["compatibility", "size"]
+from .errors import ExternalToolError, ValidationError, VidedError
+from .ffmpeg import ensure_tool
+from .project import Project, create_project
+from .redactions import load_redactions
+from .render import RenderSource, copy_trimmed_to_final, render_project
+from .sections import SectionFormat, format_sections, load_sections
+from .skill_installer import AgentName, install_skill
+from .transcribe import TranscribeProfile, transcribe_project
+from .trimmer import plan_trim, run_trim_plan
 
 StoreTrue = Parameter(negative=())
 
@@ -45,46 +42,48 @@ def _default_project_dir(source: Path) -> Path:
     return Path(name or "video-project")
 
 
+# Field names match the project.json settings they override; unset options keep them.
 @Parameter(name="*")
 @dataclass(frozen=True)
 class VadCliOptions:
-    vad_threshold: float | None = None
-    vad_min_speech_ms: Annotated[
-        int | None, Parameter(help="Minimum speech duration in milliseconds.")
+    threshold: Annotated[float | None, Parameter(name="--vad-threshold")] = None
+    min_speech_duration_ms: Annotated[
+        int | None,
+        Parameter(name="--vad-min-speech-ms", help="Minimum speech duration in milliseconds."),
     ] = None
-    vad_min_silence_ms: Annotated[
-        int | None, Parameter(help="Minimum silence duration in milliseconds.")
+    min_silence_duration_ms: Annotated[
+        int | None,
+        Parameter(name="--vad-min-silence-ms", help="Minimum silence duration in milliseconds."),
     ] = None
-    vad_speech_pad_ms: Annotated[int | None, Parameter(help="Speech padding in milliseconds.")] = (
-        None
-    )
-    vad_merge_gap_seconds: Annotated[
-        float | None, Parameter(help="Merge speech gaps up to this duration in seconds.")
+    speech_pad_ms: Annotated[
+        int | None, Parameter(name="--vad-speech-pad-ms", help="Speech padding in milliseconds.")
     ] = None
-
-    def to_vad_options(self) -> VadOptions:
-        return VadOptions(
-            threshold=self.vad_threshold,
-            min_speech_duration_ms=self.vad_min_speech_ms,
-            min_silence_duration_ms=self.vad_min_silence_ms,
-            speech_pad_ms=self.vad_speech_pad_ms,
-            merge_speech_gap_seconds=self.vad_merge_gap_seconds,
-        )
+    merge_speech_gap_seconds: Annotated[
+        float | None,
+        Parameter(
+            name="--vad-merge-gap-seconds",
+            help="Merge speech gaps up to this duration in seconds.",
+        ),
+    ] = None
 
 
 @Parameter(name="*")
 @dataclass(frozen=True)
 class SpeedIndicatorCliOptions:
-    speed_indicator: bool | None = None
-    speed_indicator_corner: SpeedIndicatorCorner | None = None
-    speed_indicator_style: SpeedIndicatorStyle | None = None
-    speed_indicator_min_seconds: float | None = None
+    enabled: Annotated[bool | None, Parameter(name="--speed-indicator")] = None
+    corner: Annotated[SpeedIndicatorCorner | None, Parameter(name="--speed-indicator-corner")] = (
+        None
+    )
+    style: Annotated[SpeedIndicatorStyle | None, Parameter(name="--speed-indicator-style")] = None
+    min_display_seconds: Annotated[
+        float | None, Parameter(name="--speed-indicator-min-seconds")
+    ] = None
 
 
 @Parameter(name="*")
 @dataclass(frozen=True)
 class TrimCliOptions:
-    detector: Annotated[Detector | None, Parameter(name=["--detector", "--engine"])] = None
+    detector: Detector | None = None
     mode: TrimMode | None = None
     margin: str | None = None
     smooth: str | None = None
@@ -93,22 +92,16 @@ class TrimCliOptions:
     vad: VadCliOptions | None = None
     speed_indicator: SpeedIndicatorCliOptions | None = None
 
-    def to_trim_options(self) -> TrimOptions:
-        vad = self.vad or VadCliOptions()
-        speed = self.speed_indicator or SpeedIndicatorCliOptions()
-        return TrimOptions(
-            detector=self.detector,
-            mode=self.mode,
-            margin=self.margin,
-            smooth=self.smooth,
-            silent_speed=self.silent_speed,
-            mute_silent_audio=self.mute_silent_audio,
-            vad=vad.to_vad_options(),
-            speed_indicator=speed.speed_indicator,
-            speed_indicator_corner=speed.speed_indicator_corner,
-            speed_indicator_style=speed.speed_indicator_style,
-            speed_indicator_min_display_seconds=speed.speed_indicator_min_seconds,
-        )
+
+def _with_overrides(settings: Any, options: Any) -> Any:
+    changes = {}
+    for item in fields(options):
+        value = getattr(options, item.name)
+        if is_dataclass(value):
+            value = _with_overrides(getattr(settings, item.name), value)
+        if value is not None:
+            changes[item.name] = value
+    return replace(settings, **changes)
 
 
 @Parameter(name="*")
@@ -173,10 +166,6 @@ def _print_media_result(result: MediaResult, *, sample_label: str, output_label:
                 print(result_summary)
 
 
-def _trim_options_from_cli(options: TrimCliOptions | None) -> TrimOptions:
-    return (options or TrimCliOptions()).to_trim_options()
-
-
 app = App(
     name="vided",
     help="Local CLI for speeding up silence and adding rectangular blur redactions.",
@@ -211,17 +200,16 @@ def init(
         Parameter(help="Allow reusing a non-empty folder."),
     ] = False,
 ) -> int:
-    project_root = output_dir or _default_project_dir(source)
-    cfg = create_project(
+    project = create_project(
         source,
-        project_root,
+        output_dir or _default_project_dir(source),
         frame_interval=frame_interval,
         copy_input=not symlink,
         overwrite=overwrite,
     )
     action = "linked" if symlink else "copied"
-    print(f"Created project: {project_root.resolve()}")
-    print(f"Source {action} to: {cfg['original_path']}")
+    print(f"Created project: {project.root}")
+    print(f"Source {action} to: {project.config.original_path}")
     print("Next: uvx vided trim <project>")
     return 0
 
@@ -250,9 +238,10 @@ def trim(
     if output_options.sample_duration is not None and (final or final_output is not None):
         raise ValidationError("--sample-duration cannot be combined with --final or --final-output")
 
+    loaded = Project.load(project)
     plan = plan_trim(
-        project,
-        options=_trim_options_from_cli(options),
+        loaded,
+        settings=_with_overrides(loaded.config.trim, options or TrimCliOptions()),
         allow_vad_detection=not dry_run,
         compress=output_options.compress,
         compression_priority=output_options.compression_priority,
@@ -272,8 +261,7 @@ def trim(
 
     if final or final_output is not None:
         output = copy_trimmed_to_final(
-            project,
-            source=result.path,
+            loaded,
             output=final_output,
             overwrite=overwrite,
             dry_run=dry_run,
@@ -288,7 +276,7 @@ def transcribe(
     /,
     *,
     profile: Annotated[
-        Literal["fast", "low-memory"],
+        TranscribeProfile,
         Parameter(
             help=(
                 "fast: faster processing with 60-second chunks; low-memory: lower memory "
@@ -299,8 +287,6 @@ def transcribe(
     ] = "fast",
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
-    from .transcribe import transcribe_project
-
     json_path, md_path, duration, elapsed = transcribe_project(
         project, profile=profile, overwrite=overwrite
     )
@@ -318,11 +304,9 @@ def sections(
     project: Path,
     /,
     *,
-    format: Literal["text", "youtube"] = "text",
+    format: SectionFormat = "text",
 ) -> int:
-    from .sections import format_sections, load_sections
-
-    print(format_sections(load_sections(project), format=format))
+    print(format_sections(load_sections(Project.load(project)), format=format))
     return 0
 
 
@@ -342,12 +326,12 @@ def overlays(
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
     from .overlays import format_overlays, load_overlays, preview_overlays
-    from .sections import load_sections
 
-    items = load_overlays(project, sections=load_sections(project) if section_titles else None)
+    loaded = Project.load(project)
+    items = load_overlays(loaded, sections=load_sections(loaded) if section_titles else None)
     print(format_overlays(items))
     if preview:
-        for path in preview_overlays(project, overlays=items, overwrite=overwrite):
+        for path in preview_overlays(loaded, overlays=items, overwrite=overwrite):
             print(f"Overlay preview: {path}")
     return 0
 
@@ -412,7 +396,7 @@ def render(
     project: Path,
     /,
     *,
-    audio_preset: AudioPreset | None = None,
+    audio_preset: AudioPresetName | None = None,
     render_source: RenderSource = "trimmed",
     chapters: Annotated[
         bool,
@@ -492,7 +476,7 @@ def audio_preview(
     project: Path,
     /,
     *,
-    audio_preset: AudioPreset,
+    audio_preset: AudioPresetName,
     start: float | None = None,
     duration: float | None = None,
     output: Path | None = None,
@@ -514,10 +498,9 @@ def audio_preview(
 
 @app.command(show=False, sort_key=8)
 def validate(project: Path, /) -> int:
-    data = load_redactions(project)
-    validate_redaction_document(data)
-    redactions = resolve_redactions(data)
-    print(f"OK: {len(redactions)} redaction(s) valid in {project_paths(project).redactions_json}")
+    loaded = Project.load(project)
+    count = len(load_redactions(loaded).redactions)
+    print(f"OK: {count} redaction(s) valid in {loaded.paths.redactions_json}")
     return 0
 
 
@@ -528,7 +511,7 @@ def doctor() -> int:
         try:
             resolved = ensure_tool(tool)
             print(f"OK: {tool} -> {resolved}")
-        except ToolError as exc:
+        except ExternalToolError as exc:
             ok = False
             print(f"MISSING: {exc}")
     try:
@@ -547,18 +530,10 @@ def install_skill_command(
     overwrite: Annotated[bool, StoreTrue] = False,
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
-    result = install_skill(
-        agent,
-        overwrite=overwrite,
-        dry_run=dry_run,
-    )
-    action = "Would install" if result.dry_run else "Installed"
-    print(f"{action} {agent} skill: {result.path}")
+    path = install_skill(agent, overwrite=overwrite, dry_run=dry_run)
+    action = "Would install" if dry_run else "Installed"
+    print(f"{action} {agent} skill: {path}")
     return 0
-
-
-def build_app() -> App:
-    return app
 
 
 def help_text(tokens: list[str] | None = None) -> str:
@@ -579,7 +554,7 @@ def main(argv: list[str] | None = None) -> int:
     except cyclopts.CycloptsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except (FileNotFoundError, FileExistsError, VidedError, ValueError, ToolError) as exc:
+    except (FileNotFoundError, FileExistsError, VidedError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

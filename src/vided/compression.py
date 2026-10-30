@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Literal, Mapping
+from typing import Callable, Literal
 
+from .config import EncodeSettings
 from .errors import ValidationError
-from .ffmpeg import VideoInfo, ensure_tool, run_command
-from .encoding import format_size
+from .ffmpeg import VideoInfo, ensure_tool, ffmpeg_seconds, run_command
 
 CompressionMode = Literal["off", "smart"]
 CompressionPriority = Literal["compatibility", "size"]
@@ -19,14 +19,46 @@ _MIN_SAVINGS_RATIO = 0.95
 
 @dataclass(frozen=True)
 class SampleWindow:
+    """A span of fully filtered output time."""
+
     start: float
     duration: float
 
 
 @dataclass(frozen=True)
+class SizeEstimate:
+    """Extrapolate a full output size from samples of its retained duration."""
+
+    sample_duration: float
+    full_duration: float
+    sample_size_bytes: int | None = None
+
+    @property
+    def estimated_full_size_bytes(self) -> int | None:
+        measured = min(self.sample_duration, self.full_duration)
+        if self.sample_size_bytes is None or measured <= 0:
+            return None
+        return round(self.sample_size_bytes * (self.full_duration / measured))
+
+
+def format_size(size_bytes: int | None) -> str:
+    if size_bytes is None:
+        return "unknown"
+    units = ["B", "KiB", "MiB", "GiB"]
+    value = float(size_bytes)
+    unit = units[0]
+    for unit in units:
+        if value < 1024 or unit == units[-1]:
+            break
+        value /= 1024
+    if unit == "B":
+        return f"{int(value)} {unit}"
+    return f"{value:.1f} {unit}"
+
+
+@dataclass(frozen=True)
 class CompressionCandidate:
     name: str
-    description: str
     video_codec: str
     crf: int
     preset: str
@@ -36,148 +68,59 @@ class CompressionCandidate:
     video_tag: str | None = None
     max_fps: float | None = None
 
-    def as_render_config(self) -> dict[str, Any]:
-        cfg: dict[str, Any] = {
-            "video_codec": self.video_codec,
-            "crf": self.crf,
-            "preset": self.preset,
-            "pixel_format": self.pixel_format,
-            "audio_codec": self.audio_codec,
-            "audio_bitrate": self.audio_bitrate,
-            "video_tag": self.video_tag,
-            "max_fps": self.max_fps,
-        }
-        return cfg
-
-
-@dataclass(frozen=True)
-class CompressionEstimate:
-    sample_size_bytes: int | None
-    sample_duration: float
-    estimated_full_size_bytes: int | None
+    def apply(self, settings: EncodeSettings) -> EncodeSettings:
+        """Replace every encode choice, including an inherited tag or FPS cap."""
+        return replace(
+            settings,
+            video_codec=self.video_codec,
+            crf=self.crf,
+            preset=self.preset,
+            pixel_format=self.pixel_format,
+            audio_codec=self.audio_codec,
+            audio_bitrate=self.audio_bitrate,
+            video_tag=self.video_tag,
+            max_fps=self.max_fps,
+        )
 
 
 @dataclass(frozen=True)
 class CompressionDecision:
-    mode: CompressionMode
     priority: CompressionPriority
     candidate: CompressionCandidate
     reference_size_bytes: int | None
     source_fps: float | None
     output_fps: float | None
     source_audio_bit_rate: int | None
-    estimate: CompressionEstimate | None = None
-
-    def as_render_config(self) -> dict[str, Any]:
-        return self.candidate.as_render_config()
+    estimate: SizeEstimate | None = None
 
 
-RunCommand = Callable[[list[str]], object]
-SampleCommandFactory = Callable[[Mapping[str, Any], Path, SampleWindow], list[str]]
-
-
-def output_sample_command(command: list[str], window: SampleWindow) -> list[str]:
-    """Limit fully filtered output, preserving global effect and timeline times."""
-    return [
-        *command[:-1],
-        "-ss",
-        _format_number(window.start),
-        "-t",
-        _format_number(window.duration),
-        command[-1],
-    ]
-
-
-def normalize_compression_mode(value: str | None) -> CompressionMode:
-    if value is None:
-        return "off"
-    if value == "off":
-        return "off"
-    if value == "smart":
-        return "smart"
-    raise ValidationError("compression mode must be one of: off, smart")
-
-
-def normalize_compression_priority(value: str | None) -> CompressionPriority:
-    if value is None:
-        return "compatibility"
-    if value == "compatibility":
-        return "compatibility"
-    if value == "size":
-        return "size"
-    raise ValidationError("compression priority must be one of: compatibility, size")
-
-
-def render_config_with_compression(
-    render_config: Mapping[str, Any],
-    decision: CompressionDecision | None,
-) -> dict[str, Any]:
-    cfg = dict(render_config)
-    if decision is not None:
-        cfg.update(decision.as_render_config())
-    return cfg
-
-
-def output_fps_filter(render_config: Mapping[str, Any]) -> str | None:
-    value = render_config.get("max_fps")
-    if value is None:
-        return None
-    try:
-        fps = float(value)
-    except (TypeError, ValueError):
-        raise ValidationError("max fps must be a number")
-    if not math.isfinite(fps) or fps <= 0:
-        raise ValidationError("max fps must be greater than 0")
-    return f"fps=fps={_format_number(fps)}"
-
-
-def append_output_video_filter(
-    graph: str,
-    render_config: Mapping[str, Any],
-    *,
-    input_label: str = "vout",
-    output_label: str = "voutfps",
-) -> tuple[str, str]:
-    fps_filter = output_fps_filter(render_config)
-    if fps_filter is None:
-        return graph, input_label
-    return f"{graph};\n[{input_label}]{fps_filter}[{output_label}]", output_label
-
-
-def video_filter_args(render_config: Mapping[str, Any]) -> list[str]:
-    fps_filter = output_fps_filter(render_config)
-    if fps_filter is None:
-        return []
-    return ["-vf", fps_filter]
+SampleCommandFactory = Callable[[CompressionCandidate, Path, SampleWindow], list[str]]
 
 
 def choose_smart_compression(
     reference: Path,
     media_info: VideoInfo,
-    render_config: Mapping[str, Any],
+    settings: EncodeSettings,
     *,
     sample_command: SampleCommandFactory,
-    priority: str | None = None,
+    priority: CompressionPriority = "compatibility",
     max_fps: float | None = None,
     full_duration: float | None = None,
     sample_dir: Path | None = None,
     sample_label: str = "smart",
     dry_run: bool = False,
-    runner: RunCommand | None = None,
 ) -> CompressionDecision:
-    normalized_priority = normalize_compression_priority(priority)
     reference_size = _reference_size(reference, media_info)
     candidates = smart_compression_candidates(
         media_info,
-        render_config,
-        priority=normalized_priority,
+        settings,
+        priority=priority,
         max_fps=max_fps,
     )
     if dry_run:
         candidate = candidates[0]
         return CompressionDecision(
-            mode="smart",
-            priority=normalized_priority,
+            priority=priority,
             candidate=candidate,
             reference_size_bytes=reference_size,
             source_fps=media_info.fps,
@@ -193,7 +136,6 @@ def choose_smart_compression(
 
     duration = full_duration if full_duration is not None else media_info.duration
     windows = sample_windows(duration)
-    runner = runner or _run_command
 
     decisions: list[CompressionDecision] = []
     for candidate in candidates:
@@ -204,12 +146,10 @@ def choose_smart_compression(
             full_duration=duration,
             sample_dir=sample_dir,
             sample_label=sample_label,
-            runner=runner,
         )
         decisions.append(
             CompressionDecision(
-                mode="smart",
-                priority=normalized_priority,
+                priority=priority,
                 candidate=candidate,
                 reference_size_bytes=reference_size,
                 source_fps=media_info.fps,
@@ -251,16 +191,15 @@ def choose_smart_compression(
 
 def smart_compression_candidates(
     media_info: VideoInfo,
-    render_config: Mapping[str, Any],
+    settings: EncodeSettings,
     *,
     priority: CompressionPriority,
     max_fps: float | None,
 ) -> list[CompressionCandidate]:
-    audio_bitrate = smart_audio_bitrate(media_info, render_config)
+    audio_bitrate = smart_audio_bitrate(media_info, settings)
     fps_cap = smart_fps_cap(media_info, max_fps=max_fps)
     h264_balanced = CompressionCandidate(
         name="smart-h264-balanced",
-        description="H.264 screen recording compression.",
         video_codec="libx264",
         crf=23,
         preset="slow",
@@ -269,7 +208,6 @@ def smart_compression_candidates(
     )
     h264_small = CompressionCandidate(
         name="smart-h264-small",
-        description="Smaller H.264 screen recording compression.",
         video_codec="libx264",
         crf=26,
         preset="slow",
@@ -283,7 +221,6 @@ def smart_compression_candidates(
         h264_small,
         CompressionCandidate(
             name="smart-hevc-balanced",
-            description="H.265 screen recording compression for smaller modern playback.",
             video_codec="libx265",
             crf=28,
             preset="medium",
@@ -293,7 +230,6 @@ def smart_compression_candidates(
         ),
         CompressionCandidate(
             name="smart-hevc-small",
-            description="Smallest H.265 screen recording compression.",
             video_codec="libx265",
             crf=30,
             preset="medium",
@@ -316,14 +252,12 @@ def smart_fps_cap(media_info: VideoInfo, *, max_fps: float | None) -> float | No
     return cap
 
 
-def smart_audio_bitrate(media_info: VideoInfo, render_config: Mapping[str, Any]) -> str:
+def smart_audio_bitrate(media_info: VideoInfo, settings: EncodeSettings) -> str:
     if media_info.audio_bit_rate is not None and media_info.audio_bit_rate > 0:
         return _bitrate_arg(min(media_info.audio_bit_rate, _MAX_AUDIO_BIT_RATE))
-    configured = render_config.get("audio_bitrate")
-    if isinstance(configured, str):
-        parsed = _parse_bitrate_arg(configured)
-        if parsed is not None:
-            return _bitrate_arg(min(parsed, _MAX_AUDIO_BIT_RATE))
+    parsed = _parse_bitrate_arg(settings.audio_bitrate)
+    if parsed is not None:
+        return _bitrate_arg(min(parsed, _MAX_AUDIO_BIT_RATE))
     return _bitrate_arg(_MAX_AUDIO_BIT_RATE)
 
 
@@ -351,8 +285,7 @@ def sample_candidate(
     full_duration: float,
     sample_dir: Path,
     sample_label: str,
-    runner: RunCommand,
-) -> CompressionEstimate:
+) -> SizeEstimate:
     sample_size = 0
     sample_duration = 0.0
     written: list[Path] = []
@@ -360,8 +293,8 @@ def sample_candidate(
         for index, window in enumerate(windows, start=1):
             output = sample_dir / f"{sample_label}-{candidate.name}-{index}.mp4"
             written.append(output)
-            cmd = sample_command(candidate.as_render_config(), output, window)
-            runner(cmd)
+            cmd = sample_command(candidate, output, window)
+            run_command(cmd)
             if output.exists():
                 sample_size += output.stat().st_size
             sample_duration += window.duration
@@ -372,14 +305,7 @@ def sample_candidate(
             except OSError:
                 pass
 
-    estimated = None
-    if sample_duration > 0 and full_duration > 0:
-        estimated = round(sample_size * (full_duration / sample_duration))
-    return CompressionEstimate(
-        sample_size_bytes=sample_size,
-        sample_duration=sample_duration,
-        estimated_full_size_bytes=estimated,
-    )
+    return SizeEstimate(sample_duration, full_duration, sample_size)
 
 
 def format_compression_decision(decision: CompressionDecision) -> str:
@@ -404,10 +330,6 @@ def format_compression_result(path: Path, decision: CompressionDecision) -> str 
         return f"Final size: {format_size(output_size)}"
     saved = max(0.0, 1.0 - (output_size / decision.reference_size_bytes))
     return f"Final size: {format_size(output_size)}, saved {saved:.0%}"
-
-
-def _run_command(cmd: list[str]) -> object:
-    return run_command(cmd)
 
 
 def _reference_size(reference: Path, media_info: VideoInfo) -> int | None:
@@ -443,10 +365,6 @@ def _parse_bitrate_arg(value: str) -> int | None:
         return None
 
 
-def _format_number(value: float) -> str:
-    return f"{value:.6f}".rstrip("0").rstrip(".")
-
-
 def _format_strategy(decision: CompressionDecision) -> str:
     parts = [
         decision.candidate.video_codec,
@@ -454,10 +372,10 @@ def _format_strategy(decision: CompressionDecision) -> str:
     ]
     if decision.source_fps is not None and decision.output_fps is not None:
         parts.append(
-            f"{_format_number(decision.source_fps)}fps -> {_format_number(decision.output_fps)}fps"
+            f"{ffmpeg_seconds(decision.source_fps)}fps -> {ffmpeg_seconds(decision.output_fps)}fps"
         )
     elif decision.source_fps is not None:
-        parts.append(f"{_format_number(decision.source_fps)}fps")
+        parts.append(f"{ffmpeg_seconds(decision.source_fps)}fps")
 
     if decision.source_audio_bit_rate is not None:
         parts.append(

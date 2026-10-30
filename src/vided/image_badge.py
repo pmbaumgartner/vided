@@ -15,32 +15,12 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 Color = tuple[int, int, int, int]
 
-_FONT_CANDIDATES = [
-    "Arial Unicode.ttf",
-    "DejaVuSans-Bold.ttf",
-    "DejaVuSans.ttf",
-    "NotoSansSymbols2-Regular.ttf",
-    "NotoSansSymbols-Regular.ttf",
-    "Segoe UI Symbol.ttf",
-    "Apple Symbols.ttf",
-    "Arial Bold.ttf",
-    "Arial.ttf",
-    "Helvetica.ttf",
-    "Helvetica.ttc",
-    "DejaVuSans-Bold.ttf",
-    "DejaVuSans.ttf",
-    "LiberationSans-Bold.ttf",
-    "LiberationSans-Regular.ttf",
-]
 
-
-def load_badge_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for candidate in _FONT_CANDIDATES:
-        try:
-            return ImageFont.truetype(candidate, size)
-        except OSError:
-            continue
-    return ImageFont.load_default(size=size)
+@cache
+def bundled_font(size: int, *, bold: bool) -> ImageFont.FreeTypeFont:
+    """Load bundled Inter, which also covers the speed indicator's ▶ glyph."""
+    name = "Inter-SemiBold.ttf" if bold else "Inter-Regular.ttf"
+    return ImageFont.truetype(str(resources.files("vided.data").joinpath(name)), size)
 
 
 @dataclass(frozen=True)
@@ -67,12 +47,12 @@ LIGHT_BADGE_STYLE = BadgeStyle(
 
 def render_text_badge(
     label: str,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    font: ImageFont.FreeTypeFont,
     *,
     style: BadgeStyle,
 ) -> Image.Image:
     measure = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
-    font_size = max(12, int(getattr(font, "size", 16)))
+    font_size = max(12, int(font.size))
     stroke_width = max(1, round(font_size * 0.08))
     padding_x = max(8, round(font_size * 0.55))
     padding_y = max(5, round(font_size * 0.35))
@@ -107,13 +87,6 @@ def render_text_badge(
         stroke_fill=style.stroke_fill,
     )
     return image
-
-
-@cache
-def _overlay_font(size: int, *, bold: bool) -> ImageFont.FreeTypeFont:
-    """Load the bundled Inter weight used by titles and lower-thirds."""
-    name = "Inter-SemiBold.ttf" if bold else "Inter-Regular.ttf"
-    return ImageFont.truetype(str(resources.files("vided.data").joinpath(name)), size)
 
 
 @dataclass(frozen=True)
@@ -219,7 +192,7 @@ def fit_overlay(
         ):
             if not text:
                 continue
-            font = _overlay_font(font_size, bold=bold)
+            font = bundled_font(font_size, bold=bold)
             wrapped = _wrap_text(text, font, max_width)
             spacing = max(2, round(font_size * 0.2))
             bbox = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=spacing)

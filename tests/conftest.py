@@ -18,8 +18,9 @@ from PIL import Image
 from helpers import BasicProject, basic_project_at, video_info, write_trim_timeline
 from vided.trim_timeline import TrimSegment
 from vided.ffmpeg import VideoInfo, probe_media
+from vided.config import FrameSettings
 from vided.frames import generate_frames
-from vided.project import create_project
+from vided.project import Project, create_project
 from vided.trimmer import plan_trim, run_trim_plan
 from vided.ui_server import make_handler
 
@@ -116,6 +117,7 @@ def media_commands(monkeypatch) -> list[list[str]]:
     for name in (
         "ffmpeg",
         "project",
+        "audio_activity",
         "trimmer",
         "render",
         "encoding",
@@ -202,13 +204,12 @@ def _prepare_e2e_project(
     require_tools("ffmpeg", "ffprobe")
 
     project = tmp_path / "e2e-project"
-    create_project(fixture, project, copy_input=False)
-    trimmed = run_trim_plan(plan_trim(project), overwrite=True).path
+    created = create_project(fixture, project, copy_input=False)
+    trimmed = run_trim_plan(plan_trim(created), overwrite=True).path
     trimmed_info = probe_media(trimmed)
     frames_json = generate_frames(
-        project,
-        interval_seconds=5.0,
-        thumbnail_width=160,
+        Project.load(project),
+        settings=FrameSettings(interval_seconds=5.0, thumbnail_width=160),
         overwrite=True,
     )
     frames = json.loads(frames_json.read_text(encoding="utf-8"))["frames"]

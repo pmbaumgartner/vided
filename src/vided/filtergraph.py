@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .overlays import Overlay
-from .redactions import Redaction
+from .redactions import BlurStyle, Redaction, SolidStyle
 
 
 def _expr_between(start: float, end: float) -> str:
@@ -15,11 +15,11 @@ def build_final_filtergraph(
     redactions: list[Redaction],
     *,
     overlays: list[Overlay] | None = None,
-    overlay_input_start: int = 1,
     input_label: str = "0:v",
     output_label: str = "vout",
+    first_overlay_input: int = 1,
 ) -> str:
-    """Composite overlays after redactions, at the pre-compression resolution."""
+    """Composite overlays (inputs from `first_overlay_input` on) after redactions."""
     if not overlays:
         return _build_redaction_filtergraph(
             redactions, input_label=input_label, output_label=output_label
@@ -29,7 +29,7 @@ def build_final_filtergraph(
         _build_redaction_filtergraph(redactions, input_label=input_label, output_label=current)
     ]
     for index, overlay in enumerate(overlays):
-        image_input = overlay_input_start + index
+        image_input = first_overlay_input + index
         out = output_label if index == len(overlays) - 1 else f"composite{index}"
         parts.append(
             f"[{image_input}:v]format=rgba,"
@@ -56,20 +56,19 @@ def _build_redaction_filtergraph(
     if not redactions:
         return f"[{input_label}]setpts=PTS-STARTPTS[{output_label}]"
 
-    solid = [r for r in redactions if r.style.get("type") == "solid"]
-    blur = [r for r in redactions if r.style.get("type", "blur") != "solid"]
+    solid = [(r, r.style) for r in redactions if isinstance(r.style, SolidStyle)]
+    blur = [(r, r.style) for r in redactions if isinstance(r.style, BlurStyle)]
 
     parts: list[str] = []
     base_label = "base0"
     parts.append(f"[{input_label}]setpts=PTS-STARTPTS[{base_label}]")
 
-    for idx, r in enumerate(solid, start=1):
+    for idx, (r, style) in enumerate(solid, start=1):
         out = f"base{idx}"
-        color = r.style.get("color", "black")
         enable = _expr_between(r.start, r.end)
         parts.append(
             f"[{base_label}]drawbox=x={r.rect.x}:y={r.rect.y}:w={r.rect.w}:h={r.rect.h}:"
-            f"color={color}:t=fill:enable='{enable}'[{out}]"
+            f"color={style.color}:t=fill:enable='{enable}'[{out}]"
         )
         base_label = out
 
@@ -81,13 +80,12 @@ def _build_redaction_filtergraph(
     split_labels = "".join(f"[r{idx}src]" for idx in range(len(blur)))
     parts.append(f"[{base_label}]format=yuv444p,split={len(blur) + 1}[base]{split_labels}")
 
-    for idx, r in enumerate(blur):
-        requested_radius = r.style.get("luma_radius", 18)
-        power = r.style.get("luma_power", 3)
+    for idx, (r, style) in enumerate(blur):
+        power = style.luma_power
         # Full-resolution planes keep odd crop sizes and positions exact.
         # Retain a positive radius so unsupported tiny crops cannot silently skip blur.
         min_side = min(r.rect.w, r.rect.h)
-        luma_radius = max(1, min(requested_radius, min_side // 2))
+        luma_radius = max(1, min(style.luma_radius, min_side // 2))
         chroma_radius = luma_radius
         enable = _expr_between(r.start, r.end)
         parts.append(
@@ -97,7 +95,7 @@ def _build_redaction_filtergraph(
         )
 
     current = "base"
-    for idx, r in enumerate(blur):
+    for idx, (r, _) in enumerate(blur):
         out = output_label if idx == len(blur) - 1 else f"vblur{idx}"
         enable = _expr_between(r.start, r.end)
         parts.append(

@@ -10,11 +10,12 @@ from helpers import write_trim_timeline
 
 from vided.audio_presets import list_audio_presets
 from vided.audio_preview import render_audio_preview
+from vided.config import TrimSettings
 from vided.ffmpeg import probe_media, run_command
-from vided.project import create_project, project_paths
+from vided.project import create_project
 from vided.render import render_project
 from vided.trim_timeline import TrimSegment
-from vided.trimmer import TrimOptions, plan_trim, run_trim_plan
+from vided.trimmer import plan_trim, run_trim_plan
 
 
 @pytest.mark.e2e
@@ -48,8 +49,7 @@ def test_audio_presets_and_preview_smoke_with_ffmpeg(
     )
 
     project = tmp_path / "project"
-    create_project(source, project, copy_input=False)
-    p = project_paths(project)
+    p = create_project(source, project, copy_input=False).paths
     p.trimmed.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, p.trimmed)
 
@@ -72,11 +72,11 @@ def test_realistic_fixture_audio_preview_and_render_all_presets(
     pytest.importorskip("onnxruntime")
 
     project = tmp_path / "fixture-audio-presets"
-    create_project(realistic_short_fixture, project, copy_input=False)
+    created = create_project(realistic_short_fixture, project, copy_input=False)
     trimmed = run_trim_plan(
         plan_trim(
-            project,
-            options=TrimOptions(detector="vad"),
+            created,
+            settings=TrimSettings(detector="vad"),
             allow_vad_detection=True,
         ),
         overwrite=True,

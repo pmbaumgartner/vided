@@ -90,29 +90,3 @@ def union_ranges(
     right: list[TimeRange] | tuple[TimeRange, ...],
 ) -> list[TimeRange]:
     return merge_close_ranges([*left, *right], 0.0)
-
-
-def complement_ranges(
-    ranges: list[TimeRange] | tuple[TimeRange, ...], duration: float
-) -> list[TimeRange]:
-    if duration <= 0:
-        return []
-
-    output: list[TimeRange] = []
-    cursor = 0.0
-    for item in sort_and_clamp_ranges(merge_close_ranges(ranges, 0.0), duration):
-        if item.start > cursor:
-            output.append(TimeRange(start=cursor, end=item.start))
-        cursor = max(cursor, item.end)
-    if cursor < duration:
-        output.append(TimeRange(start=cursor, end=duration))
-    return output
-
-
-def drop_short_ranges(
-    ranges: list[TimeRange] | tuple[TimeRange, ...],
-    min_duration: float,
-) -> list[TimeRange]:
-    if min_duration <= 0:
-        return list(ranges)
-    return [item for item in ranges if item.duration >= min_duration]

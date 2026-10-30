@@ -3,16 +3,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, overload
+from typing import Literal, overload
 
 from .errors import ExternalToolError
-
-
-class ToolError(ExternalToolError):
-    """Raised when an external media tool fails."""
 
 
 @dataclass(frozen=True)
@@ -32,29 +27,13 @@ class VideoInfo:
     video_bit_rate: int | None = None
     audio_bit_rate: int | None = None
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "path": str(self.path),
-            "width": self.width,
-            "height": self.height,
-            "duration": self.duration,
-            "fps": self.fps,
-            "video_codec": self.video_codec,
-            "audio_codec": self.audio_codec,
-            "has_audio": self.has_audio,
-            "audio_sample_rate": self.audio_sample_rate,
-            "audio_channels": self.audio_channels,
-            "file_size_bytes": self.file_size_bytes,
-            "format_bit_rate": self.format_bit_rate,
-            "video_bit_rate": self.video_bit_rate,
-            "audio_bit_rate": self.audio_bit_rate,
-        }
-
 
 def ensure_tool(name: str) -> str:
     resolved = shutil.which(name)
     if resolved is None:
-        raise ToolError(f"Required tool '{name}' was not found on PATH. Install it and try again.")
+        raise ExternalToolError(
+            f"Required tool '{name}' was not found on PATH. Install it and try again."
+        )
     return resolved
 
 
@@ -73,60 +52,17 @@ def ffmpeg_input_args(path: Path) -> list[str]:
     return ["-i", str(path)]
 
 
-def sample_duration_args(duration: float | int | None) -> list[str]:
-    if duration is None:
-        return []
-    return ["-t", ffmpeg_seconds(duration)]
-
-
-def drop_non_media_args() -> list[str]:
-    return ["-sn", "-dn", "-map_chapters", "-1"]
-
-
-def faststart_args() -> list[str]:
-    return ["-movflags", "+faststart"]
-
-
-def ffmpeg_output_args(
-    output: Path,
-    *,
-    sample_duration: float | int | None = None,
-    drop_non_media: bool = False,
-    shortest: bool = False,
-    faststart: bool = True,
-) -> list[str]:
-    args = sample_duration_args(sample_duration)
-    if drop_non_media:
-        args.extend(drop_non_media_args())
-    if shortest:
-        args.append("-shortest")
-    if faststart:
-        args.extend(faststart_args())
-    args.append(str(output))
-    return args
-
-
-def audio_encode_args(
-    render_config: Mapping[str, Any],
-    *,
-    codec: str = "aac",
-) -> list[str]:
-    if codec == "copy":
-        return ["-c:a", "copy"]
-    if codec == "aac":
-        return ["-c:a", "aac", "-b:a", str(render_config.get("audio_bitrate", "192k"))]
-    return ["-c:a", codec]
-
-
-def audio_config_args(
-    render_config: Mapping[str, Any],
-    *,
-    default_codec: str = "copy",
-) -> list[str]:
-    return audio_encode_args(
-        render_config,
-        codec=str(render_config.get("audio_codec", default_codec)),
-    )
+def ffmpeg_output_args(output: Path, *, chapters_input: int = -1) -> list[str]:
+    """Write only mapped video/audio, with chapters from one input or none."""
+    return [
+        "-sn",
+        "-dn",
+        "-map_chapters",
+        str(chapters_input),
+        "-movflags",
+        "+faststart",
+        str(output),
+    ]
 
 
 @overload
@@ -190,7 +126,7 @@ def run_command(
         stderr = _command_output_text(exc.stderr)
         stdout = _command_output_text(exc.stdout)
         details = "\n".join(part for part in [stdout, stderr] if part.strip())
-        raise ToolError(f"Command failed: {printable}\n{details}".rstrip()) from exc
+        raise ExternalToolError(f"Command failed: {printable}\n{details}".rstrip()) from exc
 
 
 def _command_output_text(value: str | bytes | None) -> str:
@@ -255,7 +191,7 @@ def probe_media(path: Path) -> VideoInfo:
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     if video is None:
-        raise ToolError(f"No video stream found in {path}")
+        raise ExternalToolError(f"No video stream found in {path}")
 
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     fmt = data.get("format", {})
@@ -291,17 +227,14 @@ def probe_media(path: Path) -> VideoInfo:
     )
 
 
-def seconds(value: float | int | str) -> str:
-    """Format seconds for ffmpeg-ish command arguments."""
-
-    if isinstance(value, str):
-        return value
-    return f"{float(value):.6f}s"
-
-
 def ffmpeg_seconds(value: float | int | str) -> str:
     """Format seconds for plain ffmpeg numeric duration arguments."""
 
     if isinstance(value, str):
         return value
     return f"{float(value):.6f}".rstrip("0").rstrip(".") or "0"
+
+
+def ffmpeg_number(value: float) -> str:
+    """Full precision for filter arguments such as trim bounds; integers drop the point."""
+    return str(int(value)) if float(value).is_integer() else str(value)

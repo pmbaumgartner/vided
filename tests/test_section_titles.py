@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 import shutil
 import subprocess
 
@@ -7,24 +8,32 @@ import subprocess
 from PIL import Image
 import pytest
 
-from helpers import basic_project_at, capture_media_commands, patch_probe_media, write_sections
-from vided import cli, overlays as overlay_module
+from helpers import (
+    basic_project_at,
+    capture_media_commands,
+    patch_probe_media,
+    video_info,
+    write_project_config,
+    write_sections,
+)
+from vided import cli, encoding, overlays as overlay_module
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, section_overlays
-from vided.project import read_json, write_json
+from vided.project import Project, read_json, write_json
 import vided.render as render
 from vided.sections import Section, load_sections
-from vided.trim_timeline import timeline_fingerprint
-from vided.trim_timeline import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+
+TIMELINE = TrimTimeline((TrimSegment(0, 20),))
 
 
 @pytest.fixture
 def section_project(tmp_path):
-    project = basic_project_at(tmp_path / "project").root
-    cfg = read_json(project / "project.json")
-    cfg["trim_timeline"] = build_trim_timeline([TrimSegment(0, 20)])
-    cfg["video"] = {"width": 1280, "height": 720}
-    write_json(project / "project.json", cfg)
+    project = basic_project_at(
+        tmp_path / "project",
+        video=video_info(Path("input/original.mp4"), width=1280, height=720),
+        trim_timeline=TIMELINE,
+    ).root
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
     write_sections(project, [{"title": "Intro", "start": 0}, {"title": "End", "start": 18}])
     return project
@@ -41,17 +50,17 @@ def test_section_overlay_defaults_and_output_clipping():
     "kind,start,skip", [("title", 0, True), ("title", 1, False), ("lower-third", 0, False)]
 )
 def test_skip_first_section_only_for_opening_title(section_project, kind, start, skip, capsys):
-    cfg = read_json(section_project / "project.json")
     write_json(
         section_project / "overlays.json",
         {
             "schema_version": 1,
             "timeline": "output",
-            "trim_timeline": timeline_fingerprint(cfg["trim_timeline"]),
+            "trim_timeline": timeline_fingerprint(TIMELINE),
             "overlays": [{"type": kind, "text": "Existing", "start": start}],
         },
     )
-    overlays = load_overlays(section_project, sections=load_sections(section_project))
+    project = Project.load(section_project)
+    overlays = load_overlays(project, sections=load_sections(project))
     assert [o.text for o in overlays] == (
         ["Existing", "End"] if skip else ["Existing", "Intro", "End"]
     )
@@ -123,23 +132,22 @@ def test_cli_section_titles_without_sidecar(section_project, sample, source):
 
 
 def test_render_keeps_resolved_state_when_project_metadata_changes(section_project, monkeypatch):
-    capture_media_commands(monkeypatch, render)
+    capture_media_commands(monkeypatch)
     patch_probe_media(monkeypatch, render, duration=20)
-    load = render._load_sections
+    load = render.load_sections
 
-    def edit_after_resolution(paths, timeline):
-        sections = load(paths, timeline)
-        changed = read_json(paths.project_json)
-        changed.update(
-            original_path="input/replaced.mp4",
-            trimmed_path="work/replaced.mp4",
-            video={"width": 640, "height": 360},
-            trim_timeline=build_trim_timeline([TrimSegment(0, 1)]),
+    def edit_after_resolution(project):
+        sections = load(project)
+        replaced = Path("input/replaced.mp4")
+        write_project_config(
+            project.root,
+            original_path=replaced,
+            video=video_info(replaced, width=640, height=360),
+            trim_timeline=TrimTimeline((TrimSegment(0, 1),)),
         )
-        write_json(paths.project_json, changed)
         return sections
 
-    monkeypatch.setattr(render, "_load_sections", edit_after_resolution)
+    monkeypatch.setattr(render, "load_sections", edit_after_resolution)
     result = render.render_project(section_project, section_titles=True, render_source="original")
 
     assert result.path.exists()
@@ -155,13 +163,12 @@ def test_render_keeps_resolved_state_when_project_metadata_changes(section_proje
 @pytest.mark.parametrize("opening_title", [False, True])
 def test_section_title_preview_matches_render(section_project, monkeypatch, capsys, opening_title):
     if opening_title:
-        cfg = read_json(section_project / "project.json")
         write_json(
             section_project / "overlays.json",
             {
                 "schema_version": 1,
                 "timeline": "output",
-                "trim_timeline": timeline_fingerprint(cfg["trim_timeline"]),
+                "trim_timeline": timeline_fingerprint(TIMELINE),
                 "overlays": [{"type": "title", "text": "Opening", "start": 0}],
             },
         )
@@ -190,7 +197,7 @@ def test_section_title_preview_matches_render(section_project, monkeypatch, caps
             assert image.size == (1280, 720)
     pngs = sorted((section_project / "work/overlays").glob("*.png"))
     preview_assets = [path.read_bytes() for path in pngs]
-    capture_media_commands(monkeypatch, render)
+    capture_media_commands(monkeypatch)
     patch_probe_media(monkeypatch, render, duration=20)
     assert cli.main(["render", str(section_project), "--section-titles"]) == 0
     assert [path.read_bytes() for path in pngs] == preview_assets
@@ -213,8 +220,8 @@ def test_invalid_sections_fail_before_render(section_project, monkeypatch, inval
     def unexpected(*args, **kwargs):
         pytest.fail("invalid sections must fail before rendering")
 
-    monkeypatch.setattr(render, "run_command", unexpected)
-    monkeypatch.setattr(render, "_render_overlays", unexpected)
+    monkeypatch.setattr(encoding, "run_command", unexpected)
+    monkeypatch.setattr(render, "render_overlays", unexpected)
     with pytest.raises(ValidationError):
         render.render_project(section_project, section_titles=True, sample_duration=sample)
     assert not (section_project / "output").exists()

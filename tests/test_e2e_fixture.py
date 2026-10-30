@@ -8,11 +8,12 @@ from urllib.request import Request, urlopen
 import pytest
 from PIL import Image
 
+from vided.config import TrimSettings
 from vided.contact_sheet import render_contact_sheet
 from vided.ffmpeg import probe_media
-from vided.project import create_project, paths
+from vided.project import create_project
 from vided.render import render_project
-from vided.trimmer import TrimOptions, plan_trim, run_trim_plan
+from vided.trimmer import plan_trim, run_trim_plan
 
 
 def _read_json(url: str) -> dict:
@@ -32,8 +33,10 @@ def test_realistic_fixture_compares_default_and_vad_trim(
     durations: dict[str, float] = {}
     for detector in ("audio", "vad"):
         project = tmp_path / detector
-        create_project(realistic_short_fixture, project, copy_input=False)
-        plan = plan_trim(project, options=TrimOptions(detector=detector), allow_vad_detection=True)
+        created = create_project(realistic_short_fixture, project, copy_input=False)
+        plan = plan_trim(
+            created, settings=TrimSettings(detector=detector), allow_vad_detection=True
+        )
         output = run_trim_plan(plan, overwrite=True).path
 
         assert output.exists()
@@ -145,8 +148,8 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
     final_sheet = render_contact_sheet(project, source="final", overwrite=True)
     final_info = probe_media(final_video)
 
-    assert preview_sheet == paths(project).output_dir / "contact-sheet-preview.jpg"
-    assert final_sheet == paths(project).output_dir / "contact-sheet.jpg"
+    assert preview_sheet == project.resolve() / "output/contact-sheet-preview.jpg"
+    assert final_sheet == project.resolve() / "output/contact-sheet.jpg"
     assert preview_sheet.exists()
     assert final_sheet.exists()
     assert final_video.exists()

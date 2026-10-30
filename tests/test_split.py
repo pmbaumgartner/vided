@@ -4,12 +4,14 @@ from pathlib import Path
 
 import pytest
 
-from helpers import write_sections
+from helpers import write_project_config, write_sections
 
 from vided import cli, split
-from vided.project import project_paths, read_json, write_json
+from vided.config import EncodeSettings
+from vided.errors import ValidationError
+from vided.project import Project, read_json, write_json
 from vided.sections import load_sections
-from vided.trim_timeline import TrimSegment, build_trim_timeline
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
 @pytest.mark.parametrize(
@@ -30,20 +32,12 @@ def test_section_filename(number, title, expected):
 
 @pytest.fixture
 def split_project(tmp_path):
-    timeline = build_trim_timeline([TrimSegment(0, 20)])
-    write_json(
-        tmp_path / "project.json",
-        {
-            "trim_timeline": timeline,
-            "render": {
-                "video_codec": "libx265",
-                "crf": 23,
-                "preset": "fast",
-                "pixel_format": "yuv420p",
-                "video_tag": "hvc1",
-                "audio_bitrate": "128k",
-            },
-        },
+    write_project_config(
+        tmp_path,
+        trim_timeline=TrimTimeline((TrimSegment(0, 20),)),
+        render=EncodeSettings(
+            video_codec="libx265", crf=23, preset="fast", video_tag="hvc1", audio_bitrate="128k"
+        ),
     )
     write_sections(
         tmp_path,
@@ -165,7 +159,7 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
         render_args.extend(["--output", "output/custom-final.mp4"])
         split_args.extend(["--final-video", "output/custom-final.mp4"])
         # A stale default must never be consumed when a custom render is selected.
-        default = project_paths(project).output_dir / "final.mp4"
+        default = project / "output/final.mp4"
         default.parent.mkdir(parents=True, exist_ok=True)
         default.write_bytes(b"older unusable final video")
     assert cli.main(render_args) == 0
@@ -178,8 +172,8 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
         ],
     )
     assert cli.main(split_args) == 0
-    outputs = sorted((project_paths(project).output_dir / "sections").glob("*.mp4"))
-    sections = load_sections(project)
+    outputs = sorted((project / "output/sections").glob("*.mp4"))
+    sections = load_sections(Project.load(project))
     assert len(outputs) == len(sections) == 3
     for output, section in zip(outputs, sections, strict=True):
         info = probe_media(output)
@@ -259,7 +253,7 @@ def test_split_invalid_manifest_before_encode(split_project, commands, entries):
     directory = split_project / "output" / "sections"
     directory.mkdir()
     write_json(directory / ".vided-sections.json", entries)
-    with pytest.raises(ValueError, match="manifest"):
+    with pytest.raises(ValidationError, match="manifest"):
         split.split_project(split_project)
     assert commands == []
 
@@ -286,7 +280,7 @@ def test_split_rejects_symlink_output_directory(split_project, commands):
     (external / "notes.txt").write_text("keep")
     directory = split_project / "output" / "sections"
     directory.symlink_to(external, target_is_directory=True)
-    with pytest.raises(ValueError, match="must not be a symlink"):
+    with pytest.raises(ValidationError, match="must not be a symlink"):
         split.split_project(split_project, overwrite=True)
     assert commands == []
     assert directory.is_symlink()

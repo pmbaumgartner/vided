@@ -13,12 +13,8 @@ from PIL import Image
 
 from helpers import write_basic_project
 from vided import contact_sheet, frames, trimmer
-from vided.errors import ValidationError
-from vided.frames import (
-    FrameExtractionOptions,
-    resolve_frame_extraction_options,
-)
-from vided.project import project_paths, read_json
+from vided.config import FrameSettings, TrimSettings
+from vided.project import Project, read_json
 from vided.trim_timeline import TrimSegment, TrimTimeline
 from vided.ui_server import ensure_ui_frames
 
@@ -60,7 +56,9 @@ def test_thumbnail_labels_match_pixels_and_contact_sheet(tmp_path, interval) -> 
     project = write_basic_project(tmp_path / "project")
     write_frame_coded_video(project / "work" / "trimmed.mp4")
     metadata = read_json(
-        frames.generate_frames(project, interval_seconds=interval, thumbnail_width=32)
+        frames.generate_frames(
+            Project.load(project), settings=FrameSettings(interval, thumbnail_width=32)
+        )
     )
     contact_sheet.render_contact_sheet(project)
     assert [frame["time"] for frame in metadata["frames"]] == [
@@ -77,40 +75,15 @@ def test_thumbnail_labels_match_pixels_and_contact_sheet(tmp_path, interval) -> 
             assert image.convert("RGB").getpixel((16, 16)) == pixel
 
 
-def test_resolve_frame_extraction_options_uses_defaults_and_overrides() -> None:
-    assert resolve_frame_extraction_options({}) == FrameExtractionOptions(
-        interval_seconds=1.0,
-        thumbnail_width=640,
-    )
-    assert resolve_frame_extraction_options(
-        {"frames": {"interval_seconds": 2.0, "thumbnail_width": 320}},
-        interval_seconds=0.5,
-        thumbnail_width=960,
-    ) == FrameExtractionOptions(interval_seconds=0.5, thumbnail_width=960)
-
-
-def test_resolve_frame_extraction_options_validates_explicit_zeroes() -> None:
-    with pytest.raises(ValidationError, match="interval_seconds must be greater than 0"):
-        resolve_frame_extraction_options(
-            {"frames": {"interval_seconds": 2.0}},
-            interval_seconds=0,
-        )
-    with pytest.raises(ValidationError, match="thumbnail_width must be greater than 0"):
-        resolve_frame_extraction_options(
-            {"frames": {"thumbnail_width": 320}},
-            thumbnail_width=0,
-        )
-
-
 @pytest.mark.e2e
 def test_retrim_ui_and_contact_sheet_pixels_agree_around_cut(tmp_path, served_ui) -> None:
     project = write_basic_project(tmp_path / "project")
     original = project / "input" / "original.mp4"
     original.unlink()
     write_frame_coded_video(original)
-    plan = trimmer.plan_trim(project, options=trimmer.TrimOptions(mode="keep"))
+    plan = trimmer.plan_trim(Project.load(project), settings=TrimSettings(mode="keep"))
     trimmer.run_trim_plan(plan)
-    frames.generate_frames(project, interval_seconds=0.35, thumbnail_width=64)
+    frames.generate_frames(Project.load(project), settings=FrameSettings(0.35, thumbnail_width=64))
 
     def ui_pixels():
         # Read the actual images served for annotation, not just cached metadata.
@@ -128,14 +101,14 @@ def test_retrim_ui_and_contact_sheet_pixels_agree_around_cut(tmp_path, served_ui
     before = ui_pixels()
     # Remove source [0.7, 1.7): output 0.7 now shows source frame 17,
     # rather than 7. Probe both sides and the exact cut boundary.
-    plan = trimmer.plan_trim(project, options=trimmer.TrimOptions(mode="keep"))
+    plan = trimmer.plan_trim(Project.load(project), settings=TrimSettings(mode="keep"))
     plan = replace(plan, timeline=TrimTimeline((TrimSegment(0, 0.7), TrimSegment(1.7, 3))))
     trimmer.run_trim_plan(plan, overwrite=True)
     assert ensure_ui_frames(project) is not None
     after = ui_pixels()
     assert after[0.7] != before[0.7]
     contact_sheet.render_contact_sheet(project)
-    metadata = read_json(project_paths(project).frames_json)
+    metadata = read_json(project / "work/frames/frames.json")
     for frame in metadata["frames"]:
         time = frame["time"]
         source_index = math.ceil(time * 10 - 1e-6) + (10 if time >= 0.7 else 0)

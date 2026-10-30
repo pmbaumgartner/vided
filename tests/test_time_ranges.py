@@ -5,8 +5,6 @@ import pytest
 from vided.errors import ValidationError
 from vided.time_ranges import (
     TimeRange,
-    complement_ranges,
-    drop_short_ranges,
     merge_close_ranges,
     parse_timestamp,
     sort_and_clamp_ranges,
@@ -60,7 +58,7 @@ def test_merge_close_ranges_merges_overlaps_and_tiny_gaps() -> None:
     ]
 
 
-def test_union_and_complement_ranges() -> None:
+def test_union_ranges_merges_overlaps() -> None:
     normal = union_ranges(
         [TimeRange(start=1.0, end=2.0), TimeRange(start=4.0, end=5.0)],
         [TimeRange(start=1.5, end=3.0)],
@@ -69,11 +67,6 @@ def test_union_and_complement_ranges() -> None:
     assert normal == [
         TimeRange(start=1.0, end=3.0),
         TimeRange(start=4.0, end=5.0),
-    ]
-    assert complement_ranges(normal, duration=6.0) == [
-        TimeRange(start=0.0, end=1.0),
-        TimeRange(start=3.0, end=4.0),
-        TimeRange(start=5.0, end=6.0),
     ]
 
 
@@ -86,13 +79,3 @@ def test_time_range_rejects_invalid_bounds(start: float, end: float) -> None:
 def test_merge_close_ranges_rejects_negative_gap() -> None:
     with pytest.raises(ValidationError, match="max_gap"):
         merge_close_ranges([], -1)
-
-
-def test_drop_short_ranges() -> None:
-    assert drop_short_ranges(
-        [
-            TimeRange(start=0.0, end=0.5),
-            TimeRange(start=1.0, end=2.0),
-        ],
-        min_duration=0.75,
-    ) == [TimeRange(start=1.0, end=2.0)]

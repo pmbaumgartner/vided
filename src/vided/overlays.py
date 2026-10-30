@@ -10,23 +10,16 @@ from typing import Any, Literal, cast
 
 from PIL import Image
 
-from .errors import ValidationError
+from .errors import ValidationError, already_exists
 from .ffmpeg import ensure_tool, ffmpeg_base_args, run_command
 from .image_badge import fit_overlay, render_lower_third, render_title_card
-from .output_document import (
-    read_document,
-    validate_envelope,
-    validate_fingerprint,
-    warn_stale_document,
-)
-from .project import ProjectPaths, load_project, project_paths
+from .output_document import read_document, validate_envelope, validate_fingerprint
+from .config import SpeedIndicatorSettings
+from .project import Project
 from .sections import Section
 from .time_ranges import parse_timestamp
 from .transcribe import project_transcript, source_segments
-from .trim_timeline import (
-    TrimTimeline,
-    require_project_timeline,
-)
+from .trim_timeline import TrimTimeline
 
 STALE_OVERLAYS = (
     "overlays.json trim_timeline does not match the current trim. "
@@ -118,8 +111,9 @@ def _speech_starts(path: Path, segments: TrimTimeline) -> list[float]:
         return []
 
 
-def _warn_overlays(overlays: list[Overlay], cfg: dict[str, Any], speech: list[float]) -> None:
-    indicator = cfg.get("trim", {}).get("speed_indicator", {})
+def _warn_overlays(
+    overlays: list[Overlay], indicator: SpeedIndicatorSettings, speech: list[float]
+) -> None:
     for index, overlay in enumerate(overlays, 1):
         words = len((overlay.text + " " + (overlay.subtitle or "")).split())
         if overlay.duration < 1 + words / 3:
@@ -138,8 +132,8 @@ def _warn_overlays(overlays: list[Overlay], cfg: dict[str, Any], speech: list[fl
                 )
         if (
             overlay.type == "lower-third"
-            and indicator.get("enabled", False)
-            and overlay.position == indicator.get("corner", "top-right")
+            and indicator.enabled
+            and overlay.position == indicator.corner
         ):
             print(f"Warning: overlay {index} is in the speed-indicator corner", file=sys.stderr)
         if overlay.type == "title" and any(
@@ -165,25 +159,10 @@ def section_overlays(sections: list[Section]) -> list[Overlay]:
     ]
 
 
-def load_overlays(project: Path, *, sections: list[Section] | None = None) -> list[Overlay]:
+def load_overlays(project: Project, *, sections: list[Section] | None = None) -> list[Overlay]:
     """Load and merge overlays, applying defaults/clipping and advisory warnings."""
-    cfg = load_project(project)
-    p = project_paths(project, config=cfg)
-    timeline = require_project_timeline(
-        cfg, missing_message="Run vided trim before defining output overlays"
-    )
-    return _load_overlays(p, cfg, timeline, sections=sections)
-
-
-def _load_overlays(
-    p: ProjectPaths,
-    cfg: dict[str, Any],
-    segments: TrimTimeline | None,
-    *,
-    sections: list[Section] | None = None,
-) -> list[Overlay]:
-    """Read overlay annotations against the caller's resolved project state."""
-    path = p.root / "overlays.json"
+    segments = project.require_timeline("Run vided trim before defining output overlays")
+    path = project.paths.overlays_json
     document = (
         validate_envelope(read_document(path), "overlays.json")
         if path.exists() or sections is None
@@ -194,8 +173,6 @@ def _load_overlays(
     raw = document.get("overlays")
     if not isinstance(raw, list):
         raise ValidationError("overlays must be a list")
-    if segments is None:
-        raise ValidationError("Run vided trim before defining output overlays")
     if path.exists():
         validate_fingerprint(document, segments, STALE_OVERLAYS)
     overlays = [
@@ -206,52 +183,29 @@ def _load_overlays(
         if any(overlay.type == "title" and overlay.start == 0 for overlay in overlays):
             generated = generated[1:]
         overlays.extend(generated)
-    if overlays:
-        width, height = _video_dimensions(cfg)
-        for index, overlay in enumerate(overlays, 1):
-            fit_overlay(overlay, width, height, name=f"overlay {index} ({overlay.text!r})")
+    video = project.config.video
+    for index, overlay in enumerate(overlays, 1):
+        fit_overlay(overlay, video.width, video.height, name=f"overlay {index} ({overlay.text!r})")
     speech = (
-        _speech_starts(p.transcript_json, segments)
+        _speech_starts(project.paths.transcript_json, segments)
         if any(o.type == "title" for o in overlays)
         else []
     )
-    _warn_overlays(overlays, cfg, speech)
+    _warn_overlays(overlays, project.config.trim.speed_indicator, speech)
     return overlays
 
 
-def _video_dimensions(cfg: dict[str, Any]) -> tuple[int, int]:
-    video = cfg.get("video", {})
-    width, height = video.get("width"), video.get("height")
-    if not isinstance(width, int) or not isinstance(height, int) or width <= 0 or height <= 0:
-        raise ValidationError("Overlay fit requires positive project video width and height")
-    return width, height
-
-
-def render_overlays(project: Path, *, overlays: list[Overlay] | None = None) -> list[Path]:
-    """Write validated overlays as full-frame RGBA PNGs to work/overlays/01.png, etc."""
-    if overlays == []:
-        return []
-    cfg = load_project(project)
-    p = project_paths(project, config=cfg)
-    if overlays is None:
-        timeline = require_project_timeline(
-            cfg, missing_message="Run vided trim before defining output overlays"
-        )
-        overlays = _load_overlays(p, cfg, timeline)
-    return _render_overlays(p, cfg, overlays)
-
-
-def _render_overlays(p: ProjectPaths, cfg: dict[str, Any], overlays: list[Overlay]) -> list[Path]:
-    """Rasterize overlays with the same dimensions used to validate their fit."""
+def render_overlays(project: Project, overlays: list[Overlay]) -> list[Path]:
+    """Write overlays as full-frame RGBA PNGs to work/overlays/01.png, etc."""
     if not overlays:
         return []
-    width, height = _video_dimensions(cfg)
-    directory = p.work_dir / "overlays"
+    video = project.config.video
+    directory = project.paths.work_dir / "overlays"
     directory.mkdir(parents=True, exist_ok=True)
     paths = []
     for index, overlay in enumerate(overlays, 1):
         render = render_title_card if overlay.type == "title" else render_lower_third
-        image = render(overlay, width, height)
+        image = render(overlay, video.width, video.height)
         path = directory / f"{index:02d}.png"
         image.save(path, "PNG")
         paths.append(path)
@@ -293,25 +247,23 @@ def composite_overlays(
 
 
 def preview_overlays(
-    project: Path, *, overlays: list[Overlay] | None = None, overwrite: bool = False
+    project: Project, *, overlays: list[Overlay] | None = None, overwrite: bool = False
 ) -> list[Path]:
     """Extract midpoint stills from trimmed video and composite the render PNGs."""
     if overlays is None:
         overlays = load_overlays(project)
     if not overlays:
         return []
-    p = project_paths(project)
+    p = project.paths
     if not p.trimmed.is_file():
         raise FileNotFoundError(f"Trimmed video not found: {p.trimmed}. Run `vided trim` first.")
     directory = p.output_dir / "overlay-previews"
     outputs = [directory / f"{index:02d}.jpg" for index in range(1, len(overlays) + 1)]
     for output in outputs:
         if output.exists() and not overwrite:
-            raise FileExistsError(
-                f"Overlay preview already exists: {output}. Use --overwrite to replace it."
-            )
+            raise already_exists("Overlay preview", output)
     ensure_tool("ffmpeg")
-    paths = render_overlays(project, overlays=overlays)
+    paths = render_overlays(project, overlays)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="overlay-previews-", dir=p.work_dir) as temporary:
         frame = Path(temporary) / "frame.png"
@@ -337,7 +289,3 @@ def preview_overlays(
                     output, "JPEG", quality=92
                 )
     return outputs
-
-
-def warn_stale_overlays(project: Path, timeline: TrimTimeline | dict[str, Any]) -> None:
-    warn_stale_document(project / "overlays.json", timeline, STALE_OVERLAYS)

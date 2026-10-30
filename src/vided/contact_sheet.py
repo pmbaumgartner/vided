@@ -3,22 +3,17 @@ from __future__ import annotations
 import math
 import shutil
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
-from .errors import ValidationError
+from .errors import ValidationError, already_exists
 from .ffmpeg import ensure_tool, probe_media, run_command
-from .frames import (
-    build_frame_extraction_command,
-    frame_timestamps,
-    resolve_frame_extraction_options,
-)
-from .image_badge import DARK_BADGE_STYLE, render_text_badge
+from .frames import build_frame_extraction_command, frame_timestamps
+from .image_badge import DARK_BADGE_STYLE, bundled_font, render_text_badge
 from .overlays import Overlay, composite_overlays, load_overlays, render_overlays
-from .project import load_project, project_paths
+from .project import Project
 from .redactions import Redaction, load_redactions, resolve_redactions
-from .trim_timeline import project_timeline
 
 BACKGROUND = "#101218"
 NORMAL_BORDER = "#303746"
@@ -26,18 +21,6 @@ REDACTION_BORDER = "#7db8ff"
 REDACTION_FILL = (125, 184, 255, 34)
 CAPTION_TEXT = "#eef1f5"
 ContactSheetSource = Literal["preview", "final"]
-_FONT_CANDIDATES = [
-    "Arial Unicode.ttf",
-    "DejaVuSans-Bold.ttf",
-    "DejaVuSans.ttf",
-    "NotoSansSymbols2-Regular.ttf",
-    "NotoSansSymbols-Regular.ttf",
-    "Segoe UI Symbol.ttf",
-    "Apple Symbols.ttf",
-    "Arial Bold.ttf",
-    "Arial.ttf",
-    "Helvetica.ttf",
-]
 
 
 def render_contact_sheet(
@@ -49,15 +32,18 @@ def render_contact_sheet(
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> Path:
-    cfg = load_project(project_root)
-    p = project_paths(project_root, config=cfg)
+    project = Project.load(project_root)
+    p = project.paths
 
-    if source not in {"preview", "final"}:
+    if source not in get_args(ContactSheetSource):
         raise ValidationError("contact sheet source must be 'preview' or 'final'")
     if final_video is not None and source != "final":
         raise ValidationError("--final-video can only be used with --source final.")
 
-    video = _resolve_contact_sheet_video(p.root, p.output_dir, p.trimmed, source, final_video)
+    if source == "preview":
+        video = p.trimmed
+    else:
+        video = p.final if final_video is None else project.resolve(final_video)
     if not video.exists():
         if source == "preview":
             raise FileNotFoundError(f"Trimmed video not found: {video}. Run `vided trim` first.")
@@ -69,21 +55,17 @@ def render_contact_sheet(
         output = p.output_dir / (
             "contact-sheet-preview.jpg" if source == "preview" else "contact-sheet.jpg"
         )
-    elif not output.is_absolute():
-        output = p.root / output
+    else:
+        output = project.resolve(output)
 
     if output.exists() and not overwrite and not dry_run:
-        raise FileExistsError(
-            f"Contact sheet already exists: {output}. Use --overwrite to replace it."
-        )
+        raise already_exists("Contact sheet", output)
 
-    overlays = (
-        load_overlays(p.root) if source == "preview" and (p.root / "overlays.json").exists() else []
-    )
-    overlay_paths = render_overlays(p.root, overlays=overlays) if not dry_run else []
+    overlays = load_overlays(project) if source == "preview" and p.overlays_json.exists() else []
+    overlay_paths = render_overlays(project, overlays) if not dry_run else []
 
     ensure_tool("ffmpeg")
-    options = resolve_frame_extraction_options(cfg, error_prefix="frames.")
+    options = project.config.frames
     info = probe_media(video)
     timestamps = frame_timestamps(info.duration, options.interval_seconds)
 
@@ -116,7 +98,7 @@ def render_contact_sheet(
     if not frames:
         raise ValidationError(f"No frames were extracted from {source} video: {video}")
 
-    redactions = resolve_redactions(load_redactions(project_root), project_timeline(cfg))
+    redactions = resolve_redactions(load_redactions(project), project.timeline)
     compose_contact_sheet(
         frames,
         timestamps=timestamps,
@@ -161,7 +143,7 @@ def compose_contact_sheet(
 
     sheet = Image.new("RGBA", (width, height), BACKGROUND)
     draw = ImageDraw.Draw(sheet, "RGBA")
-    font = _load_contact_sheet_font(_timestamp_font_size(tile_width, tile_height))
+    font = bundled_font(_timestamp_font_size(tile_width, tile_height), bold=True)
 
     for index, (image, timestamp) in enumerate(zip(images, timestamps, strict=True)):
         row, column = divmod(index, columns)
@@ -210,10 +192,6 @@ def compose_contact_sheet(
     else:
         sheet.save(output, format=image_format)
     return output
-
-
-def frame_overlaps_redaction(timestamp: float, redactions: list[Redaction]) -> bool:
-    return bool(redactions_at_timestamp(timestamp, redactions))
 
 
 def redactions_at_timestamp(timestamp: float, redactions: list[Redaction]) -> list[Redaction]:
@@ -320,41 +298,12 @@ def _clamp(value: int, lower: int, upper: int) -> int:
     return max(lower, min(upper, value))
 
 
-def _resolve_final_video(project_root: Path, output_dir: Path, final_video: Path | None) -> Path:
-    if final_video is None:
-        return output_dir / "final.mp4"
-    if final_video.is_absolute():
-        return final_video
-    return project_root / final_video
-
-
-def _resolve_contact_sheet_video(
-    project_root: Path,
-    output_dir: Path,
-    trimmed: Path,
-    source: ContactSheetSource,
-    final_video: Path | None,
-) -> Path:
-    if source == "preview":
-        return trimmed
-    return _resolve_final_video(project_root, output_dir, final_video)
-
-
 def _load_images(paths: list[Path]) -> list[Image.Image]:
     images: list[Image.Image] = []
     for path in paths:
         with Image.open(path) as image:
             images.append(image.convert("RGB"))
     return images
-
-
-def _load_contact_sheet_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    for candidate in _FONT_CANDIDATES:
-        try:
-            return ImageFont.truetype(candidate, size)
-        except OSError:
-            continue
-    return ImageFont.load_default(size=size)
 
 
 def _timestamp_font_size(tile_width: int, tile_height: int) -> int:
@@ -367,7 +316,7 @@ def _draw_timestamp_chip(
     image_origin: tuple[int, int],
     image_size: tuple[int, int],
     label: str,
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont,
+    font: ImageFont.FreeTypeFont,
 ) -> None:
     chip = render_text_badge(label, font, style=DARK_BADGE_STYLE)
     inset = max(8, round(min(image_size) * 0.025))

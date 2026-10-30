@@ -45,11 +45,9 @@ def test_install_skill_writes_packaged_skill(
 ) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
 
-    result = install_skill("codex")
+    path = install_skill("codex")
 
-    assert result.wrote is True
-    assert result.dry_run is False
-    assert result.path.read_text(encoding="utf-8") == load_packaged_skill()
+    assert path.read_text(encoding="utf-8") == load_packaged_skill()
 
 
 def test_install_skill_refuses_existing_without_overwrite(installed_claude_skill: Path) -> None:
@@ -74,8 +72,6 @@ def test_install_skill_dry_run_writes_nothing(
 ) -> None:
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
 
-    result = install_skill("codex", dry_run=True)
+    path = install_skill("codex", dry_run=True)
 
-    assert result.wrote is False
-    assert result.dry_run is True
-    assert not result.path.exists()
+    assert not path.exists()

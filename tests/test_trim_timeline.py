@@ -9,33 +9,7 @@ from vided.trim_timeline import (
     TrimTimeline,
     parse_trim_timeline,
     timeline_fingerprint,
-    project_timeline,
-    require_project_timeline,
 )
-
-
-def test_project_timeline_missing_and_required():
-    assert project_timeline({}) is None
-    with pytest.raises(ValidationError, match="Run vided trim first"):
-        require_project_timeline({})
-    with pytest.raises(ValidationError, match="Run vided trim before defining output sections"):
-        require_project_timeline(
-            {}, missing_message="Run vided trim before defining output sections"
-        )
-
-
-def test_project_loaders_parse_saved_timeline():
-    timeline = TrimTimeline((TrimSegment(1, 5, 2, True),))
-    cfg = {"trim_timeline": timeline.as_dict()}
-    assert project_timeline(cfg) == timeline
-    assert require_project_timeline(cfg) == timeline
-
-
-@pytest.mark.parametrize("raw", [None, "invalid", [], {"segments": []}])
-def test_project_loaders_reject_malformed_metadata(raw):
-    for loader in (project_timeline, require_project_timeline):
-        with pytest.raises(ValidationError, match="trim_timeline"):
-            loader({"trim_timeline": raw})
 
 
 def test_precise_roundtrip():
@@ -46,7 +20,7 @@ def test_precise_roundtrip():
     output = restored.project_point(3599)
     assert output is not None
     assert restored.inverse_point(output) == pytest.approx(3599)
-    assert timeline_fingerprint(restored) == timeline_fingerprint(timeline.as_dict())
+    assert timeline_fingerprint(restored) == timeline_fingerprint(timeline)
 
 
 def test_timeline_preserves_saved_decisions_and_derived_placements():
@@ -99,17 +73,13 @@ def test_invalid_mapping(raw):
 
 def test_normalized_fingerprint():
     assert timeline_fingerprint(
-        {"segments": [{"source_start": 0, "source_end": 2}]}
-    ) == timeline_fingerprint(TrimTimeline((TrimSegment(0.0, 2.0),)).as_dict())
+        parse_trim_timeline([{"source_start": 0, "source_end": 2}])
+    ) == timeline_fingerprint(TrimTimeline((TrimSegment(0.0, 2.0),)))
 
 
-def test_empty_timeline_cannot_be_persisted_or_rendered():
-    from vided.trimmer import build_trim_filtergraph
-
+def test_empty_timeline_rejected():
     with pytest.raises(ValidationError):
-        TrimTimeline(()).as_dict()
-    with pytest.raises(ValidationError):
-        build_trim_filtergraph([], has_audio=False)
+        TrimTimeline(())
 
 
 def test_output_span_must_advance_at_large_offsets():
