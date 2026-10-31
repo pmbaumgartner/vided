@@ -15,7 +15,7 @@ from .transcribe import project_transcript, source_segments
 SectionFormat = Literal["text", "youtube"]
 STALE_SECTIONS = (
     "sections.json trim_timeline does not match the current trim. "
-    "Review the sections against the new work/transcript.md and update trim_timeline."
+    'Review the sections against work/transcript.md, then set trim_timeline to "{fingerprint}".'
 )
 
 

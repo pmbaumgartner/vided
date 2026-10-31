@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import re
+import shlex
 import sys
 from contextlib import redirect_stdout
 from dataclasses import dataclass, fields, is_dataclass, replace
@@ -214,7 +215,7 @@ def init(
     action = "linked" if symlink else "copied"
     print(f"Created project: {project.root}")
     print(f"Source {action} to: {project.config.original_path}")
-    print("Next: uvx vided trim <project>")
+    print(f"Next: uvx vided trim {shlex.quote(str(project.root))}")
     return 0
 
 

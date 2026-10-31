@@ -107,7 +107,7 @@ def test_overlays_cli_warnings_and_validation(overlay_project, capsys):
     assert not (overlay_project / "work/overlays").exists()
     change_document(overlay_project, trim_timeline="stale")
     assert cli.main(command) == 1
-    assert "Review the overlays against the new work/transcript.md" in capsys.readouterr().err
+    assert "Review the overlays against work/transcript.md" in capsys.readouterr().err
     assert not (overlay_project / "output/overlay-previews").exists()
 
 
@@ -147,10 +147,9 @@ def test_defaults_and_clipping(overlay_project, capsys):
 
 @pytest.mark.parametrize("value", ["stale", None])
 def test_stale_fingerprint(overlay_project, value):
+    current = timeline_fingerprint(TrimTimeline((TrimSegment(0, 20),)))
     change_document(overlay_project, trim_timeline=value)
-    with pytest.raises(
-        ValidationError, match="Review the overlays against the new work/transcript.md"
-    ):
+    with pytest.raises(ValidationError, match=f'set trim_timeline to "{current}"'):
         load_overlays(Project.load(overlay_project))
 
 

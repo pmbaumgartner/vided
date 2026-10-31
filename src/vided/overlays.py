@@ -23,7 +23,7 @@ from .trim_timeline import TrimTimeline
 
 STALE_OVERLAYS = (
     "overlays.json trim_timeline does not match the current trim. "
-    "Review the overlays against the new work/transcript.md and update trim_timeline."
+    'Review the overlays against work/transcript.md, then set trim_timeline to "{fingerprint}".'
 )
 
 OverlayType = Literal["title", "lower-third"]

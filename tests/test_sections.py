@@ -69,7 +69,7 @@ def test_load_sections_derives_touching_ends(section_project, capsys):
         ),
         ("sections", [{"title": "Intro", "start": -1}], "non-negative"),
         ("sections", [{"title": "Intro", "start": 0, "end": 10}], "only title and start"),
-        ("trim_timeline", "old", "new work/transcript.md"),
+        ("trim_timeline", "old", "against work/transcript.md"),
     ],
 )
 def test_validation(section_project, field, value, match):
@@ -208,7 +208,8 @@ def test_trim_warns_until_sections_match_new_timeline(basic_project, media_comma
     write_json(path, {"trim_timeline": "old"})
     trimmer.run_trim_plan(plan)
     warning = capsys.readouterr().err
-    assert "Review the sections against the new work/transcript.md" in warning
-    write_json(path, {"trim_timeline": timeline_fingerprint(plan.timeline)})
+    current = timeline_fingerprint(plan.timeline)
+    assert f'set trim_timeline to "{current}"' in warning
+    write_json(path, {"trim_timeline": current})
     trimmer.run_trim_plan(plan, overwrite=True)
     assert "Warning" not in capsys.readouterr().err

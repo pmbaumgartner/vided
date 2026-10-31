@@ -32,8 +32,10 @@ def validate_envelope(document: Any, filename: str) -> dict[str, Any]:
 def validate_fingerprint(
     document: dict[str, Any], timeline: TrimTimeline, stale_message: str
 ) -> None:
-    if document.get("trim_timeline") != timeline_fingerprint(timeline):
-        raise ValidationError(stale_message)
+    """stale_message names the expected value through a {fingerprint} placeholder."""
+    fingerprint = timeline_fingerprint(timeline)
+    if document.get("trim_timeline") != fingerprint:
+        raise ValidationError(stale_message.format(fingerprint=fingerprint))
 
 
 def warn_stale_document(path: Path, timeline: TrimTimeline, stale_message: str) -> None:
@@ -42,8 +44,8 @@ def warn_stale_document(path: Path, timeline: TrimTimeline, stale_message: str) 
         return
     try:
         document = read_document(path)
-        if not isinstance(document, dict):
-            raise ValidationError(stale_message)
-        validate_fingerprint(document, timeline, stale_message)
+        validate_fingerprint(
+            document if isinstance(document, dict) else {}, timeline, stale_message
+        )
     except ValidationError as exc:
         print(f"Warning: {exc}", file=sys.stderr)

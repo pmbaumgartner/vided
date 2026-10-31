@@ -34,7 +34,7 @@ def test_init_accepts_explicit_output_dir_option(tmp_path, monkeypatch, media_co
     project = tmp_path / "custom-project"
     assert Project.load(project).config.original_path == Path("input/original.mp4")
     assert (project / "input/original.mp4").read_bytes() == b"recording"
-    assert "Next: uvx vided trim <project>" in capsys.readouterr().out
+    assert f"Next: uvx vided trim {project.resolve()}" in capsys.readouterr().out
 
 
 def test_init_accepts_short_output_option_and_symlink(
