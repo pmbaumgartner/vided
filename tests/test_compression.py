@@ -26,8 +26,8 @@ def sample_command(candidate, output, window):
     return graph.command(output, window=window)
 
 
-def test_selected_candidate_clears_inherited_tag_and_fps(tmp_path) -> None:
-    inherited = EncodeSettings(video_tag="hvc1", max_fps=12.0)
+def test_selected_candidate_clears_inherited_tag(tmp_path) -> None:
+    inherited = EncodeSettings(video_tag="hvc1")
     decision = choose_smart_compression(
         tmp_path / "source.mp4",
         video_info(tmp_path / "source.mp4", fps=24.0),
@@ -39,7 +39,6 @@ def test_selected_candidate_clears_inherited_tag_and_fps(tmp_path) -> None:
     effective = decision.candidate.apply(inherited)
 
     assert effective.video_tag is None
-    assert effective.max_fps is None
     assert "-tag:v" not in video_encode_args(effective)
 
 
@@ -69,12 +68,10 @@ def test_compatibility_candidates_do_not_use_hevc() -> None:
         video_info(Path("source.mp4"), fps=60.0),
         EncodeSettings(),
         priority="compatibility",
-        max_fps=None,
     )
 
     assert candidates
     assert all(candidate.video_codec == "libx264" for candidate in candidates)
-    assert all(candidate.max_fps == 30.0 for candidate in candidates)
 
 
 def test_size_candidates_can_use_hevc() -> None:
@@ -82,7 +79,6 @@ def test_size_candidates_can_use_hevc() -> None:
         video_info(Path("source.mp4"), fps=60.0),
         EncodeSettings(),
         priority="size",
-        max_fps=None,
     )
 
     modern = [candidate for candidate in candidates if candidate.video_codec == "libx265"]
@@ -105,8 +101,8 @@ def test_choose_smart_compression_selects_smallest_viable_candidate(tmp_path, mo
     source = tmp_path / "source.mp4"
     source.write_bytes(b"x" * 1000)
     candidates = [
-        CompressionCandidate("first", "libx264", 21, "fast", "64k", max_fps=30),
-        CompressionCandidate("second", "libx264", 29, "fast", "64k", max_fps=30),
+        CompressionCandidate("first", "libx264", 21, "fast", "64k"),
+        CompressionCandidate("second", "libx264", 29, "fast", "64k"),
     ]
     monkeypatch.setattr(
         "vided.compression.smart_compression_candidates", lambda *a, **k: candidates
@@ -135,7 +131,6 @@ def test_choose_smart_compression_selects_smallest_viable_candidate(tmp_path, mo
     assert decision.candidate == candidates[1]
     assert decision.estimate is not None
     assert decision.estimate.estimated_full_size_bytes == 80
-    assert "fps=fps=30" in calls[0][calls[0].index("-filter_complex") + 1]
     assert all(cmd[cmd.index("-b:a") + 1] == "64k" for cmd in calls)
 
 

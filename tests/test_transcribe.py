@@ -12,7 +12,7 @@ import pytest
 from vided import transcribe as t
 from vided.errors import ProjectError
 from vided.time_ranges import TimeRange
-from vided.trim_timeline import TrimSegment, TrimTimeline, parse_trim_timeline
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
 class FakeModel:
@@ -167,6 +167,10 @@ def test_project_profiles_metadata_and_overwrite(basic_project, monkeypatch, pro
     assert json_path == p.work_dir / "transcript.json"
 
 
+def _timeline(segments: list[dict[str, Any]]) -> TrimTimeline:
+    return TrimTimeline(tuple(TrimSegment(**segment) for segment in segments))
+
+
 def test_word_first_projection_cut_mute_boundaries_and_speed():
     timeline = {
         "segments": [
@@ -189,12 +193,12 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
         ]
     ]
     segments = [t.Segment("s1", "c1", 1, "stale full sentence", words)]
-    lines, omitted = t.project_transcript(segments, parse_trim_timeline(timeline["segments"]))
+    lines, omitted = t.project_transcript(segments, _timeline(timeline["segments"]))
     assert [(line.start, line.text) for line in lines] == [(0, "Keep this"), (2, "Resume now.")]
     assert [word.start for line in lines for word in line.words] == [0, 0.5, 2, 3]
     assert omitted == 4
     markdown = t.transcript_markdown(
-        segments, source_duration=11, timeline=parse_trim_timeline(timeline["segments"])
+        segments, source_duration=11, timeline=_timeline(timeline["segments"])
     )
     assert "[00:00:00.0] Keep this" in markdown
     assert "[00:00:02.0] Resume now." in markdown
@@ -204,7 +208,7 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
 
 @pytest.mark.parametrize("middle", [[], [{"source_start": 3, "source_end": 5, "mute_audio": True}]])
 def test_wordless_removed_or_muted_span_splits_line(middle):
-    timeline = parse_trim_timeline(
+    timeline = _timeline(
         [
             {"source_start": 0, "source_end": 3},
             *middle,
@@ -222,14 +226,14 @@ def test_identity_projection_preserves_multiword_lines(identity):
     segments = t.words_to_segments(
         [t.Word("Hello", 1), t.Word("world.", 2), t.Word("Again!", 3)], "c1"
     )
-    timeline = parse_trim_timeline(identity) if identity is not None else None
+    timeline = _timeline(identity) if identity is not None else None
     lines, omitted = t.project_transcript(segments, timeline)
     assert [(line.start, line.text) for line in lines] == [(1, "Hello world."), (3, "Again!")]
     assert omitted == 0
 
 
 def test_contiguous_speed_change_keeps_sentence_and_projects_each_word():
-    timeline = parse_trim_timeline(
+    timeline = _timeline(
         [
             {"source_start": 0, "source_end": 2},
             {"source_start": 2, "source_end": 4, "speed": 2},
@@ -248,7 +252,7 @@ def test_cut_middle_word_splits_sentence_without_claiming_output_pause():
     markdown = t.transcript_markdown(
         segments,
         source_duration=4,
-        timeline=parse_trim_timeline(
+        timeline=_timeline(
             [
                 {"source_start": 0, "source_end": 1.5},
                 {"source_start": 2.5, "source_end": 4},

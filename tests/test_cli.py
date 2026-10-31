@@ -276,8 +276,15 @@ def test_trim_help_explains_vad_time_units() -> None:
 
 @pytest.mark.parametrize("command", ["trim", "render"])
 @pytest.mark.parametrize("existing_output", [False, True])
-def test_sample_output_requires_duration_before_work(
-    basic_project, monkeypatch, capsys, command, existing_output
+@pytest.mark.parametrize(
+    "option,error",
+    [
+        (["--sample-output", "output/probe.mp4"], "--sample-output requires --sample-duration"),
+        (["--max-fps", "24"], "--max-fps requires --compress smart"),
+    ],
+)
+def test_invalid_output_options_fail_before_work(
+    basic_project, monkeypatch, capsys, command, existing_output, option, error
 ) -> None:
     project = basic_project.root
     if existing_output:
@@ -287,16 +294,14 @@ def test_sample_output_requires_duration_before_work(
     before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
     def unexpected_work(*args, **kwargs):
-        pytest.fail("sample option validation must precede planning and media work")
+        pytest.fail("output option validation must precede planning and media work")
 
     monkeypatch.setattr(cli, "plan_trim", unexpected_work)
     monkeypatch.setattr("vided.render.probe_media", unexpected_work)
     monkeypatch.setattr("vided.render.run_command", unexpected_work)
 
-    assert (
-        cli.main([command, str(project), "--sample-output", "output/probe.mp4", "--overwrite"]) == 1
-    )
-    assert "--sample-output requires --sample-duration" in capsys.readouterr().err
+    assert cli.main([command, str(project), *option, "--overwrite"]) == 1
+    assert error in capsys.readouterr().err
     after = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
     assert after == before
 

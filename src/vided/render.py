@@ -93,11 +93,10 @@ def render_project(
         if section_titles or p.overlays_json.exists()
         else []
     )
-    encoding = project.config.render
     audio_filter = audio_filter_for_preset(
         audio_preset if audio_preset is not None else project.config.audio.preset
     )
-    processing = bool(redactions or overlays or audio_filter or encoding.max_fps)
+    processing = bool(redactions or overlays or audio_filter)
 
     if render_source == "trimmed" and not processing and compress == "off" and not sample:
         command = _publish_trimmed_copy(
@@ -117,7 +116,9 @@ def render_project(
     )
     return encode_media(
         target,
-        EncodeJob(spec, encoding, chapters=chapter_metadata, filtergraph_log=p.filtergraph),
+        EncodeJob(
+            spec, project.config.render, chapters=chapter_metadata, filtergraph_log=p.filtergraph
+        ),
         compress=compress,
         compression_priority=compression_priority,
         max_fps=max_fps,

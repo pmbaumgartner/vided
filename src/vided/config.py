@@ -12,7 +12,7 @@ from .audio_presets import AudioPresetName
 from .errors import ValidationError
 from .ffmpeg import VideoInfo
 from .time_ranges import TimeRange
-from .trim_timeline import TrimTimeline, parse_trim_timeline
+from .trim_timeline import TrimTimeline
 
 Detector = Literal["audio", "vad"]
 TrimMode = Literal["hybrid", "speed", "cut", "keep"]
@@ -140,11 +140,6 @@ class EncodeSettings:
     audio_codec: str = "copy"
     audio_bitrate: str = "192k"
     video_tag: str | None = None
-    max_fps: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.max_fps is not None and not (isfinite(self.max_fps) and self.max_fps > 0):
-            raise ValidationError("max fps must be greater than 0")
 
 
 @dataclass(frozen=True)
@@ -208,15 +203,12 @@ def _parse(kind: Any, raw: Any, context: str) -> Any:
         raise ValidationError(f"{label} must be one of: {', '.join(map(str, args))}")
     if is_dataclass(kind):
         values = _object(raw, {item.name for item in fields(kind) if item.init}, label)
-        if kind is not TrimTimeline:
-            hints = get_type_hints(kind)
-            values = {
-                name: _parse(hints[name], value, f"{context}.{name}".lstrip("."))
-                for name, value in values.items()
-            }
+        hints = get_type_hints(kind)
+        values = {
+            name: _parse(hints[name], value, f"{context}.{name}".lstrip("."))
+            for name, value in values.items()
+        }
         try:
-            if kind is TrimTimeline:
-                return parse_trim_timeline(values.get("segments"))
             return kind(**values)
         except (TypeError, ValidationError) as exc:
             raise ValidationError(f"invalid {label}: {exc}") from exc

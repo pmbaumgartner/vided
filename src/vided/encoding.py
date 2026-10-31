@@ -21,6 +21,7 @@ from .compression import (
     SizeEstimate,
     choose_smart_compression,
     format_size,
+    smart_fps_cap,
 )
 from .config import EncodeSettings
 from .errors import ValidationError, already_exists
@@ -249,17 +250,18 @@ def encode_media(
     """
     ensure_tool("ffmpeg")
     spec, encoding = job.spec, job.encoding
-    decision = None
+    decision = fps_cap = None
     if compress == "smart":
+        fps_cap = smart_fps_cap(spec.info, max_fps=max_fps)
         decision = choose_smart_compression(
             spec.source,
             spec.info,
             encoding,
             sample_command=lambda candidate, destination, window: build_media_graph(
-                spec, candidate.apply(encoding)
+                spec, candidate.apply(encoding), fps_cap=fps_cap
             ).command(destination, window=window),
             priority=compression_priority,
-            max_fps=max_fps,
+            output_fps=fps_cap,
             full_duration=spec.output_duration,
             sample_dir=target.work_dir / "compression-samples",
             sample_label=target.output.stem,
@@ -267,7 +269,7 @@ def encode_media(
         )
         encoding = decision.candidate.apply(encoding)
     window = None if target.sample_duration is None else SampleWindow(0.0, target.sample_duration)
-    graph = build_media_graph(spec, encoding, chapters=job.chapters)
+    graph = build_media_graph(spec, encoding, fps_cap=fps_cap, chapters=job.chapters)
     if dry_run:
         command = graph.command(target.path, window=window)
         run_command(command, dry_run=True)

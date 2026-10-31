@@ -14,6 +14,7 @@ import vided.encoding as encoding
 
 from helpers import (
     BasicProject,
+    project_config,
     build_trim_command_for_test,
     filtergraph_from,
     patch_probe_media,
@@ -34,7 +35,7 @@ from vided.errors import ValidationError
 from vided.media_command import build_media_graph
 from vided.project import Project, read_json, write_json
 from vided.time_ranges import TimeRange
-from vided.trim_timeline import TrimTimeline, parse_trim_timeline, timeline_fingerprint
+from vided.trim_timeline import TrimTimeline, timeline_fingerprint
 
 
 @pytest.mark.parametrize("mode", ["full", "dry-run", "sample", "failed", "no-transcript"])
@@ -151,9 +152,9 @@ def test_trim_timeline_persists_source_segments() -> None:
             trimmer.TrimSegment(source_start=5.0, source_end=13.0, speed=8.0, mute_audio=True),
             trimmer.TrimSegment(source_start=14.0, source_end=18.0),
         )
-    ).as_dict()
+    )
 
-    assert timeline == {
+    assert project_config_dict(project_config(trim_timeline=timeline))["trim_timeline"] == {
         "segments": [
             {
                 "source_start": 0.0,
@@ -177,32 +178,6 @@ def test_trim_timeline_persists_source_segments() -> None:
     }
 
 
-def test_parse_trim_timeline_returns_typed_segments_for_preview_and_render() -> None:
-    timeline = trimmer.TrimTimeline(
-        (
-            trimmer.TrimSegment(source_start=0.0, source_end=4.0),
-            trimmer.TrimSegment(source_start=5.0, source_end=13.0, speed=8.0, mute_audio=True),
-        )
-    ).as_dict()
-
-    segments = parse_trim_timeline(timeline["segments"]).spans
-
-    assert segments[0].output_duration == 4.0
-    assert segments[1].output_start == 4.0
-    assert segments[1].output_duration == 1.0
-    assert segments[1].segment == trimmer.TrimSegment(
-        source_start=5.0,
-        source_end=13.0,
-        speed=8.0,
-        mute_audio=True,
-    )
-
-
-def test_parse_trim_timeline_rejects_invalid_entries() -> None:
-    with pytest.raises(ValidationError):
-        parse_trim_timeline([{"source_start": 4.0, "source_end": 2.0}])
-
-
 def test_pcm_audio_levels_chunks_peak_amplitude_across_channels() -> None:
     pcm = struct.pack("<hhhhhhhh", 0, 1000, -32768, 0, 100, 200, 3000, -4000)
 
@@ -221,7 +196,6 @@ def test_pcm_audio_levels_chunks_peak_amplitude_across_channels() -> None:
 
 
 def test_ffmpeg_trim_command_uses_concat_segments(tmp_path, monkeypatch) -> None:
-    from dataclasses import replace
 
     from vided.ffmpeg import probe_media
 
@@ -264,8 +238,8 @@ def test_ffmpeg_trim_command_uses_concat_segments(tmp_path, monkeypatch) -> None
         trimmer.TrimSegment(3, 7, speed=8, mute_audio=True),
     )
     plan = trimmer.plan_trim(Project.load(project))
-    plan = replace(plan, encoding=replace(plan.encoding, max_fps=30))
-    cmd = build_media_graph(plan.media_spec, plan.encoding).command(plan.project.paths.trimmed)
+    graph = build_media_graph(plan.media_spec, plan.encoding, fps_cap=30)
+    cmd = graph.command(plan.project.paths.trimmed)
     subprocess.run(cmd, check=True, capture_output=True)
     output_info = probe_media(plan.project.paths.trimmed)
     assert output_info.duration == pytest.approx(2.5, abs=0.12)
@@ -367,7 +341,7 @@ def test_trim_smart_compression_caps_high_fps(basic_project: BasicProject, monke
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
-    assert result.compression.candidate.max_fps == 30
+    assert result.compression.output_fps == 30
     assert "fps=fps=30" in graph
     assert cmd[cmd.index("-c:v") + 1] == "libx264"
     assert float(cmd[cmd.index("-b:a") + 1].removesuffix("k")) <= 128
@@ -771,7 +745,7 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
         compress="smart",
         settings=TrimSettings(speed_indicator=SpeedIndicatorSettings(enabled=True)),
     )
-    plan = replace(plan, encoding=EncodeSettings(video_tag="hvc1", max_fps=12))
+    plan = replace(plan, encoding=EncodeSettings(video_tag="hvc1"))
     monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
     protected = [
         basic_project.root / "project.json",
@@ -812,7 +786,6 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
     assert "trim=start=6:end=10,setpts=(PTS-STARTPTS)/2" in graph
     assert "volume=0" in graph
     assert "overlay=" in graph
-    assert "fps=fps=12" not in graph
     assert "-tag:v" not in samples[0]
     assert {path: path.read_bytes() for path in protected} == before
 

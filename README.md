@@ -411,7 +411,7 @@ smart compression because smart mode samples candidates automatically.
 H.264 is the default for compatibility. Use `--compression-priority size` when a
 smaller file matters more than broad playback support; this allows modern-codec
 candidates such as H.265. Use `--max-fps` only when you want to override the
-default 30fps cap.
+default 30fps cap; it requires `--compress smart`.
 
 ## Audio Presets
 

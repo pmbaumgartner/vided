@@ -66,10 +66,9 @@ class CompressionCandidate:
     audio_codec: str = "aac"
     pixel_format: str = "yuv420p"
     video_tag: str | None = None
-    max_fps: float | None = None
 
     def apply(self, settings: EncodeSettings) -> EncodeSettings:
-        """Replace every encode choice, including an inherited tag or FPS cap."""
+        """Replace every encode choice, including an inherited codec tag."""
         return replace(
             settings,
             video_codec=self.video_codec,
@@ -79,7 +78,6 @@ class CompressionCandidate:
             audio_codec=self.audio_codec,
             audio_bitrate=self.audio_bitrate,
             video_tag=self.video_tag,
-            max_fps=self.max_fps,
         )
 
 
@@ -104,19 +102,14 @@ def choose_smart_compression(
     *,
     sample_command: SampleCommandFactory,
     priority: CompressionPriority = "compatibility",
-    max_fps: float | None = None,
+    output_fps: float | None = None,
     full_duration: float | None = None,
     sample_dir: Path | None = None,
     sample_label: str = "smart",
     dry_run: bool = False,
 ) -> CompressionDecision:
     reference_size = _reference_size(reference, media_info)
-    candidates = smart_compression_candidates(
-        media_info,
-        settings,
-        priority=priority,
-        max_fps=max_fps,
-    )
+    candidates = smart_compression_candidates(media_info, settings, priority=priority)
     if dry_run:
         candidate = candidates[0]
         return CompressionDecision(
@@ -124,7 +117,7 @@ def choose_smart_compression(
             candidate=candidate,
             reference_size_bytes=reference_size,
             source_fps=media_info.fps,
-            output_fps=candidate.max_fps,
+            output_fps=output_fps,
             source_audio_bit_rate=media_info.audio_bit_rate,
             estimate=None,
         )
@@ -153,7 +146,7 @@ def choose_smart_compression(
                 candidate=candidate,
                 reference_size_bytes=reference_size,
                 source_fps=media_info.fps,
-                output_fps=candidate.max_fps,
+                output_fps=output_fps,
                 source_audio_bit_rate=media_info.audio_bit_rate,
                 estimate=estimate,
             )
@@ -194,17 +187,14 @@ def smart_compression_candidates(
     settings: EncodeSettings,
     *,
     priority: CompressionPriority,
-    max_fps: float | None,
 ) -> list[CompressionCandidate]:
     audio_bitrate = smart_audio_bitrate(media_info, settings)
-    fps_cap = smart_fps_cap(media_info, max_fps=max_fps)
     h264_balanced = CompressionCandidate(
         name="smart-h264-balanced",
         video_codec="libx264",
         crf=23,
         preset="slow",
         audio_bitrate=audio_bitrate,
-        max_fps=fps_cap,
     )
     h264_small = CompressionCandidate(
         name="smart-h264-small",
@@ -212,7 +202,6 @@ def smart_compression_candidates(
         crf=26,
         preset="slow",
         audio_bitrate=audio_bitrate,
-        max_fps=fps_cap,
     )
     if priority == "compatibility":
         return [h264_balanced, h264_small]
@@ -226,7 +215,6 @@ def smart_compression_candidates(
             preset="medium",
             audio_bitrate=audio_bitrate,
             video_tag="hvc1",
-            max_fps=fps_cap,
         ),
         CompressionCandidate(
             name="smart-hevc-small",
@@ -235,7 +223,6 @@ def smart_compression_candidates(
             preset="medium",
             audio_bitrate=audio_bitrate,
             video_tag="hvc1",
-            max_fps=fps_cap,
         ),
     ]
 

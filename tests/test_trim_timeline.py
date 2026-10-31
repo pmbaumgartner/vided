@@ -1,34 +1,21 @@
-import json
 import math
 
 import pytest
 
 from vided.errors import ValidationError
-from vided.trim_timeline import (
-    TrimSegment,
-    TrimTimeline,
-    parse_trim_timeline,
-    timeline_fingerprint,
-)
+from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 
 
-def test_precise_roundtrip():
+def test_long_fractional_speed_projects_precisely():
     timeline = TrimTimeline((TrimSegment(0, 3600, 1.23456789),))
-    restored = parse_trim_timeline(json.loads(json.dumps(timeline.as_dict()))["segments"])
-    assert restored == timeline
-    assert restored.output_duration == 3600 / 1.23456789
-    output = restored.project_point(3599)
+    assert timeline.output_duration == 3600 / 1.23456789
+    output = timeline.project_point(3599)
     assert output is not None
-    assert restored.inverse_point(output) == pytest.approx(3599)
-    assert timeline_fingerprint(restored) == timeline_fingerprint(timeline)
+    assert timeline.inverse_point(output) == pytest.approx(3599)
 
 
-def test_timeline_preserves_saved_decisions_and_derived_placements():
-    segments = [TrimSegment(2, 6), TrimSegment(8, 12, 2, True)]
-    timeline = TrimTimeline(tuple(segments))
-    saved = timeline.as_dict()
-    saved["segments"][1]["speed"] = 99
-    assert timeline.as_dict()["segments"][1]["speed"] == 2
+def test_timeline_places_segments_on_the_output():
+    timeline = TrimTimeline((TrimSegment(2, 6), TrimSegment(8, 12, 2, True)))
     span = timeline.spans[1]
     assert (span.output_start, span.output_end, span.mute_audio) == (4, 6, True)
     assert timeline.project_interval(0, 20) == (0, 6)
@@ -53,7 +40,6 @@ def test_interval_and_inverse_boundaries():
 @pytest.mark.parametrize(
     "raw",
     [
-        [],
         [{"source_start": math.nan, "source_end": 2}],
         [{"source_start": 0, "source_end": math.inf}],
         [{"source_start": -1, "source_end": 2}],
@@ -68,13 +54,13 @@ def test_interval_and_inverse_boundaries():
 )
 def test_invalid_mapping(raw):
     with pytest.raises(ValidationError):
-        parse_trim_timeline(raw)
+        TrimTimeline(tuple(TrimSegment(**item) for item in raw))
 
 
 def test_normalized_fingerprint():
-    assert timeline_fingerprint(
-        parse_trim_timeline([{"source_start": 0, "source_end": 2}])
-    ) == timeline_fingerprint(TrimTimeline((TrimSegment(0.0, 2.0),)))
+    assert timeline_fingerprint(TrimTimeline((TrimSegment(0, 2),))) == timeline_fingerprint(
+        TrimTimeline((TrimSegment(0.0, 2.0),))
+    )
 
 
 def test_empty_timeline_rejected():

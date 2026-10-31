@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 from bisect import bisect_right
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
-from typing import Any, Literal
+from typing import Literal
 
 from .errors import ValidationError
 
@@ -143,40 +142,13 @@ class TrimTimeline:
             return span.source_start + (t - span.output_start) * span.speed
         return None
 
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "segments": [
-                dict(
-                    source_start=s.source_start,
-                    source_end=s.source_end,
-                    speed=s.speed,
-                    mute_audio=s.mute_audio,
-                )
-                for s in self.segments
-            ]
-        }
-
 
 def _validate_point(t: float) -> None:
     if not math.isfinite(t):
         raise ValidationError("timeline point must be finite")
 
 
-def parse_trim_timeline(raw: Any) -> TrimTimeline:
-    if not isinstance(raw, list):
-        raise ValidationError("trim_timeline segments must be a list")
-    segments = []
-    for item in raw:
-        if not isinstance(item, Mapping):
-            raise ValidationError("trim_timeline segment must be an object")
-        try:
-            segments.append(TrimSegment(**item))
-        except TypeError as exc:
-            raise ValidationError(f"invalid trim_timeline segment: {exc}") from exc
-    return TrimTimeline(tuple(segments))
-
-
 def timeline_fingerprint(timeline: TrimTimeline) -> str:
-    normalized = timeline.as_dict()["segments"]
+    normalized = [asdict(segment) for segment in timeline.segments]
     canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode()).hexdigest()[:12]

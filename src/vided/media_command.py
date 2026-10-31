@@ -1,7 +1,8 @@
 """The one ffmpeg command behind every trim and render encode.
 
 Inputs are numbered in order: source, speed badge, overlay images, chapter metadata.
-Video runs trim → redactions → overlays → fps cap; audio runs trim → audio preset.
+Video runs trim → redactions → overlays → smart compression's fps cap; audio runs
+trim → audio preset.
 Untouched video is stream-copied unless encoding is forced; untouched audio keeps the
 configured codec ("copy" by default), and filtered audio is AAC.
 """
@@ -92,7 +93,11 @@ class MediaGraph:
 
 
 def build_media_graph(
-    spec: MediaSpec, encoding: EncodeSettings, *, chapters: Path | None = None
+    spec: MediaSpec,
+    encoding: EncodeSettings,
+    *,
+    fps_cap: float | None = None,
+    chapters: Path | None = None,
 ) -> MediaGraph:
     inputs: list[tuple[str, ...]] = [("-i", str(spec.source))]
     chains: list[str] = []
@@ -119,8 +124,8 @@ def build_media_graph(
             )
         )
         video = "vout"
-    if encoding.max_fps is not None:
-        chains.append(f"[{video}]fps=fps={ffmpeg_seconds(encoding.max_fps)}[voutfps]")
+    if fps_cap is not None:
+        chains.append(f"[{video}]fps=fps={ffmpeg_seconds(fps_cap)}[voutfps]")
         video = "voutfps"
     if spec.audio_filter is not None and audio is not None:
         chains.append(f"[{audio}]{spec.audio_filter}[aout]")

@@ -124,6 +124,10 @@ class OutputCliOptions:
         Parameter(help="Keep compressed output even if it is larger than the source."),
     ] = False
 
+    def __post_init__(self) -> None:
+        if self.max_fps is not None and self.compress != "smart":
+            raise ValidationError("--max-fps requires --compress smart")
+
 
 @dataclass(frozen=True)
 class TrimOutputCliOptions(OutputCliOptions):

@@ -381,8 +381,8 @@ samples do not publish media or update project metadata.
 Smart compression keeps native resolution, caps high-FPS recordings to 30fps by default,
 uses H.264 unless `--compression-priority size` is selected, and avoids increasing audio
 bitrate. It samples candidate encodes automatically before committing to the full render.
-The selected candidate replaces inherited codec-tag and FPS-cap settings, clearing unused ones. Use
-`--max-fps 24` for smaller review artifacts when motion smoothness matters less. Compressed
+The selected candidate replaces an inherited codec tag. Use `--max-fps 24` (smart
+compression only) for smaller review artifacts when motion smoothness matters less. Compressed
 outputs fail by default if the encoded file would be larger than its source; use `--allow-larger`
 only when a larger quality-focused output is intentional. Trim/render publish validated
 sibling candidates only after encoding (requested chapters included). Failed replacements

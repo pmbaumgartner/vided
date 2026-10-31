@@ -306,7 +306,7 @@ def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch, source) -
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
-    assert result.compression.candidate.max_fps == 30
+    assert result.compression.output_fps == 30
     assert "fps=fps=30" in graph
     assert cmd[cmd.index("-c:v") + 1] == "libx264"
     assert 0 < int(cmd[cmd.index("-b:a") + 1].removesuffix("k")) <= 128
@@ -644,9 +644,9 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
     _write_render_overlays(project)
     cfg = read_json(project / "project.json")
-    cfg["render"].update(video_tag="hvc1", max_fps=12)
+    cfg["render"].update(video_tag="hvc1")
     write_json(project / "project.json", cfg)
-    _capture_command(monkeypatch)
+    _capture_command(monkeypatch, fps=60.0)
     assets = [project / "work/overlays/01.png", project / "work/overlays/02.png"]
 
     def prepare(*args, **kwargs):
@@ -678,6 +678,7 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
         graph = filtergraph_from(command)
         assert "overlay=" in graph and "boxblur=" in graph
         assert "loudnorm=I=-18" in graph and "acompressor=" in graph
+        assert "fps=fps=30" in graph
         maps = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "-map"]
         assert len(maps) == 2 and all(label in graph for label in maps)
         for option, value in {
@@ -691,7 +692,6 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, mon
     assert samples[0][samples[0].index("-t") + 1] == "0.5"
     graph = filtergraph_from(samples[0])
     assert "-tag:v" not in samples[0]
-    assert "fps=fps=12" not in graph
     assert samples[0].index("-ss") > samples[0].index("-filter_complex")
     if source == "original":
         assert "trim=start=5:end=13" in graph

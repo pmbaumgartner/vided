@@ -65,7 +65,6 @@ def test_saved_settings_load_back_unchanged(tmp_path, monkeypatch) -> None:
         (("frames", "interval_seconds"), 0),
         (("frames", "interval_seconds"), float("nan")),
         (("frames", "thumbnail_width"), 0),
-        (("render", "max_fps"), 0),
         (("trim_timeline",), {"segments": []}),
         (("trim_timeline",), "invalid"),
     ],
