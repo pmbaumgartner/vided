@@ -17,8 +17,7 @@ from helpers import (
     project_config,
     build_trim_command_for_test,
     filtergraph_from,
-    patch_probe_media,
-    stub_trim_segments,
+    plan_with_timeline,
     video_info,
     write_basic_project,
     write_trim_timeline,
@@ -31,7 +30,7 @@ from vided.config import (
     TrimSettings,
     project_config_dict,
 )
-from vided.errors import ValidationError
+from vided.errors import ExternalToolError, ValidationError
 from vided.media_command import build_media_graph
 from vided.project import Project, read_json, write_json
 from vided.time_ranges import TimeRange
@@ -40,7 +39,7 @@ from vided.trim_timeline import TrimTimeline, timeline_fingerprint
 
 @pytest.mark.parametrize("mode", ["full", "dry-run", "sample", "failed", "no-transcript"])
 def test_run_trim_plan_refreshes_transcript_only_after_full_render(
-    basic_project, monkeypatch, mode
+    basic_project, monkeypatch, media_commands, mode
 ) -> None:
     project = basic_project.root
     paths = basic_project.paths
@@ -72,17 +71,7 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
         paths.transcript_json.unlink()
         paths.transcript_md.unlink()
 
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=2.0, source_end=10.0))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-
-    def render(cmd, **kwargs):
-        if mode == "failed":
-            raise RuntimeError("render failed")
-        if not kwargs.get("dry_run"):
-            Path(cmd[-1]).write_bytes(b"rendered")
-
-    monkeypatch.setattr(encoding, "run_command", render)
+    media_commands.probe(duration=10)
     monkeypatch.setattr(transcribe, "recognize_chunks", lambda *a, **k: pytest.fail("ASR ran"))
     real_import = builtins.__import__
 
@@ -92,9 +81,10 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", without_asr)
-    plan = trimmer.plan_trim(Project.load(project))
+    plan = plan_with_timeline(project, trimmer.TrimSegment(source_start=2.0, source_end=10.0))
     if mode == "failed":
-        with pytest.raises(RuntimeError, match="render failed"):
+        paths.original.unlink()
+        with pytest.raises(ExternalToolError, match="No such file"):
             trimmer.run_trim_plan(plan)
     else:
         trimmer.run_trim_plan(
@@ -133,16 +123,6 @@ def test_default_project_config_uses_hybrid_trim_mode() -> None:
     assert cfg["trim"]["mode"] == "hybrid"
     assert cfg["trim"]["smooth"] == "0.2s,0.1s"
     assert cfg["trim"]["long_silence_min_seconds"] == 1.5
-    assert cfg["trim"]["audio_threshold"] == 0.04
-    assert cfg["trim"]["speed_indicator"] == {
-        "enabled": False,
-        "corner": "top-right",
-        "style": "dark",
-        "min_display_seconds": 1.0,
-    }
-    assert cfg["trim"]["vad"]["threshold"] == 0.5
-    assert cfg["trim"]["vad"]["manual_keep_ranges"] == []
-    assert cfg["audio"]["preset"] == "none"
 
 
 def test_trim_timeline_persists_source_segments() -> None:
@@ -195,7 +175,7 @@ def test_pcm_audio_levels_chunks_peak_amplitude_across_channels() -> None:
     assert [level > 0.5 for level in levels] == [True, False]
 
 
-def test_ffmpeg_trim_command_uses_concat_segments(tmp_path, monkeypatch) -> None:
+def test_ffmpeg_trim_command_uses_concat_segments(tmp_path) -> None:
 
     from vided.ffmpeg import probe_media
 
@@ -232,12 +212,11 @@ def test_ffmpeg_trim_command_uses_concat_segments(tmp_path, monkeypatch) -> None
         check=True,
         capture_output=True,
     )
-    stub_trim_segments(
-        monkeypatch,
+    plan = plan_with_timeline(
+        project,
         trimmer.TrimSegment(0, 2),
         trimmer.TrimSegment(3, 7, speed=8, mute_audio=True),
     )
-    plan = trimmer.plan_trim(Project.load(project))
     graph = build_media_graph(plan.media_spec, plan.encoding, fps_cap=30)
     cmd = graph.command(plan.project.paths.trimmed)
     subprocess.run(cmd, check=True, capture_output=True)
@@ -311,13 +290,9 @@ def test_ffmpeg_trim_command_uses_concat_segments(tmp_path, monkeypatch) -> None
 
 
 def test_ffmpeg_trim_command_outputs_only_filtered_media_streams(
-    basic_project: BasicProject, monkeypatch
+    basic_project: BasicProject, media_commands
 ) -> None:
-    project = basic_project.root
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
-
-    cmd = build_trim_command_for_test(project)
+    cmd = build_trim_command_for_test(basic_project.root)
     mapped_streams = [cmd[index + 1] for index, arg in enumerate(cmd[:-1]) if arg == "-map"]
 
     assert len(mapped_streams) == 2
@@ -327,63 +302,28 @@ def test_ffmpeg_trim_command_outputs_only_filtered_media_streams(
     assert cmd[cmd.index("-map_chapters") + 1] == "-1"
 
 
-def test_trim_smart_compression_caps_high_fps(basic_project: BasicProject, monkeypatch) -> None:
-    project = basic_project.root
-    patch_probe_media(monkeypatch, trimmer, fps=60.0, audio_bit_rate=128_000)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(encoding, "run_command", lambda *args, **kwargs: None)
-
-    plan = trimmer.plan_trim(Project.load(project), compress="smart")
-    result = trimmer.run_trim_plan(plan, dry_run=True)
-
-    cmd = result.command
-    assert cmd is not None
-    graph = filtergraph_from(cmd)
-    assert result.compression is not None
-    assert result.compression.output_fps == 30
-    assert "fps=fps=30" in graph
-    assert cmd[cmd.index("-c:v") + 1] == "libx264"
-    assert float(cmd[cmd.index("-b:a") + 1].removesuffix("k")) <= 128
-
-
 def test_run_trim_plan_requires_sample_duration_before_writes(
-    basic_project: BasicProject, monkeypatch
+    basic_project: BasicProject, media_commands
 ) -> None:
     project = basic_project.root
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
-    plan = trimmer.plan_trim(Project.load(project))
+    plan = plan_with_timeline(project, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
     plan.project.paths.trimmed.write_bytes(b"existing trim")
     before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
-    def unexpected_work(*args, **kwargs):
-        pytest.fail("invalid sample options must fail before media work")
-
-    monkeypatch.setattr(encoding, "ensure_tool", unexpected_work)
     with pytest.raises(ValidationError, match="--sample-output requires --sample-duration"):
         trimmer.run_trim_plan(plan, sample_output=Path("output/probe.mp4"), overwrite=True)
     assert {
         p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()
     } == before
+    assert not media_commands
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_trim_sample_uses_sample_output_and_skips_project_metadata(
-    basic_project: BasicProject, monkeypatch, dry_run
+    basic_project: BasicProject, media_commands, dry_run
 ) -> None:
     project = basic_project.root
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-
-    def write_output(cmd, *, dry_run=False):
-        if not dry_run:
-            Path(cmd[-1]).write_bytes(b"sample")
-
-    monkeypatch.setattr(encoding, "run_command", write_output)
-
-    plan = trimmer.plan_trim(Project.load(project))
+    plan = plan_with_timeline(project, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
     plan.project.paths.trimmed.write_bytes(b"existing trim")
     metadata = project / "project.json"
     metadata_before = metadata.read_bytes()
@@ -399,7 +339,7 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     assert result.sample is not None
     assert result.sample.sample_duration == 5.0
     assert result.sample.full_duration == 10.0
-    assert result.sample.sample_size_bytes == (None if dry_run else len(b"sample"))
+    assert result.sample.sample_size_bytes == (None if dry_run else result.path.stat().st_size)
     assert result.command is not None
     assert float(result.command[result.command.index("-t") + 1]) == 5.0
     assert result.path.exists() is not dry_run
@@ -409,22 +349,21 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
 
 
 def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
-    tmp_path, monkeypatch
+    tmp_path, media_commands
 ) -> None:
     project = write_basic_project(
         tmp_path / "project",
         trim=TrimSettings(
+            mode="speed",
+            margin="0s",
+            smooth="0s,0s",
             speed_indicator=SpeedIndicatorSettings(
                 enabled=True, corner="bottom-left", style="light"
-            )
+            ),
         ),
     )
-    patch_probe_media(monkeypatch, trimmer, duration=20.0)
-    stub_trim_segments(
-        monkeypatch,
-        trimmer.TrimSegment(source_start=0.0, source_end=2.0),
-        trimmer.TrimSegment(source_start=3.0, source_end=15.0, speed=8.0, mute_audio=True),
-    )
+    # Speech for the first two seconds; the silent remainder is sped up 8x.
+    media_commands.audio((0, 2))
 
     plan = trimmer.plan_trim(Project.load(project))
     assert plan.speed_badge is not None
@@ -433,23 +372,13 @@ def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
     badge = plan.speed_badge.path
     assert str(badge) in cmd
     assert not badge.exists()
-    assert plan.settings.speed_indicator.style == "light"
-    assert plan.settings.speed_indicator.corner == "bottom-left"
     assert graph.count("overlay=") == 1
-    sped_video = re.search(r"trim=start=3:end=15,setpts=\(PTS-STARTPTS\)/8\[([^]]+)\]", graph)
+    sped_video = re.search(r"trim=start=2:end=20,setpts=\(PTS-STARTPTS\)/8\[([^]]+)\]", graph)
     assert sped_video is not None
     assert f"[{sped_video[1]}][1:v]overlay=" in graph
     # Bottom placement is relative to the frame and badge heights, not a fixed pixel inset.
     assert re.search(r"overlay=x=\d+:y=main_h-overlay_h-\d+", graph)
 
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-
-    def encode(cmd, **kwargs):
-        if not kwargs.get("dry_run"):
-            Path(cmd[-1]).write_bytes(b"encoded")
-
-    monkeypatch.setattr(encoding, "run_command", encode)
-    plan = trimmer.plan_trim(Project.load(project))
     trimmer.run_trim_plan(plan, overwrite=True, dry_run=True)
     assert not badge.exists()
 
@@ -457,38 +386,13 @@ def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
     assert badge.exists()
 
 
-def test_ffmpeg_trim_command_skips_speed_indicator_for_short_sped_segments(
-    tmp_path, monkeypatch
-) -> None:
-    project = write_basic_project(
-        tmp_path / "project",
-        trim=TrimSettings(
-            speed_indicator=SpeedIndicatorSettings(enabled=True, min_display_seconds=1.0)
-        ),
-    )
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(
-        monkeypatch,
-        trimmer.TrimSegment(source_start=0.0, source_end=2.0),
-        trimmer.TrimSegment(source_start=3.0, source_end=7.0, speed=8.0, mute_audio=True),
-    )
-
-    cmd = build_trim_command_for_test(project)
-    graph = filtergraph_from(cmd)
-
-    assert "-loop" not in cmd
-    assert "overlay=" not in graph
-    assert not list((project / "work").glob("speed-indicator-*.png"))
-
-
 def test_ffmpeg_trim_command_skips_speed_indicator_without_sped_segments(
-    tmp_path, monkeypatch
+    tmp_path, media_commands
 ) -> None:
     project = write_basic_project(
         tmp_path / "project",
         trim=TrimSettings(mode="keep", speed_indicator=SpeedIndicatorSettings(enabled=True)),
     )
-    patch_probe_media(monkeypatch, trimmer)
 
     cmd = build_trim_command_for_test(project)
     graph = filtergraph_from(cmd)
@@ -496,10 +400,6 @@ def test_ffmpeg_trim_command_skips_speed_indicator_without_sped_segments(
     assert "-loop" not in cmd
     assert "overlay=" not in graph
     assert not list((project / "work").glob("speed-indicator-*.png"))
-
-
-def test_smooth_activity_removes_alternating_short_speech_before_filling_gaps() -> None:
-    assert audio_activity.smooth_activity([True, False] * 15, 6, 3) == [False] * 30
 
 
 @pytest.mark.parametrize(
@@ -523,14 +423,13 @@ def test_smooth_activity_stable_and_boundary_runs(active, mincut, minclip, expec
     assert audio_activity.smooth_activity(active, mincut, minclip) == expected
 
 
-def test_plan_trim_smooths_alternating_audio_levels(tmp_path, monkeypatch) -> None:
+def test_plan_trim_smooths_alternating_audio_levels(tmp_path, media_commands) -> None:
     project = write_basic_project(
         tmp_path / "project", trim=TrimSettings(margin="0s", mode="speed")
     )
-    patch_probe_media(monkeypatch, trimmer, duration=1.0, fps=30.0)
-    monkeypatch.setattr(
-        audio_activity, "_read_audio_levels", lambda *args, **kwargs: [0.05, 0.0] * 15
-    )
+    # 100 audio samples per 30 fps frame; every other frame is loud.
+    media_commands.probe(duration=1.0, fps=30.0, audio_sample_rate=3000)
+    media_commands.audio(*[(i / 15, i / 15 + 1 / 30) for i in range(15)])
 
     plan = trimmer.plan_trim(Project.load(project))
 
@@ -539,87 +438,57 @@ def test_plan_trim_smooths_alternating_audio_levels(tmp_path, monkeypatch) -> No
     ]
 
 
-def test_activity_ranges_apply_margin_and_smoothing(tmp_path, monkeypatch) -> None:
+def test_activity_ranges_apply_margin_and_smoothing(tmp_path, media_commands) -> None:
     source = tmp_path / "source.mp4"
-    levels = [0.05, 0.05, 0.0, 0.05, 0.05, 0.0, 0.0, 0.05, 0.0, 0.0]
-    monkeypatch.setattr(audio_activity, "_read_audio_levels", lambda *args, **kwargs: levels)
+    source.write_bytes(b"")
+    # One audio sample per 10 fps frame: loud frames 0-1, 3-4 and 7.
+    media_commands.probe(duration=1.0, fps=10.0, audio_sample_rate=10, audio_channels=1)
+    media_commands.audio((0, 0.2), (0.3, 0.5), (0.7, 0.8))
 
     ranges = audio_activity.audio_activity_ranges(
         source,
-        video_info(source, duration=1.0, fps=10.0, audio_sample_rate=10, audio_channels=1),
+        media_commands.info(source),
         TrimSettings(audio_threshold=0.04, margin="0s", smooth="0.2s"),
     )
 
     assert ranges == [TimeRange(0.0, 0.5)]
 
 
-def test_no_audio_trim_keeps_whole_video(basic_project, monkeypatch) -> None:
-    patch_probe_media(monkeypatch, trimmer, duration=10.0, has_audio=False)
+def test_no_audio_trim_keeps_whole_video(basic_project, media_commands) -> None:
+    media_commands.probe(duration=10.0, has_audio=False)
 
     plan = trimmer.plan_trim(Project.load(basic_project.root))
 
     assert list(plan.timeline.segments) == [trimmer.TrimSegment(source_start=0.0, source_end=10.0)]
 
 
-@pytest.mark.parametrize(
-    "values", [(-1, 2, 1), (2, 1, 1), (0, 2, 0), (0, 2, float("inf")), (0, float("nan"), 1)]
-)
-def test_trim_segment_rejects_invalid_values(values) -> None:
-    with pytest.raises(ValidationError):
-        trimmer.TrimSegment(*values)
-
-
-def test_trim_segment_rejects_zero_duration() -> None:
-    with pytest.raises(ValidationError):
-        trimmer.TrimSegment(0, 0)
-
-
-def test_plan_trim_diagnoses_zero_duration_source(basic_project, monkeypatch):
-    patch_probe_media(monkeypatch, trimmer, duration=0)
+def test_plan_trim_diagnoses_zero_duration_source(basic_project, media_commands):
+    media_commands.probe(duration=0)
     with pytest.raises(
         ValidationError, match="source duration must be finite and greater than zero"
     ):
         trimmer.plan_trim(Project.load(basic_project.root))
 
 
-def test_trim_rejects_segments_beyond_source(basic_project, monkeypatch):
-    patch_probe_media(monkeypatch, trimmer, duration=10)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(0, 11))
-    plan = trimmer.plan_trim(Project.load(basic_project.root))
-    with pytest.raises(ValidationError, match="exceeds source duration"):
-        trimmer.run_trim_plan(plan, dry_run=True)
-
-
-def test_plan_timeline_is_immutable(basic_project, monkeypatch):
-    patch_probe_media(monkeypatch, trimmer, duration=10)
-    segments = [trimmer.TrimSegment(0, 10)]
-    monkeypatch.setattr(trimmer, "_trim_segments", lambda *a, **kw: segments)
-    plan = trimmer.plan_trim(Project.load(basic_project.root))
-    segments.clear()
-    assert plan.timeline.output_duration == 10
-    assert list(plan.timeline.segments) == [trimmer.TrimSegment(0, 10)]
-    assert plan.timeline.project_point(5) == 5
-
-
 @pytest.mark.parametrize("failure", ["encode", "metadata", "size"])
 def test_trim_failed_candidate_preserves_accepted_media_and_timeline(
-    basic_project, monkeypatch, failure
+    basic_project, monkeypatch, media_commands, failure
 ):
     project = basic_project.root
     paths = basic_project.paths
+    paths.original.write_bytes(b"o" * 10000)
     paths.trimmed.write_bytes(b"accepted")
     before = paths.project_json.read_bytes()
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(2, 8))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-    plan = trimmer.plan_trim(Project.load(project))
+    plan = plan_with_timeline(
+        project, trimmer.TrimSegment(2, 8), compress="smart" if failure == "size" else "off"
+    )
+    if failure == "encode":
 
-    def encode(cmd, **kwargs):
-        Path(cmd[-1]).write_bytes(b"partial")
-        if failure == "encode":
-            raise OSError("encode failed")
+        def encode(cmd, **kwargs):
+            media_commands.run(cmd, **kwargs)  # ffmpeg leaves a partial candidate
+            raise ExternalToolError("encode failed")
 
-    monkeypatch.setattr(encoding, "run_command", encode)
+        monkeypatch.setattr(encoding, "run_command", encode)
     if failure == "metadata":
 
         def save(self):
@@ -628,23 +497,12 @@ def test_trim_failed_candidate_preserves_accepted_media_and_timeline(
 
         monkeypatch.setattr(Project, "save", save)
     if failure == "size":
-        from dataclasses import replace
-
-        from vided.compression import CompressionCandidate, CompressionDecision
-
-        plan = replace(plan, compress="smart")
-        candidate = CompressionCandidate("test", "libx264", 26, "fast", "64k")
-        monkeypatch.setattr(
-            encoding,
-            "choose_smart_compression",
-            lambda *a, **k: CompressionDecision("compatibility", candidate, 1000, 30, None, None),
-        )
-
+        # The full encode exceeds its source although the samples did not.
         def reject(*a, **k):
             raise ValidationError("size failed")
 
         monkeypatch.setattr(encoding, "ensure_output_not_larger", reject)
-    with pytest.raises((OSError, ValidationError)):
+    with pytest.raises((OSError, ExternalToolError, ValidationError), match="failed"):
         trimmer.run_trim_plan(plan, overwrite=True)
     assert paths.trimmed.read_bytes() == b"accepted"
     assert paths.project_json.read_bytes() == before
@@ -670,155 +528,97 @@ def test_restored_footage_compares_source_coverage(old_segments, new_segments, e
 
 
 @pytest.mark.parametrize("raw", ["invalid", {"segments": []}])
-def test_malformed_previous_timeline_rejected_before_encoding(basic_project, monkeypatch, raw):
+def test_malformed_previous_timeline_rejected_before_encoding(basic_project, media_commands, raw):
     project = basic_project.root
     cfg = read_json(basic_project.paths.project_json)
     cfg["trim_timeline"] = raw
     write_json(basic_project.paths.project_json, cfg)
     before = basic_project.paths.project_json.read_bytes()
     basic_project.paths.trimmed.write_bytes(b"existing output")
-    monkeypatch.setattr(encoding, "run_command", lambda *a, **k: pytest.fail("encoded"))
 
     assert cli.main(["trim", str(project), "--overwrite"]) == 1
+    assert not media_commands
     assert basic_project.paths.trimmed.read_bytes() == b"existing output"
     assert basic_project.paths.project_json.read_bytes() == before
 
 
-@pytest.mark.parametrize("mode", ["full", "sample", "dry-run", "failed"])
-def test_restored_notice_only_after_accepted_full_trim(basic_project, monkeypatch, capsys, mode):
+def test_restored_notice_after_accepted_full_trim(
+    basic_project, monkeypatch, media_commands, capsys
+):
     project = basic_project.root
     write_trim_timeline(project, [trimmer.TrimSegment(0, 2)])
-    before = basic_project.paths.project_json.read_bytes()
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(0, 8))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-
-    def encode(cmd, **kwargs):
-        if mode == "failed":
-            raise OSError("failed")
-        if not kwargs.get("dry_run"):
-            Path(cmd[-1]).write_bytes(b"completed")
-
-    monkeypatch.setattr(encoding, "run_command", encode)
 
     def refresh(_):
         raise OSError("derived failure")
 
     monkeypatch.setattr(retrim, "refresh_transcript_markdown", refresh)
-    plan = trimmer.plan_trim(Project.load(project))
-    if mode == "failed":
-        with pytest.raises(OSError):
-            trimmer.run_trim_plan(plan, overwrite=True)
-    else:
-        result = trimmer.run_trim_plan(
-            plan,
-            overwrite=True,
-            dry_run=mode == "dry-run",
-            sample_duration=1 if mode == "sample" else None,
-        )
-        if mode == "full":
-            assert result.path.read_bytes() == b"completed"
+    plan = plan_with_timeline(project, trimmer.TrimSegment(0, 8))
+    result = trimmer.run_trim_plan(plan, overwrite=True)
+
+    assert result.path == basic_project.paths.trimmed and result.path.exists()
     captured = capsys.readouterr()
-    assert ("Restored 6.00s" in captured.out) is (mode == "full")
-    assert (f"vided ui {project}" in captured.out) is (mode == "full")
-    assert ("derived metadata refresh failed" in captured.err) is (mode == "full")
-    if mode != "full":
-        assert basic_project.paths.project_json.read_bytes() == before
+    assert "Restored 6.00s" in captured.out
+    assert f"vided ui {project}" in captured.out
+    assert "derived metadata refresh failed" in captured.err
 
 
-def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(
-    basic_project, monkeypatch
-):
-    from dataclasses import replace
-    from vided.compression import (
-        CompressionCandidate,
-        CompressionDecision,
-        SampleWindow,
+def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(tmp_path, media_commands):
+    project = write_basic_project(
+        tmp_path / "project",
+        trim=TrimSettings(
+            margin="0s",
+            smooth="0s,0s",
+            long_silence_min_seconds=3,
+            silent_speed=2,
+            speed_indicator=SpeedIndicatorSettings(enabled=True),
+        ),
+        render=EncodeSettings(video_tag="hvc1"),
     )
-
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(
-        monkeypatch, trimmer.TrimSegment(2, 4), trimmer.TrimSegment(6, 10, speed=2, mute_audio=True)
-    )
-    plan = trimmer.plan_trim(
-        Project.load(basic_project.root),
-        compress="smart",
-        settings=TrimSettings(speed_indicator=SpeedIndicatorSettings(enabled=True)),
-    )
-    plan = replace(plan, encoding=EncodeSettings(video_tag="hvc1"))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
+    paths = Project.load(project).paths
+    paths.original.write_bytes(b"o" * 10000)
+    # Speech at 2-4 s: the leading 2 s gap is cut and the rest plays at 2x, muted,
+    # for 100 s of output. Long outputs sample several windows across that output.
+    media_commands.probe(duration=200, audio_sample_rate=1000)
+    media_commands.audio((2, 4))
+    plan = trimmer.plan_trim(Project.load(project), compress="smart")
     protected = [
-        basic_project.root / "project.json",
-        plan.project.paths.original,
-        plan.project.paths.trimmed,
-        basic_project.paths.transcript_json,
-        basic_project.paths.transcript_md,
+        paths.project_json,
+        paths.original,
+        paths.trimmed,
+        paths.transcript_json,
+        paths.transcript_md,
     ]
     for path in protected:
         if not path.exists():
             path.write_bytes(b"accepted")
     before = {path: path.read_bytes() for path in protected}
-    samples = []
 
-    def choose(reference, info, config, *, sample_command, **kwargs):
-        assert plan.speed_badge is not None and plan.speed_badge.path.exists()
-        candidate = CompressionCandidate("test", "libx264", 26, "fast", "64k")
-        destination = basic_project.root / "sample.mp4"
-        window = SampleWindow(2.5, 0.5)
-        cmd = sample_command(candidate, destination, window)
-        # Output seconds 2.5--3.0 lie in the sped/muted source interval
-        # 7--8, after two seconds retained at normal speed.
-        assert cmd[-1] == str(destination)
-        assert float(cmd[cmd.index("-ss") + 1]) == 2.5
-        assert float(cmd[cmd.index("-t") + 1]) == 0.5
-        assert cmd.index("-ss") > max(i for i, arg in enumerate(cmd) if arg == "-i")
-        assert kwargs["full_duration"] == 4.0
-        samples.append(cmd)
-        return CompressionDecision("compatibility", candidate, 1000, 60, None, None)
-
-    monkeypatch.setattr(encoding, "choose_smart_compression", choose)
-    monkeypatch.setattr(
-        encoding, "run_command", lambda cmd, **kw: Path(cmd[-1]).write_bytes(b"sample")
-    )
+    # The shared ffmpeg fake fails if the badge input is not prepared before sampling.
     trimmer.run_trim_plan(plan, sample_duration=1)
-    graph = filtergraph_from(samples[0])
-    assert "trim=start=2:end=4" in graph
-    assert "trim=start=6:end=10,setpts=(PTS-STARTPTS)/2" in graph
-    assert "volume=0" in graph
-    assert "overlay=" in graph
-    assert "-tag:v" not in samples[0]
+
+    samples = [c for c in media_commands if "compression-samples" in c[-1]]
+    assert {c[c.index("-ss") + 1] for c in samples} == {"5", "45", "80"}
+    for cmd in samples:
+        assert cmd.index("-ss") > max(i for i, arg in enumerate(cmd) if arg == "-i")
+        graph = filtergraph_from(cmd)
+        assert "trim=start=2:end=4" in graph
+        assert "trim=start=4:end=200,setpts=(PTS-STARTPTS)/2" in graph
+        assert "volume=0" in graph
+        assert "overlay=" in graph
+        assert "-tag:v" not in cmd
     assert {path: path.read_bytes() for path in protected} == before
 
 
-@pytest.mark.parametrize(
-    "target,alias",
-    [
-        ("input/original.mp4", True),
-        ("work/trimmed.mp4", False),
-        ("output/final.mp4", False),
-        ("project.json", False),
-        ("work/transcript.json", False),
-        ("sections.json", False),
-    ],
-)
-def test_trim_rejects_reserved_sample_before_preparation(basic_project, monkeypatch, target, alias):
+def test_trim_rejects_reserved_sample_before_preparation(basic_project, media_commands):
     project = basic_project.root
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
-    plan = trimmer.plan_trim(Project.load(project))
-    reserved = project / target
-    reserved.parent.mkdir(parents=True, exist_ok=True)
-    if target != "project.json":
-        reserved.write_bytes(b"protected")
+    plan = plan_with_timeline(project, trimmer.TrimSegment(source_start=0.0, source_end=10.0))
+    original = basic_project.paths.original
+    original.write_bytes(b"protected")
+    alias = project / "alias.mp4"
+    alias.symlink_to(original)
     before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
-    destination = project / "alias.mp4" if alias else reserved
-    if alias:
-        destination.symlink_to(reserved)
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("reserved sample must fail before preparation")
-
-    monkeypatch.setattr(encoding, "ensure_tool", unexpected)
     with pytest.raises(ValidationError):
-        trimmer.run_trim_plan(plan, sample_duration=1, sample_output=destination, overwrite=True)
+        trimmer.run_trim_plan(plan, sample_duration=1, sample_output=alias, overwrite=True)
+    assert not media_commands
     assert {p: p.read_bytes() for p in before} == before

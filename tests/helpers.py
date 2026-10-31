@@ -5,13 +5,12 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-import vided.trimmer as trimmer_module
 from vided.config import ProjectConfig, TrimSettings, project_config_dict
 from vided.ffmpeg import VideoInfo
 from vided.project import Project, ProjectPaths, write_json
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 from vided.media_command import build_media_graph
-from vided.trimmer import plan_trim
+from vided.trimmer import TrimPlan, plan_trim
 
 
 @dataclass(frozen=True)
@@ -93,26 +92,21 @@ def write_existing_frame_state(
     return p.frames_json
 
 
-def stub_trim_segments(monkeypatch: Any, *segments: TrimSegment) -> None:
-    monkeypatch.setattr(
-        trimmer_module,
-        "_trim_segments",
-        lambda *args, **kwargs: list(segments),
-    )
+def plan_with_timeline(
+    project: Path,
+    *segments: TrimSegment,
+    settings: TrimSettings | None = None,
+    **plan_options: Any,
+) -> TrimPlan:
+    """Plan a trim of `project` that keeps exactly `segments`.
 
-
-def patch_probe_media(monkeypatch, module, **video_info_kwargs: Any) -> None:
-    if module.__name__ in {"vided.render", "vided.trimmer"}:
-        import vided.encoding as encoding
-
-        monkeypatch.setattr(
-            encoding, "probe_media", lambda path: video_info(path, **video_info_kwargs)
-        )
-    monkeypatch.setattr(
-        module,
-        "probe_media",
-        lambda path: video_info(path, **video_info_kwargs),
-    )
+    Planning runs in keep mode, so no detection runs and no speed badge is planned;
+    to test badges, drive real detection with `media_commands.audio(...)` instead.
+    """
+    loaded = Project.load(project)
+    keep = replace(settings or loaded.config.trim, mode="keep")
+    plan = plan_trim(loaded, settings=keep, **plan_options)
+    return replace(plan, timeline=TrimTimeline(segments))
 
 
 def filtergraph_from(cmd: Sequence[str]) -> str:
@@ -130,31 +124,6 @@ def build_trim_command_for_test(
         Project.load(project), settings=settings, allow_vad_detection=allow_vad_detection
     )
     return build_media_graph(plan.media_spec, plan.encoding).command(plan.project.paths.trimmed)
-
-
-@dataclass(frozen=True)
-class CommandCall:
-    command: list[str]
-    dry_run: bool
-
-
-def capture_media_commands(monkeypatch: Any, module: Any = None) -> list[CommandCall]:
-    """Record ffmpeg commands (trim/render encodes by default), writing placeholder media."""
-    import vided.encoding as encoding
-
-    module = module or encoding
-    calls: list[CommandCall] = []
-    monkeypatch.setattr(module, "ensure_tool", lambda _: "ffmpeg")
-
-    def run_command(command: list[str], *, dry_run: bool = False) -> None:
-        calls.append(CommandCall(command=list(command), dry_run=dry_run))
-        if not dry_run:
-            output = Path(command[-1])
-            output.parent.mkdir(parents=True, exist_ok=True)
-            output.write_bytes(b"media")
-
-    monkeypatch.setattr(module, "run_command", run_command)
-    return calls
 
 
 def write_trim_timeline(project: Path, segments: Sequence[TrimSegment]) -> None:

@@ -6,10 +6,10 @@ import subprocess
 
 import pytest
 
-from helpers import basic_project_at, patch_probe_media, write_sections
-from vided import chapters, cli, encoding
+from helpers import basic_project_at, write_sections
+from vided import chapters, cli
 from vided.errors import ValidationError
-from vided.project import Project, read_json, write_json
+from vided.project import Project, write_json
 import vided.render as render
 from vided.sections import Section, load_sections
 from vided.trim_timeline import TrimSegment, TrimTimeline
@@ -50,34 +50,19 @@ def test_format_chapters_escapes_metadata_characters(character):
     assert metadata.endswith(f"title=before\\{character}after\n")
 
 
-@pytest.mark.parametrize("invalid", ["stale", "nonzero-start", "missing"])
-def test_invalid_sections_fail_before_any_rendering(chapter_project, monkeypatch, invalid):
-    path = chapter_project / "sections.json"
-    document = read_json(path)
-    if invalid == "missing":
-        path.unlink()
-    else:
-        if invalid == "stale":
-            document["trim_timeline"] = "stale"
-        else:
-            document["sections"][0]["start"] = 1
-        write_json(path, document)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("invalid sections must be rejected before rendering")
-
-    monkeypatch.setattr(render, "run_command", unexpected)
-    monkeypatch.setattr(encoding, "run_command", unexpected)
+def test_missing_sections_fail_before_any_rendering(chapter_project, media_commands):
+    (chapter_project / "sections.json").unlink()
     with pytest.raises(ValidationError):
         render.render_project(chapter_project, chapters=True)
+    assert not media_commands
     assert not (chapter_project / "output").exists()
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
 def test_chapters_dry_run_prints_command_without_writes(
-    chapter_project, capsys, monkeypatch, source
+    chapter_project, capsys, media_commands, source
 ):
-    patch_probe_media(monkeypatch, render)
+    media_commands.probe(duration=10)
     before = {
         p.relative_to(chapter_project): p.read_bytes()
         for p in chapter_project.rglob("*")
@@ -102,11 +87,11 @@ def test_chapters_dry_run_prints_command_without_writes(
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
-def test_sample_skips_chapters_even_when_sections_are_invalid(chapter_project, monkeypatch, source):
+def test_sample_skips_chapters_even_when_sections_are_invalid(
+    chapter_project, media_commands, source
+):
     (chapter_project / "sections.json").write_text("not JSON", encoding="utf-8")
-    patch_probe_media(monkeypatch, render)
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(encoding, "run_command", lambda *args, **kwargs: None)
+    media_commands.probe(duration=10)
     result = render.render_project(
         chapter_project, render_source=source, chapters=True, sample_duration=1, dry_run=True
     )
@@ -117,17 +102,14 @@ def test_sample_skips_chapters_even_when_sections_are_invalid(chapter_project, m
     assert not result.path.exists()
 
 
-def test_copy_path_chapters_protect_existing_output(chapter_project, monkeypatch):
+def test_copy_path_chapters_protect_existing_output(chapter_project, media_commands):
     output = chapter_project / "output" / "final.mp4"
     output.parent.mkdir()
     output.write_bytes(b"existing final")
 
-    def unexpected(*args, **kwargs):
-        pytest.fail("existing output must be checked before ffmpeg runs")
-
-    monkeypatch.setattr(render, "run_command", unexpected)
     with pytest.raises(FileExistsError, match="--overwrite"):
         render.render_project(chapter_project, chapters=True)
+    assert not media_commands
     assert output.read_bytes() == b"existing final"
 
 

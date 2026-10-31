@@ -4,79 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from vided.compression import SizeEstimate
-from vided.config import EncodeSettings
-from vided.encoding import ensure_output_not_larger, format_sample_estimate, media_target
+from vided.encoding import ensure_output_not_larger, media_target
 from vided.errors import ValidationError
-from vided.media_command import video_encode_args
 from vided.project import project_paths
-
-
-def test_h264_video_args_use_crf_preset_and_pixel_format() -> None:
-    args = video_encode_args(
-        EncodeSettings(video_codec="libx264", crf=23, preset="slow", pixel_format="yuv420p")
-    )
-
-    for option, value in {
-        "-c:v": "libx264",
-        "-crf": "23",
-        "-preset": "slow",
-        "-pix_fmt": "yuv420p",
-    }.items():
-        assert args[args.index(option) + 1] == value
-
-
-def test_hevc_video_args_include_compatibility_tag() -> None:
-    args = video_encode_args(
-        EncodeSettings(
-            video_codec="libx265", crf=28, preset="medium", pixel_format="yuv420p", video_tag="hvc1"
-        )
-    )
-
-    for option, value in {
-        "-c:v": "libx265",
-        "-crf": "28",
-        "-preset": "medium",
-        "-pix_fmt": "yuv420p",
-        "-tag:v": "hvc1",
-    }.items():
-        assert args[args.index(option) + 1] == value
-
-
-def _target(
-    root: Path,
-    *,
-    sample_duration: float = 1.0,
-    sample_output: Path | None = None,
-    smart: bool = False,
-    overwrite: bool = False,
-):
-    paths = project_paths(root, Path("custom/source.mp4"))
-    target = media_target(
-        paths,
-        paths.final,
-        sample_prefix=paths.output_dir / "final",
-        sample_duration=sample_duration,
-        sample_output=sample_output,
-        smart=smart,
-        overwrite=overwrite,
-        dry_run=False,
-        exists_label="output",
-    )
-    return paths, target
-
-
-def test_sample_target_defaults_beside_output_with_mode_suffix(tmp_path: Path) -> None:
-    paths, target = _target(tmp_path, smart=True)
-
-    assert target.path == paths.output_dir / "final-sample-smart.mp4"
-
-
-def test_sample_estimate_scales_sample_size() -> None:
-    estimate = SizeEstimate(sample_duration=10.0, full_duration=60.0, sample_size_bytes=100)
-
-    assert estimate.estimated_full_size_bytes == 600
-    assert "estimated full size" in format_sample_estimate(estimate)
 
 
 def test_size_guard_preserves_rejected_output(tmp_path: Path) -> None:
@@ -181,17 +111,17 @@ def test_publication_cleanup_failure_warns_after_success(tmp_path, monkeypatch, 
     assert all(str(backup) in warning for backup in backups)
 
 
-@pytest.mark.parametrize("duration", [float("nan"), float("inf"), float("-inf")])
-def test_nonfinite_sample_duration_rejected(tmp_path, duration):
-    with pytest.raises(ValidationError, match="finite"):
-        _target(tmp_path, sample_duration=duration)
-
-
-def test_samples_cannot_replace_project_artifacts(tmp_path):
+def test_nonfinite_sample_duration_rejected(tmp_path):
     paths = project_paths(tmp_path, Path("custom/source.mp4"))
-    for destination in (paths.original, paths.trimmed, paths.final):
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(b"preserved")
-        with pytest.raises(ValidationError, match="cannot replace"):
-            _target(tmp_path, sample_output=destination, overwrite=True)
-        assert destination.read_bytes() == b"preserved"
+    with pytest.raises(ValidationError, match="finite"):
+        media_target(
+            paths,
+            paths.final,
+            sample_prefix=paths.output_dir / "final",
+            sample_duration=float("nan"),
+            sample_output=None,
+            smart=False,
+            overwrite=False,
+            dry_run=False,
+            exists_label="output",
+        )

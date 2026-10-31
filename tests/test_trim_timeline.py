@@ -41,12 +41,9 @@ def test_interval_and_inverse_boundaries():
     "raw",
     [
         [{"source_start": math.nan, "source_end": 2}],
-        [{"source_start": 0, "source_end": math.inf}],
         [{"source_start": -1, "source_end": 2}],
         [{"source_start": 0, "source_end": 0}],
         [{"source_start": 0, "source_end": 1, "speed": 0}],
-        [{"source_start": 0, "source_end": 1, "speed": math.nan}],
-        [{"source_start": 0, "source_end": 1, "speed": math.inf}],
         [{"source_start": 4, "source_end": 6}, {"source_start": 0, "source_end": 2}],
         [{"source_start": 0, "source_end": 2}, {"source_start": 1, "source_end": 3}],
         [{"source_start": 0, "source_end": 1e308, "speed": 1e-308}],

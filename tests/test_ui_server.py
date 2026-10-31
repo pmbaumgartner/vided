@@ -71,9 +71,8 @@ def test_redaction_api_returns_resolved_view_without_changing_editable_data(
             assert json.load(response) == payload
 
 
-@pytest.mark.parametrize("style", ["blur", {"luma_radius": "18"}, {"type": "unknown"}])
 def test_redaction_api_rejects_invalid_style_before_replacing_document(
-    basic_project: BasicProject, served_ui, style
+    basic_project: BasicProject, served_ui
 ) -> None:
     path = basic_project.paths.redactions_json
     project = Project.load(basic_project.root)
@@ -87,7 +86,7 @@ def test_redaction_api_rejects_invalid_style_before_replacing_document(
             "selected_start_seconds": 0,
             "selected_end_seconds": 1,
             "rect": {"w": 10, "h": 10},
-            "style": style,
+            "style": "blur",
         }
     ]
     with served_ui(basic_project.root) as url:

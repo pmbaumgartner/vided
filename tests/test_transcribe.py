@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import builtins
-import json
-import math
 from types import SimpleNamespace
 from typing import Any
 
@@ -135,36 +133,6 @@ def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
     assert "Timeline: source (no trim)" in identity
     assert "Trim timeline: none" in identity
     assert "Left-out words: 0" in identity
-
-
-@pytest.mark.parametrize("profile,cap", [("fast", 60), ("low-memory", 20)])
-def test_project_profiles_metadata_and_overwrite(basic_project, monkeypatch, profile, cap) -> None:
-    project = basic_project.root
-    p = basic_project.paths
-    monkeypatch.setattr(t, "extract_vad_audio", lambda source, output: output)
-    monkeypatch.setattr(t, "read_wav_16k_mono_float32", lambda *a, **k: np.zeros(65 * 16000))
-    monkeypatch.setattr(t, "SileroOnnxVadModel", lambda **k: None)
-    monkeypatch.setattr(t, "speech_probabilities", lambda *a: [0.9] * math.ceil(65 / 0.032))
-    monkeypatch.setattr(t, "ranges_from_speech_probabilities", lambda *a, **k: [TimeRange(0, 65)])
-    model = FakeModel()
-    infer = t.recognize_chunks
-    monkeypatch.setattr(
-        t, "recognize_chunks", lambda samples, chunks: infer(samples, chunks, model=model)
-    )
-    monkeypatch.setattr(t, "version", lambda name: "0.12.0")
-    kwargs = {} if profile == "fast" else {"profile": profile}
-    json_path, md_path, duration, elapsed = t.transcribe_project(project, **kwargs)
-    data = json.loads(json_path.read_text())
-    assert data["quantization"] == "int8"
-    assert data["chunking"] == {"profile": profile, "max_chunk_seconds": cap}
-    assert max(model.lengths) <= cap * 16000
-    assert data["segments"]
-    assert duration == 65 and elapsed > 0
-    assert md_path.exists()
-    with pytest.raises(FileExistsError, match="--overwrite"):
-        t.transcribe_project(project)
-    t.transcribe_project(project, overwrite=True, **kwargs)
-    assert json_path == p.work_dir / "transcript.json"
 
 
 def _timeline(segments: list[dict[str, Any]]) -> TrimTimeline:

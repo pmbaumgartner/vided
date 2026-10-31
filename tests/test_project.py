@@ -5,7 +5,7 @@ from dataclasses import replace
 
 import pytest
 
-from helpers import patch_probe_media, write_basic_project
+from helpers import write_basic_project
 from vided import project as project_module
 from vided.config import TrimSettings, VadSettings
 from vided.errors import ValidationError
@@ -14,12 +14,12 @@ from vided.time_ranges import TimeRange
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
-def test_project_paths_uses_configured_original_extension(tmp_path, monkeypatch) -> None:
+def test_project_paths_uses_configured_original_extension(tmp_path, media_commands) -> None:
     source = tmp_path / "source.mov"
     source.write_bytes(b"video")
     project_root = tmp_path / "project"
 
-    patch_probe_media(monkeypatch, project_module, duration=3)
+    media_commands.probe(duration=3)
 
     project_module.create_project(source, project_root)
 
@@ -28,10 +28,10 @@ def test_project_paths_uses_configured_original_extension(tmp_path, monkeypatch)
     assert paths.original.exists()
 
 
-def test_saved_settings_load_back_unchanged(tmp_path, monkeypatch) -> None:
+def test_saved_settings_load_back_unchanged(tmp_path, media_commands) -> None:
     source = tmp_path / "source.mp4"
     source.write_bytes(b"video")
-    patch_probe_media(monkeypatch, project_module, duration=3)
+    media_commands.probe(duration=3)
     created = project_module.create_project(source, tmp_path / "project", frame_interval=2.5)
     config = replace(
         created.config,
@@ -83,13 +83,13 @@ def test_load_rejects_invalid_settings(tmp_path, keys, value) -> None:
         Project.load(project)
 
 
-def test_copy_overwrite_detaches_existing_input_symlink(tmp_path, monkeypatch) -> None:
+def test_copy_overwrite_detaches_existing_input_symlink(tmp_path, media_commands) -> None:
     source_a = tmp_path / "a.mp4"
     source_b = tmp_path / "b.mp4"
     source_a.write_bytes(b"external original A")
     source_b.write_bytes(b"replacement B")
     project_root = tmp_path / "project"
-    patch_probe_media(monkeypatch, project_module, duration=3)
+    media_commands.probe(duration=3)
 
     original = project_module.create_project(
         source_a, project_root, copy_input=False

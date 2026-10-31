@@ -1,45 +1,31 @@
 from __future__ import annotations
 
-from helpers import capture_media_commands, filtergraph_from, patch_probe_media, write_trim_timeline
-from vided.audio_presets import audio_filter_for_preset
+from helpers import filtergraph_from, write_trim_timeline
 from vided.trim_timeline import TrimSegment
 from vided.project import write_json
 import vided.render as render
 
 
-def test_render_audio_preset_none_uses_copy_fast_path(trimmed_project, monkeypatch) -> None:
-    project = trimmed_project.root
-    calls = capture_media_commands(monkeypatch)
-    patch_probe_media(monkeypatch, render)
-
-    result = render.render_project(project, audio_preset="none", dry_run=True)
-
-    assert result.command is None
-    assert calls == []
-
-
 def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
-    trimmed_project, monkeypatch
+    trimmed_project, media_commands
 ) -> None:
     project = trimmed_project.root
-    calls = capture_media_commands(monkeypatch)
-    patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
-    assert calls[0].dry_run is True
+    assert cmd == media_commands[0]
     assert cmd is not None
     maps = [cmd[i + 1] for i, arg in enumerate(cmd[:-1]) if arg == "-map"]
     assert maps[0] == "0:v:0"
     assert cmd[cmd.index("-c:v") + 1] == "copy"
-    assert filtergraph_from(cmd) == f"[0:a]{audio_filter_for_preset('level')}{maps[1]}"
+    graph = filtergraph_from(cmd)
+    assert "loudnorm=I=-18" in graph and maps[1] in graph
     assert cmd[cmd.index("-c:a") + 1] == "aac"
 
 
 def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
-    trimmed_project, monkeypatch
+    trimmed_project, media_commands
 ) -> None:
     project = trimmed_project.root
     write_json(
@@ -57,14 +43,11 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
             ],
         },
     )
-    calls = capture_media_commands(monkeypatch)
-    patch_probe_media(monkeypatch, render)
 
     result = render.render_project(project, audio_preset="voice-safe", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
-    assert calls[0].dry_run is True
+    assert cmd == media_commands[0]
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert "drawbox" in graph
@@ -77,28 +60,24 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
 
 
 def test_render_audio_preset_warns_and_renders_video_only_without_audio(
-    trimmed_project, monkeypatch, capsys
+    trimmed_project, media_commands, capsys
 ) -> None:
     project = trimmed_project.root
-    calls = capture_media_commands(monkeypatch)
-    patch_probe_media(monkeypatch, render, has_audio=False)
+    media_commands.probe(has_audio=False)
 
     result = render.render_project(project, audio_preset="level", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
-    assert calls[0].dry_run is True
+    assert cmd == media_commands[0]
     assert cmd is not None
     assert "-c:a" not in cmd
     assert "audio preset requested but trimmed video has no audio stream" in capsys.readouterr().err
 
 
 def test_render_honors_explicit_audio_settings_and_default_copy(
-    trimmed_project, monkeypatch
+    trimmed_project, media_commands
 ) -> None:
     project = trimmed_project.root
-    patch_probe_media(monkeypatch, render)
-    capture_media_commands(monkeypatch)
     write_trim_timeline(project, [TrimSegment(0, 10)])
     from vided.project import read_json
 
@@ -133,10 +112,8 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
     assert "-b:a" not in cmd
 
 
-def test_render_sample_has_bounded_media_output_options(trimmed_project, monkeypatch) -> None:
+def test_render_sample_has_bounded_media_output_options(trimmed_project, media_commands) -> None:
     project = trimmed_project.root
-    patch_probe_media(monkeypatch, render)
-    capture_media_commands(monkeypatch)
     write_trim_timeline(project, [TrimSegment(0, 10)])
     result = render.render_project(
         project, render_source="original", sample_duration=2.5, dry_run=True

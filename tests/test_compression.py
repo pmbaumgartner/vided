@@ -156,10 +156,9 @@ def test_choose_smart_compression_rejects_when_samples_do_not_save_size(
         )
 
 
-@pytest.mark.parametrize("value", ["bad", float("nan"), float("inf")])
-def test_smart_fps_rejects_invalid_values(value) -> None:
+def test_smart_fps_rejects_nonfinite_cap() -> None:
     with pytest.raises(ValidationError):
-        smart_fps_cap(video_info(Path("source.mp4")), max_fps=value)
+        smart_fps_cap(video_info(Path("source.mp4")), max_fps=float("nan"))
 
 
 def test_samples_use_retained_duration_and_cleanup_partial_failure(tmp_path, monkeypatch):

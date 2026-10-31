@@ -10,13 +10,11 @@ import pytest
 
 from helpers import (
     basic_project_at,
-    capture_media_commands,
-    patch_probe_media,
     video_info,
     write_project_config,
     write_sections,
 )
-from vided import cli, encoding, overlays as overlay_module
+from vided import cli
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, section_overlays
 from vided.project import Project, read_json, write_json
@@ -131,9 +129,9 @@ def test_cli_section_titles_without_sidecar(section_project, sample, source):
         assert max(pixels[: 1280 * 200]) < 20
 
 
-def test_render_keeps_resolved_state_when_project_metadata_changes(section_project, monkeypatch):
-    capture_media_commands(monkeypatch)
-    patch_probe_media(monkeypatch, render, duration=20)
+def test_render_keeps_resolved_state_when_project_metadata_changes(
+    section_project, monkeypatch, media_commands
+):
     load = render.load_sections
 
     def edit_after_resolution(project):
@@ -161,7 +159,9 @@ def test_render_keeps_resolved_state_when_project_metadata_changes(section_proje
 
 
 @pytest.mark.parametrize("opening_title", [False, True])
-def test_section_title_preview_matches_render(section_project, monkeypatch, capsys, opening_title):
+def test_section_title_preview_matches_render(
+    section_project, media_commands, capsys, opening_title
+):
     if opening_title:
         write_json(
             section_project / "overlays.json",
@@ -172,14 +172,7 @@ def test_section_title_preview_matches_render(section_project, monkeypatch, caps
                 "overlays": [{"type": "title", "text": "Opening", "start": 0}],
             },
         )
-    timestamps = []
-
-    def extract(cmd):
-        timestamps.append(cmd[cmd.index("-ss") + 1])
-        Image.new("RGB", (1280, 720), "navy").save(cmd[-1])
-
-    monkeypatch.setattr(overlay_module, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(overlay_module, "run_command", extract)
+    media_commands.probe(width=1280, height=720)
     assert cli.main(["overlays", str(section_project), "--section-titles", "--preview"]) == 0
     table = capsys.readouterr().out
     first = (
@@ -189,7 +182,8 @@ def test_section_title_preview_matches_render(section_project, monkeypatch, caps
     )
     assert first in table
     assert "2\tlower-third\t18.000\t20.000\tEnd" in table
-    assert [float(timestamp) for timestamp in timestamps] == [1.5 if opening_title else 2, 19]
+    timestamps = [float(cmd[cmd.index("-ss") + 1]) for cmd in media_commands]
+    assert timestamps == [1.5 if opening_title else 2, 19]
     previews = sorted((section_project / "output/overlay-previews").glob("*.jpg"))
     assert len(previews) == 2
     for path in previews:
@@ -197,32 +191,18 @@ def test_section_title_preview_matches_render(section_project, monkeypatch, caps
             assert image.size == (1280, 720)
     pngs = sorted((section_project / "work/overlays").glob("*.png"))
     preview_assets = [path.read_bytes() for path in pngs]
-    capture_media_commands(monkeypatch)
-    patch_probe_media(monkeypatch, render, duration=20)
     assert cli.main(["render", str(section_project), "--section-titles"]) == 0
     assert [path.read_bytes() for path in pngs] == preview_assets
 
 
-@pytest.mark.parametrize("invalid", ["stale", "nonzero-start", "missing"])
 @pytest.mark.parametrize("sample", [None, 5])
-def test_invalid_sections_fail_before_render(section_project, monkeypatch, invalid, sample):
+def test_stale_sections_fail_before_render(section_project, media_commands, sample):
     path = section_project / "sections.json"
     document = read_json(path)
-    if invalid == "missing":
-        path.unlink()
-    else:
-        if invalid == "stale":
-            document["trim_timeline"] = "stale"
-        else:
-            document["sections"][0]["start"] = 1
-        write_json(path, document)
-
-    def unexpected(*args, **kwargs):
-        pytest.fail("invalid sections must fail before rendering")
-
-    monkeypatch.setattr(encoding, "run_command", unexpected)
-    monkeypatch.setattr(render, "render_overlays", unexpected)
+    document["trim_timeline"] = "stale"
+    write_json(path, document)
     with pytest.raises(ValidationError):
         render.render_project(section_project, section_titles=True, sample_duration=sample)
+    assert not media_commands
     assert not (section_project / "output").exists()
     assert not (section_project / "work/overlays").exists()

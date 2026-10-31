@@ -7,15 +7,19 @@ from http.server import ThreadingHTTPServer
 import importlib
 import json
 from pathlib import Path
+import pkgutil
 import shutil
 import subprocess
 import threading
+from typing import Any
 import wave
 
 import pytest
 from PIL import Image
 
 from helpers import BasicProject, basic_project_at, video_info, write_trim_timeline
+import vided
+from vided.errors import ExternalToolError
 from vided.trim_timeline import TrimSegment
 from vided.ffmpeg import VideoInfo, probe_media
 from vided.config import FrameSettings
@@ -84,62 +88,101 @@ def trimmed_project(basic_project: BasicProject) -> BasicProject:
     return basic_project
 
 
-@pytest.fixture
-def media_commands(monkeypatch) -> list[list[str]]:
-    """Fake external media I/O while keeping planning, rendering and persistence real."""
-    commands: list[list[str]] = []
+LOUD_SAMPLE = b"\x00\x20"  # s16le 8192: a quarter of full scale
 
-    def run(command, *, dry_run=False, output="none"):
-        commands.append(list(command))
-        audio = b"\x00\x20" * (16000 * 20)
+
+class MediaCommands(list[list[str]]):
+    """The ffmpeg/ffprobe boundary: records commands and fakes the media they touch.
+
+    ffprobe reports `probe` settings, decoded audio is loud only where `audio` says,
+    and a command fails like ffmpeg when an input file is missing.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.video: dict[str, Any] = {
+            "duration": 20,
+            "audio_sample_rate": 16000,
+            "audio_channels": 1,
+        }
+        self.videos: dict[str, dict[str, Any]] = {}
+        self.loud: list[tuple[float, float]] | None = None
+        self.frame_color: Any = "navy"
+
+    def probe(self, name: str | None = None, **changes: Any) -> None:
+        """Change what ffprobe reports for every file, or only for files with this name."""
+        (self.video if name is None else self.videos.setdefault(name, {})).update(changes)
+
+    def audio(self, *loud: tuple[float, float]) -> None:
+        """Make decoded audio loud only within these (start, end) seconds."""
+        self.loud = list(loud)
+
+    def info(self, path: Path) -> VideoInfo:
+        return video_info(path, **{**self.video, **self.videos.get(Path(path).name, {})})
+
+    def pcm(self, duration: float, rate: int, channels: int) -> bytes:
+        frame = LOUD_SAMPLE * channels
+        loud = [(0.0, duration)] if self.loud is None else self.loud
+        audio = bytearray(len(frame) * round(duration * rate))
+        for start, end in loud:
+            first, last = (round(min(t, duration) * rate) * len(frame) for t in (start, end))
+            audio[first:last] = frame * ((last - first) // len(frame))
+        return bytes(audio)
+
+    def run(self, command, *, cwd=None, dry_run=False, output="none"):
+        self.append(list(command))
+        if dry_run:
+            print(f"[dry-run] {' '.join(command)}")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        inputs = [
+            Path(command[i + 1])
+            for i, arg in enumerate(command[:-1])
+            if arg == "-i" and command[i - 1 : i] != ["lavfi"]
+        ]
+        for path in inputs:
+            if not str(path).startswith(("pipe:", "-")) and not path.exists():
+                raise ExternalToolError(
+                    f"Command failed: {' '.join(command)}\n{path}: No such file or directory"
+                )
+        source = self.info(inputs[0]) if inputs else self.info(Path(command[-1]))
         if output == "bytes":
-            return subprocess.CompletedProcess(command, 0, audio, b"")
-        if not dry_run:
-            destination = Path(command[-1])
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.suffix == ".wav":
-                duration = 65 if destination.name == "transcribe.wav" else 20
-                with wave.open(str(destination), "wb") as wav:
-                    wav.setnchannels(1)
-                    wav.setsampwidth(2)
-                    wav.setframerate(16000)
-                    wav.writeframes(b"\x00\x20" * (16000 * duration))
-            elif destination.suffix in {".jpg", ".png"}:
-                width = 640
-                if "-vf" in command:
-                    width = int(command[command.index("-vf") + 1].split("=")[1].split(":")[0])
-                Image.new("RGB", (width, width * 9 // 16), "navy").save(destination)
-            else:
-                codec = command[command.index("-c:v") + 1] if "-c:v" in command else "copy"
-                destination.write_bytes(b"e" * (64 if codec == "libx265" else 128))
+            rate, channels = source.audio_sample_rate or 16000, source.audio_channels or 1
+            return subprocess.CompletedProcess(
+                command, 0, self.pcm(source.duration, rate, channels), b""
+            )
+        destination = Path(command[-1])
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.suffix == ".wav":
+            with wave.open(str(destination), "wb") as wav:
+                wav.setnchannels(1)
+                wav.setsampwidth(2)
+                wav.setframerate(16000)
+                wav.writeframes(self.pcm(source.duration, 16000, 1))
+        elif destination.suffix in {".jpg", ".png"}:
+            size = (source.width, source.height)
+            if "-vf" in command:
+                # scale=W:-2 keeps the source aspect ratio at an even height.
+                width = int(command[command.index("-vf") + 1].split("=")[1].split(":")[0])
+                size = (width, round(width * source.height / source.width / 2) * 2)
+            Image.new("RGB", size, self.frame_color).save(destination)
+        else:
+            codec = command[command.index("-c:v") + 1] if "-c:v" in command else "copy"
+            destination.write_bytes(b"e" * (64 if codec == "libx265" else 128))
         return subprocess.CompletedProcess(command, 0, "", "")
 
-    for name in (
-        "ffmpeg",
-        "project",
-        "audio_activity",
-        "trimmer",
-        "render",
-        "encoding",
-        "compression",
-        "frames",
-        "contact_sheet",
-        "audio_preview",
-        "vad",
-    ):
-        module = importlib.import_module(f"vided.{name}")
+
+@pytest.fixture
+def media_commands(monkeypatch) -> MediaCommands:
+    """Fake external media I/O while keeping planning, rendering and persistence real."""
+    commands = MediaCommands()
+    for module_info in pkgutil.iter_modules(vided.__path__):
+        module = importlib.import_module(f"vided.{module_info.name}")
         if hasattr(module, "ensure_tool"):
             monkeypatch.setattr(module, "ensure_tool", lambda tool: tool)
         if hasattr(module, "probe_media"):
-            monkeypatch.setattr(
-                module,
-                "probe_media",
-                lambda path: video_info(
-                    path, duration=20, audio_sample_rate=16000, audio_channels=1
-                ),
-            )
+            monkeypatch.setattr(module, "probe_media", commands.info)
         if hasattr(module, "run_command"):
-            monkeypatch.setattr(module, "run_command", run)
+            monkeypatch.setattr(module, "run_command", commands.run)
     return commands
 
 

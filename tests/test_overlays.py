@@ -5,8 +5,8 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageStat
 import pytest
 
-from helpers import video_info, write_project_config
-from vided import cli, overlays as overlay_module
+from helpers import plan_with_timeline, video_info, write_project_config
+from vided import cli, trimmer
 from vided.config import SpeedIndicatorSettings, TrimSettings
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, render_overlays
@@ -57,19 +57,14 @@ def test_render_overlays_writes_full_frame_pngs(overlay_project):
             assert image.format == "PNG"
 
 
-def test_overlays_cli_preview_and_overwrite(overlay_project, monkeypatch, capsys):
+def test_overlays_cli_preview_and_overwrite(overlay_project, media_commands, capsys):
     p = Project.load(overlay_project).paths
     p.work_dir.mkdir()
     p.trimmed.touch()
-    calls = []
+    calls = media_commands
     background = (30, 90, 160)
-
-    def extract(cmd):
-        calls.append(cmd)
-        Image.new("RGB", (1280, 720), background).save(cmd[-1])
-
-    monkeypatch.setattr(overlay_module, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(overlay_module, "run_command", extract)
+    media_commands.probe(width=1280, height=720)
+    media_commands.frame_color = background
     command = ["overlays", str(overlay_project), "--preview"]
     assert cli.main(command) == 0
     output = capsys.readouterr()
@@ -298,20 +293,9 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
     assert "title overlay 4" not in warnings
 
 
-@pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
 @pytest.mark.parametrize("contents", ['{"trim_timeline":"stale"}', "not json"])
-def test_trim_warns_without_failing(basic_project, monkeypatch, capsys, mode, contents):
-    from helpers import capture_media_commands, patch_probe_media, stub_trim_segments
-    from vided import trimmer
-
+def test_trim_warns_without_failing(basic_project, media_commands, capsys, contents):
     root = basic_project.root
-    patch_probe_media(monkeypatch, trimmer, duration=20)
-    stub_trim_segments(monkeypatch, TrimSegment(0, 20))
-    capture_media_commands(monkeypatch)
     (root / "overlays.json").write_text(contents)
-    trimmer.run_trim_plan(
-        trimmer.plan_trim(Project.load(root)),
-        dry_run=mode == "dry-run",
-        sample_duration=5 if mode == "sample" else None,
-    )
-    assert ("overlays.json" in capsys.readouterr().err) == (mode == "full")
+    trimmer.run_trim_plan(plan_with_timeline(root, TrimSegment(0, 20)))
+    assert "overlays.json" in capsys.readouterr().err

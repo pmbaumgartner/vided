@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from helpers import write_project_config, write_sections
-from vided import cli
+from helpers import plan_with_timeline, write_project_config, write_sections
+from vided import cli, trimmer
 from vided.errors import ValidationError
 from vided.project import Project, read_json, write_json
 from vided.sections import Section, format_sections, load_sections
@@ -201,24 +201,14 @@ def test_cli_formats_and_validation(section_project, capsys):
     assert "Review the sections" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("mode", ["full", "dry-run", "sample"])
-def test_trim_stale_warning_only_after_full_trim(basic_project, monkeypatch, capsys, mode):
-    from helpers import capture_media_commands, patch_probe_media, stub_trim_segments
-    from vided import trimmer
-
-    root = basic_project.root
-    patch_probe_media(monkeypatch, trimmer, duration=120)
-    stub_trim_segments(monkeypatch, TrimSegment(0, 120))
-    capture_media_commands(monkeypatch)
-    plan = trimmer.plan_trim(Project.load(root))
+def test_trim_warns_until_sections_match_new_timeline(basic_project, media_commands, capsys):
+    media_commands.probe(duration=120)
+    plan = plan_with_timeline(basic_project.root, TrimSegment(0, 120))
     path = basic_project.paths.sections_json
     write_json(path, {"trim_timeline": "old"})
-    trimmer.run_trim_plan(
-        plan, dry_run=mode == "dry-run", sample_duration=5 if mode == "sample" else None
-    )
+    trimmer.run_trim_plan(plan)
     warning = capsys.readouterr().err
-    assert ("Review the sections against the new work/transcript.md" in warning) == (mode == "full")
-    if mode == "full":
-        write_json(path, {"trim_timeline": timeline_fingerprint(plan.timeline)})
-        trimmer.run_trim_plan(plan, overwrite=True)
-        assert "Warning" not in capsys.readouterr().err
+    assert "Review the sections against the new work/transcript.md" in warning
+    write_json(path, {"trim_timeline": timeline_fingerprint(plan.timeline)})
+    trimmer.run_trim_plan(plan, overwrite=True)
+    assert "Warning" not in capsys.readouterr().err

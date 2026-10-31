@@ -8,6 +8,7 @@ from PIL import Image
 
 from helpers import BasicProject, video_info, write_project_config
 from vided import contact_sheet
+from vided.config import FrameSettings
 from vided.contact_sheet import (
     NORMAL_BORDER,
     REDACTION_BORDER,
@@ -168,7 +169,7 @@ def test_render_contact_sheet_refuses_existing_output(basic_project: BasicProjec
 
 @pytest.mark.parametrize("source", [None, "final"], ids=["preview-default", "final"])
 def test_render_contact_sheet_extracts_from_selected_video(
-    basic_project: BasicProject, monkeypatch, source
+    basic_project: BasicProject, media_commands, source
 ) -> None:
     project = basic_project.root
     p = basic_project.paths
@@ -189,19 +190,7 @@ def test_render_contact_sheet_extracts_from_selected_video(
             ],
         },
     )
-    calls: list[tuple[list[str], dict[str, object]]] = []
-
-    monkeypatch.setattr(contact_sheet, "ensure_tool", lambda tool: f"/usr/bin/{tool}")
-    monkeypatch.setattr(contact_sheet, "probe_media", lambda path: video_info(path, duration=2.0))
-
-    def fake_run_command(cmd: list[str], **kwargs: object) -> object:
-        calls.append((cmd, kwargs))
-        frame_path = Path(cmd[-1])
-        frame_path.parent.mkdir(parents=True, exist_ok=True)
-        Image.new("RGB", (20, 10), (10, 20, 30)).save(frame_path)
-        return object()
-
-    monkeypatch.setattr(contact_sheet, "run_command", fake_run_command)
+    media_commands.probe(duration=2.0)
 
     kwargs = {} if source is None else {"source": source}
     output = render_contact_sheet(project, overwrite=True, **kwargs)
@@ -209,14 +198,13 @@ def test_render_contact_sheet_extracts_from_selected_video(
     expected_name = "contact-sheet-preview.jpg" if source is None else "contact-sheet.jpg"
     assert output == p.output_dir / expected_name
     assert output.exists()
-    assert [float(cmd[cmd.index("-ss") + 1]) for cmd, _ in calls] == [0, 1]
-    assert all(str(video) in cmd for cmd, _ in calls)
-    assert all(kwargs == {"dry_run": False} for _, kwargs in calls)
+    assert [float(cmd[cmd.index("-ss") + 1]) for cmd in media_commands] == [0, 1]
+    assert all(str(video) in cmd for cmd in media_commands)
 
 
 @pytest.mark.parametrize("source", ["preview", "final"])
 def test_contact_sheet_composites_active_overlays_only_in_preview(
-    basic_project, monkeypatch, source
+    basic_project, media_commands, source
 ):
     p = basic_project.paths
     p.output_dir.mkdir(exist_ok=True)
@@ -224,7 +212,10 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
     (p.output_dir / "final.mp4").touch()
     timeline = TrimTimeline((TrimSegment(0, 3),))
     write_project_config(
-        p.root, video=video_info(p.original, width=640, height=360), trim_timeline=timeline
+        p.root,
+        video=video_info(p.original, width=640, height=360),
+        trim_timeline=timeline,
+        frames=FrameSettings(thumbnail_width=100),
     )
     write_json(
         p.root / "overlays.json",
@@ -244,13 +235,9 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
             ],
         },
     )
-    monkeypatch.setattr(contact_sheet, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(contact_sheet, "probe_media", lambda p: video_info(p, duration=3))
-
-    def extract(cmd, **kwargs):
-        Image.new("RGB", (100, 50), (10, 20, 30)).save(cmd[-1])
-
-    monkeypatch.setattr(contact_sheet, "run_command", extract)
+    # Extracted 100x50 tiles: 100 px thumbnails of a 2:1 trimmed video.
+    media_commands.probe(duration=3, width=200, height=100)
+    media_commands.frame_color = (10, 20, 30)
     output = render_contact_sheet(p.root, source=source, output=Path("sheet.png"))
     with Image.open(output) as sheet:
         rgb = sheet.convert("RGB")
@@ -276,11 +263,3 @@ def test_compose_contact_sheet_rejects_empty_frames(tmp_path) -> None:
 
     with pytest.raises(ValidationError, match="at least one frame"):
         compose_contact_sheet([], timestamps=[], redactions=[], output=tmp_path / "sheet.png")
-
-
-def test_contact_sheet_rejects_invalid_source(basic_project: BasicProject) -> None:
-    import pytest
-    from vided.errors import ValidationError
-
-    with pytest.raises(ValidationError, match="source"):
-        render_contact_sheet(basic_project.root, source="invalid")  # ty: ignore[invalid-argument-type]

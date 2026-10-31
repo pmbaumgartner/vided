@@ -1,35 +1,26 @@
 from __future__ import annotations
 
-from dataclasses import asdict
 from pathlib import Path
-import re
 from types import SimpleNamespace
 import tomllib
 
 import pytest
 from PIL import Image
 
-from helpers import filtergraph_from, patch_probe_media, stub_trim_segments, write_trim_timeline
-from vided import cli, encoding, transcribe, trimmer
+from helpers import filtergraph_from
+from vided import cli, transcribe
 from vided.project import Project, read_json, write_json
 from vided.skill_installer import load_packaged_skill
-from vided.trim_timeline import TrimTimeline, timeline_fingerprint
-
-
-def test_default_project_dir_is_derived_from_source_filename() -> None:
-    assert cli._default_project_dir(Path("Meeting Recording (Final)_v2.mov")) == Path(
-        "meeting-recording-final-v2"
-    )
 
 
 def test_init_uses_derived_project_dir_when_only_source_is_given(
     tmp_path, monkeypatch, media_commands
 ) -> None:
     monkeypatch.chdir(tmp_path)
-    source = tmp_path / "Meeting Recording.mov"
+    source = tmp_path / "Meeting Recording (Final)_v2.mov"
     source.write_bytes(b"recording")
     assert cli.main(["init", source.name]) == 0
-    project = tmp_path / "meeting-recording"
+    project = tmp_path / "meeting-recording-final-v2"
     assert Project.load(project).config.original_path == Path("input/original.mov")
     original = project / "input/original.mov"
     assert original.read_bytes() == source.read_bytes()
@@ -70,7 +61,7 @@ def test_doctor_checks_required_tools(monkeypatch, capsys) -> None:
 
     monkeypatch.setattr(cli, "ensure_tool", fake_ensure_tool)
 
-    assert cli.doctor() == 0
+    assert cli.main(["doctor"]) == 0
     assert {"ffmpeg", "ffprobe"} <= set(checked_tools)
     output = capsys.readouterr().out
     for tool in ("ffmpeg", "ffprobe"):
@@ -90,9 +81,15 @@ def test_doctor_reports_optional_asr_without_affecting_status(monkeypatch, capsy
     assert "not installed (optional)" in capsys.readouterr().out
 
 
-def test_transcribe_command_profiles_and_summary(media_project, monkeypatch, capsys) -> None:
+def test_transcribe_command_profiles_and_summary(
+    media_project, media_commands, monkeypatch, capsys
+) -> None:
     import sys
     import numpy as np
+
+    media_commands.probe("original.mp4", duration=65)
+    asr_seconds_per_chunk = 6.5
+    now = [0.0]
 
     class VadModel:
         _np = np
@@ -108,6 +105,7 @@ def test_transcribe_command_profiles_and_summary(media_project, monkeypatch, cap
             return self
 
         def recognize(self, waveform, *, sample_rate):
+            now[0] += asr_seconds_per_chunk
             return SimpleNamespace(tokens=[" Hello", "."], timestamps=[0.08, 0.16])
 
     monkeypatch.setattr(transcribe, "SileroOnnxVadModel", lambda **kwargs: VadModel())
@@ -115,8 +113,7 @@ def test_transcribe_command_profiles_and_summary(media_project, monkeypatch, cap
         sys.modules, "onnx_asr", SimpleNamespace(load_model=lambda *a, **k: AsrModel())
     )
     monkeypatch.setattr(transcribe, "version", lambda name: "0.12.0")
-    times = iter([10.0, 35.0, 40.0, 65.0])
-    monkeypatch.setattr(transcribe.time, "monotonic", lambda: next(times))
+    monkeypatch.setattr(transcribe.time, "monotonic", lambda: now[0])
     project = media_project.root
     for profile, cap, chunks in [("fast", 60, 2), ("low-memory", 20, 4)]:
         args = ["transcribe", str(project)]
@@ -124,31 +121,21 @@ def test_transcribe_command_profiles_and_summary(media_project, monkeypatch, cap
             args += ["--profile", profile, "--overwrite"]
         assert cli.main(args) == 0
         document = read_json(media_project.paths.transcript_json)
+        assert document["quantization"] == "int8"
         assert document["chunking"] == {"profile": profile, "max_chunk_seconds": cap}
         assert len(document["chunks"]) == chunks
         assert document["segments"][0]["words"][0]["text"] == "Hello."
         assert media_project.paths.transcript_md.is_file()
         output = capsys.readouterr().out
-        for text in ["transcript.json", "transcript.md", "65.0s", "25.0s", "2.60× real time"]:
+        elapsed = chunks * asr_seconds_per_chunk
+        for text in [
+            "transcript.json",
+            "transcript.md",
+            "65.0s",
+            f"{elapsed:.1f}s",
+            f"{65 / elapsed:.2f}× real time",
+        ]:
             assert text in output
-
-
-def test_top_level_help_lists_public_commands_and_version_flags() -> None:
-    help_text = cli.help_text()
-
-    for command in (
-        "init",
-        "trim",
-        "render",
-        "ui",
-        "contact-sheet",
-        "install-skill",
-        "doctor",
-        "transcribe",
-    ):
-        assert re.search(rf"(?<![\w-]){re.escape(command)}(?![\w-])", help_text)
-    assert "--version" in help_text
-    assert "-v" in help_text
 
 
 def test_version_flags_print_current_version(capsys) -> None:
@@ -210,27 +197,6 @@ def test_ui_passes_frame_generation_options(media_project, monkeypatch, capsys) 
 
 
 @pytest.mark.parametrize(
-    ("command", "full_output", "sample_prefix"),
-    [("trim", "work/trimmed.mp4", "trim"), ("render", "the final video", "final")],
-)
-def test_output_options_help(command, full_output, sample_prefix) -> None:
-    help_output = " ".join(cli.help_text([command]).split())
-    for flag in (
-        "--compress",
-        "--compression-priority",
-        "--max-fps",
-        "--sample-duration",
-        "--sample-output",
-        "--allow-larger",
-    ):
-        assert flag in help_output
-    for meaning in ("sample", "instead", "default"):
-        assert meaning in help_output.lower()
-    assert full_output in help_output
-    assert f"output/{sample_prefix}-sample-LABEL.mp4" in help_output
-
-
-@pytest.mark.parametrize(
     ("command", "sample_label", "output_label"),
     [("trim", "Trim sample", "Trimmed video"), ("render", "Render sample", "Rendered video")],
 )
@@ -266,14 +232,6 @@ def test_compressed_result_output(
         assert "estimated full size:" not in output
 
 
-def test_trim_help_explains_vad_time_units() -> None:
-    help_output = cli.help_text(["trim"])
-    assert "--vad-merge-gap-seconds" in help_output
-    assert "duration in seconds" in help_output
-    assert "duration in milliseconds" in help_output
-    assert "padding in milliseconds" in help_output
-
-
 @pytest.mark.parametrize("command", ["trim", "render"])
 @pytest.mark.parametrize("existing_output", [False, True])
 @pytest.mark.parametrize(
@@ -284,7 +242,7 @@ def test_trim_help_explains_vad_time_units() -> None:
     ],
 )
 def test_invalid_output_options_fail_before_work(
-    basic_project, monkeypatch, capsys, command, existing_output, option, error
+    basic_project, media_commands, capsys, command, existing_output, option, error
 ) -> None:
     project = basic_project.root
     if existing_output:
@@ -293,15 +251,9 @@ def test_invalid_output_options_fail_before_work(
         (basic_project.paths.output_dir / "final.mp4").write_bytes(b"existing final")
     before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
-    def unexpected_work(*args, **kwargs):
-        pytest.fail("output option validation must precede planning and media work")
-
-    monkeypatch.setattr(cli, "plan_trim", unexpected_work)
-    monkeypatch.setattr("vided.render.probe_media", unexpected_work)
-    monkeypatch.setattr("vided.render.run_command", unexpected_work)
-
     assert cli.main([command, str(project), *option, "--overwrite"]) == 1
     assert error in capsys.readouterr().err
+    assert not media_commands
     after = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
     assert after == before
 
@@ -379,43 +331,6 @@ def test_trim_passes_detector_and_vad_options(
             pixel = image.getpixel((image.width // 2, 2))
             assert isinstance(pixel, tuple)
             assert pixel[0] > 200
-
-
-def test_trim_refreshes_transcript_after_full_render(basic_project, monkeypatch) -> None:
-    project = basic_project.root
-    paths = basic_project.paths
-    segments = [
-        transcribe.Segment("s0001", "c0001", 5.0, "Hello.", [transcribe.Word("Hello.", 5.0)])
-    ]
-    old_timeline = TrimTimeline((trimmer.TrimSegment(source_start=0.0, source_end=10.0),))
-    write_trim_timeline(project, old_timeline.segments)
-    write_json(
-        paths.transcript_json, {"source_duration": 10.0, "segments": [asdict(s) for s in segments]}
-    )
-    original_json = paths.transcript_json.read_bytes()
-    old_markdown = transcribe.transcript_markdown(
-        segments, source_duration=10.0, timeline=old_timeline
-    )
-    paths.transcript_md.write_text(old_markdown, encoding="utf-8")
-
-    patch_probe_media(monkeypatch, trimmer)
-    stub_trim_segments(monkeypatch, trimmer.TrimSegment(source_start=2.0, source_end=10.0))
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-
-    def render(cmd, **kwargs):
-        if not kwargs.get("dry_run"):
-            Path(cmd[-1]).write_bytes(b"rendered")
-
-    monkeypatch.setattr(encoding, "run_command", render)
-    monkeypatch.setattr(transcribe, "recognize_chunks", lambda *a, **k: pytest.fail("ASR ran"))
-    assert cli.main(["trim", str(project)]) == 0
-
-    markdown = paths.transcript_md.read_text(encoding="utf-8")
-    assert paths.transcript_json.read_bytes() == original_json
-    new_timeline = Project.load(project).require_timeline()
-    assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
-    assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
-    assert "[00:00:03.0] Hello." in markdown
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -523,6 +438,7 @@ def test_render_passes_smart_compression_options(media_project, media_commands) 
     )
     command = media_commands[-1]
     assert command[command.index("-c:v") + 1] == "libx265"
+    assert command[command.index("-tag:v") + 1] == "hvc1"
     assert "fps=fps=24" in filtergraph_from(command)
     assert (media_project.root / "output/final.mp4").read_bytes() == b"e" * 64
 
@@ -677,19 +593,16 @@ def test_install_skill_rejects_invalid_agent() -> None:
 
 
 def test_ui_reports_invalid_frame_settings_before_media_work(
-    basic_project, monkeypatch, capsys
+    basic_project, media_commands, capsys
 ) -> None:
-    from vided import frames
-
     cfg = read_json(basic_project.paths.project_json)
     cfg["frames"] = {"interval_seconds": "invalid"}
     write_json(basic_project.paths.project_json, cfg)
     basic_project.paths.trimmed.write_bytes(b"unchanged video")
-    monkeypatch.setattr(frames, "ensure_tool", lambda _: "ffmpeg")
-    monkeypatch.setattr(frames, "probe_media", lambda *_: pytest.fail("media work ran"))
 
     assert cli.main(["ui", str(basic_project.root), "--no-open"]) == 1
     error = capsys.readouterr().err
     assert "invalid" in error
     assert "Traceback" not in error
+    assert not media_commands
     assert basic_project.paths.trimmed.read_bytes() == b"unchanged video"

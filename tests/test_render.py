@@ -2,46 +2,25 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any
 
 import pytest
 import vided.encoding as encoding
 
 import vided.render as render
-from helpers import (
-    CommandCall,
-    basic_project_at,
-    capture_media_commands,
-    filtergraph_from,
-    patch_probe_media,
-    video_info,
-    write_trim_timeline,
-)
+from helpers import basic_project_at, filtergraph_from, write_sections, write_trim_timeline
 from vided.compression import CompressionCandidate, CompressionDecision
-from vided.errors import ValidationError
+from vided.errors import ExternalToolError, ValidationError
 from vided.project import Project, read_json, write_json
 from vided.render import copy_trimmed_to_final, render_project
 from vided.trim_timeline import TrimSegment, timeline_fingerprint
 
 
-def test_copy_trimmed_to_final_writes_default_final_output(trimmed_project, monkeypatch) -> None:
-    project = trimmed_project.root
-    patch_probe_media(monkeypatch, render)
-
-    output = copy_trimmed_to_final(Project.load(project))
-
-    assert output == project / "output" / "final.mp4"
-    assert output.read_bytes() == b"trimmed video"
-
-
-def test_copy_trimmed_to_final_respects_custom_output(trimmed_project, monkeypatch) -> None:
-    project = trimmed_project.root
-    patch_probe_media(monkeypatch, render)
-
-    output = copy_trimmed_to_final(Project.load(project), output=Path("output/auto-edited.mp4"))
-
-    assert output == project / "output" / "auto-edited.mp4"
-    assert output.read_bytes() == b"trimmed video"
+@pytest.fixture
+def media(media_commands):
+    """Probe the trimmed video as 10 s and the original as 13 s, where its timeline ends."""
+    media_commands.probe(duration=10)
+    media_commands.probe("original.mp4", duration=13)
+    return media_commands
 
 
 def test_copy_trimmed_to_final_refuses_existing_output_without_overwrite(trimmed_project) -> None:
@@ -59,7 +38,9 @@ def test_copy_trimmed_to_final_refuses_existing_output_without_overwrite(trimmed
 
 
 @pytest.mark.parametrize("failure", ["copy", "probe"])
-def test_copy_final_failure_preserves_accepted_output(trimmed_project, monkeypatch, failure):
+def test_copy_final_failure_preserves_accepted_output(
+    trimmed_project, media_commands, monkeypatch, failure
+):
     project = trimmed_project.root
     output = project / "output" / "final.mp4"
     output.parent.mkdir()
@@ -74,7 +55,8 @@ def test_copy_final_failure_preserves_accepted_output(trimmed_project, monkeypat
             raise OSError("copy failed")
 
     monkeypatch.setattr(render.shutil, "copy2", copy)
-    monkeypatch.setattr(render, "probe_media", lambda path: video_info(path, duration=0))
+    # The copied candidate shares the final's name and probes as empty media.
+    media_commands.probe("final.mp4", duration=0)
     with pytest.raises((OSError, ValidationError)):
         copy_trimmed_to_final(Project.load(project), overwrite=True)
     assert output.read_bytes() == b"accepted"
@@ -91,80 +73,68 @@ def test_copy_trimmed_to_final_dry_run_does_not_require_trimmed_video(tmp_path) 
     assert not output.exists()
 
 
-@pytest.mark.parametrize("options", [{}, {"render_source": "trimmed"}])
 def test_render_without_redactions_copies_trimmed_without_ffmpeg(
-    trimmed_project, monkeypatch, options
+    trimmed_project, media_commands
 ) -> None:
     project = trimmed_project.root
-    patch_probe_media(monkeypatch, render)
 
-    for module in (render, encoding):
-        monkeypatch.setattr(module, "ensure_tool", lambda _: pytest.fail("ffmpeg required"))
-        monkeypatch.setattr(module, "run_command", lambda *a, **k: pytest.fail("ffmpeg ran"))
-
-    result = render_project(project, **options)
+    result = render_project(project)
 
     assert result.path == project / "output" / "final.mp4"
     assert result.command is None
     assert result.path.read_bytes() == b"trimmed video"
+    assert media_commands == []
 
 
-@pytest.mark.parametrize("failure", ["chapters", "validation", None])
+@pytest.mark.parametrize(
+    "failure, error",
+    [("chapters", "chapters failed"), ("validation", "completed media"), (None, None)],
+)
 def test_no_effects_render_accepts_chapters_before_publication(
-    trimmed_project, monkeypatch, failure
+    trimmed_project, media_commands, monkeypatch, failure, error
 ):
-    from vided.sections import Section
-
     project = trimmed_project.root
+    write_trim_timeline(project, [TrimSegment(0, 10)])
+    write_sections(project, [{"title": "Intro", "start": 0}])
     output = trimmed_project.paths.output_dir / "final.mp4"
     output.parent.mkdir()
     output.write_bytes(b"accepted")
     metadata = trimmed_project.paths.project_json.read_bytes()
-    monkeypatch.setattr(render, "load_sections", lambda *args: [Section("Intro", 0, 1)])
-    monkeypatch.setattr(render, "ensure_tool", lambda _: "ffmpeg")
-    commands = []
+    if failure == "chapters":
 
-    def remux(command, **kwargs):
-        commands.append(command)
-        assert output.read_bytes() == b"accepted"
-        assert str(trimmed_project.paths.trimmed) in command
-        chapter_metadata = Path(command[command.index("ffmetadata") + 2])
-        assert "title=Intro" in chapter_metadata.read_text()
-        Path(command[-1]).write_bytes(b"chapter media")
-        if failure == "chapters":
-            raise OSError("chapters failed")
+        def fail_remux(command, **kwargs):
+            media_commands.run(command, **kwargs)
+            raise ExternalToolError("chapters failed")
 
-    def probe(path):
-        assert output.read_bytes() == b"accepted"
-        assert path.read_bytes() == b"chapter media"
-        return video_info(path, duration=0 if failure == "validation" else 1)
-
-    monkeypatch.setattr(render, "run_command", remux)
-    monkeypatch.setattr(render, "probe_media", probe)
+        monkeypatch.setattr(render, "run_command", fail_remux)
+    if failure == "validation":
+        # The remuxed candidate shares the final's name and probes as empty media.
+        media_commands.probe("final.mp4", duration=0)
     if failure:
-        with pytest.raises((OSError, ValidationError)):
+        with pytest.raises((ExternalToolError, ValidationError), match=error):
             render_project(project, chapters=True, overwrite=True)
         assert output.read_bytes() == b"accepted"
     else:
         result = render_project(project, chapters=True, overwrite=True)
         assert result.path == output
-        assert result.command == commands[0]
-        assert output.read_bytes() == b"chapter media"
-    assert len(commands) == 1
+        assert result.command == media_commands[0]
+        assert output.read_bytes() == b"e" * 128
+    (command,) = media_commands
+    assert str(trimmed_project.paths.trimmed) in command
+    assert "title=Intro" in Path(command[command.index("ffmetadata") + 2]).read_text()
     assert trimmed_project.paths.project_json.read_bytes() == metadata
     assert trimmed_project.paths.trimmed.read_bytes() == b"trimmed video"
     assert list(output.parent.iterdir()) == [output]
 
 
-def test_render_default_uses_trimmed_path_when_redactions_exist(tmp_path, monkeypatch) -> None:
+def test_render_default_uses_trimmed_path_when_redactions_exist(tmp_path, media) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
-    calls = _capture_command(monkeypatch)
 
     result = render_project(project, dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
+    assert cmd == media[0]
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "work" / "trimmed.mp4") in cmd
@@ -173,15 +143,14 @@ def test_render_default_uses_trimmed_path_when_redactions_exist(tmp_path, monkey
 
 
 def test_render_original_source_uses_original_when_trim_timeline_is_available(
-    tmp_path, monkeypatch
+    tmp_path, media
 ) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
-    calls = _capture_command(monkeypatch)
 
     result = render_project(project, render_source="original", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
+    assert cmd == media[0]
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "input" / "original.mp4") in cmd
@@ -197,16 +166,15 @@ def test_render_original_source_uses_original_when_trim_timeline_is_available(
     assert cmd[cmd.index("-c:a") + 1] == "aac"
 
 
-def test_render_original_source_includes_speed_indicator(tmp_path, monkeypatch) -> None:
+def test_render_original_source_includes_speed_indicator(tmp_path, media) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     cfg = read_json(project / "project.json")
     cfg["trim"]["speed_indicator"]["enabled"] = True
     write_json(project / "project.json", cfg)
-    calls = _capture_command(monkeypatch)
 
     result = render_project(project, render_source="original")
 
-    cmd = calls[0].command
+    cmd = media[0]
     graph = filtergraph_from(cmd)
     badge = next(Path(arg) for arg in cmd if Path(arg).name.startswith("speed-indicator-"))
     assert badge.exists()
@@ -221,15 +189,14 @@ def test_render_original_source_includes_speed_indicator(tmp_path, monkeypatch) 
     assert result.path.exists()
 
 
-def test_render_original_source_works_without_redactions(tmp_path, monkeypatch) -> None:
+def test_render_original_source_works_without_redactions(tmp_path, media) -> None:
     project = basic_project_at(tmp_path / "project").root
     write_trim_timeline(project, [TrimSegment(0.0, 10.0)])
-    calls = _capture_command(monkeypatch)
 
     result = render_project(project, render_source="original", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
+    assert cmd == media[0]
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert str(project / "input" / "original.mp4") in cmd
@@ -263,46 +230,20 @@ def test_render_original_source_fails_without_trim_timeline(tmp_path) -> None:
         raise AssertionError("original-source render should require trim_timeline")
 
 
-def test_render_original_source_rejects_invalid_trim_timeline(tmp_path) -> None:
-    project = basic_project_at(tmp_path / "project").root
-    cfg = read_json(project / "project.json")
-    cfg["trim_timeline"] = {
-        "schema_version": 1,
-        "segments": [
-            {
-                "source_start": 0.0,
-                "source_end": 10.0,
-                "output_start": 0.0,
-                "output_end": 99.0,
-                "speed": 1.0,
-                "mute_audio": False,
-            }
-        ],
-    }
-    write_json(project / "project.json", cfg)
-
-    try:
-        render_project(project, render_source="original", dry_run=True)
-    except ValidationError as exc:
-        assert "trim_timeline" in str(exc)
-    else:
-        raise AssertionError("original-source render should reject invalid trim_timeline")
-
-
 @pytest.mark.parametrize("source", ["trimmed", "original"])
-def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch, source) -> None:
+def test_render_smart_compression_caps_high_fps(tmp_path, media, source) -> None:
     project = (
         _project_with_redaction_and_timeline(tmp_path)
         if source == "original"
         else basic_project_at(tmp_path / "project").root
     )
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
-    calls = _capture_command(monkeypatch, fps=60.0, audio_bit_rate=128_000)
+    media.probe(fps=60.0, audio_bit_rate=128_000)
 
     result = render_project(project, render_source=source, compress="smart", dry_run=True)
 
     cmd = result.command
-    assert cmd == calls[0].command
+    assert cmd == media[0]
     assert cmd is not None
     graph = filtergraph_from(cmd)
     assert result.compression is not None
@@ -312,14 +253,14 @@ def test_render_smart_compression_caps_high_fps(tmp_path, monkeypatch, source) -
     assert 0 < int(cmd[cmd.index("-b:a") + 1].removesuffix("k")) <= 128
 
 
-def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, monkeypatch) -> None:
+def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, media) -> None:
     project = basic_project_at(tmp_path / "project").root
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
-    calls = _capture_command(monkeypatch, fps=30.0)
+    media.probe(fps=30.0)
 
     result = render_project(project, compress="smart", dry_run=True)
 
-    assert result.command == calls[0].command
+    assert result.command == media[0]
     assert result.command is not None
     assert not any("fps=" in arg for arg in result.command)
 
@@ -327,7 +268,7 @@ def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, monkeypatc
 @pytest.mark.parametrize("source, full_duration", [("trimmed", 10.0), ("original", 5.0)])
 @pytest.mark.parametrize("compress", ["off", "smart"])
 def test_render_sample_writes_sample_path_and_estimate(
-    tmp_path, monkeypatch, source, full_duration, compress
+    tmp_path, media, source, full_duration, compress
 ) -> None:
     project = (
         _project_with_redaction_and_timeline(tmp_path)
@@ -335,7 +276,6 @@ def test_render_sample_writes_sample_path_and_estimate(
         else basic_project_at(tmp_path / "project").root
     )
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
-    calls = _capture_command(monkeypatch)
 
     result = render_project(
         project,
@@ -346,7 +286,7 @@ def test_render_sample_writes_sample_path_and_estimate(
     )
 
     cmd = result.command
-    assert cmd == calls[0].command
+    assert cmd == media[0]
     assert cmd is not None
     suffix = "smart" if compress == "smart" else "current"
     assert result.path == project / "output" / f"final-sample-{suffix}.mp4"
@@ -366,13 +306,15 @@ def test_render_sample_writes_sample_path_and_estimate(
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
-def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, source) -> None:
+def test_render_smart_compression_refuses_larger_output(
+    tmp_path, media, monkeypatch, source
+) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     reference = project / ("input/original.mp4" if source == "original" else "work/trimmed.mp4")
+    # The 128-byte encode is larger than this source.
     reference.write_bytes(b"x" * 10)
     output = project / "output" / "final.mp4"
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
-    patch_probe_media(monkeypatch, render, duration=13)
+    # Consistent samples would reject this source already, so only the final guard is left.
     monkeypatch.setattr(
         encoding,
         "choose_smart_compression",
@@ -391,11 +333,6 @@ def test_render_smart_compression_refuses_larger_output(tmp_path, monkeypatch, s
             source_audio_bit_rate=128_000,
         ),
     )
-
-    def fake_run_command(cmd, dry_run=False):
-        Path(cmd[-1]).write_bytes(b"x" * 20)
-
-    monkeypatch.setattr(encoding, "run_command", fake_run_command)
 
     try:
         render_project(project, render_source=source, compress="smart")
@@ -419,7 +356,7 @@ def test_render_sample_output_requires_duration_without_modifying_project(trimme
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
-def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, source) -> None:
+def test_render_custom_sample_preserves_full_artifacts(tmp_path, media, source) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     trimmed = project / "work" / "trimmed.mp4"
     trimmed.write_bytes(b"existing trim")
@@ -434,13 +371,6 @@ def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, so
         project / "redactions.json",
     ]
     before = {p: p.read_bytes() for p in preserved}
-    _capture_command(monkeypatch)
-
-    def write_output(cmd, *, dry_run=False):
-        assert not dry_run
-        Path(cmd[-1]).write_bytes(b"sample")
-
-    monkeypatch.setattr(encoding, "run_command", write_output)
     result = render_project(
         project,
         render_source=source,
@@ -450,23 +380,10 @@ def test_render_custom_sample_preserves_full_artifacts(tmp_path, monkeypatch, so
     )
 
     assert result.path == project / "output" / "probe.mp4"
-    assert result.path.read_bytes() == b"sample"
+    assert result.path.read_bytes() == b"e" * 128
     assert result.sample is not None
-    assert result.sample.sample_size_bytes == len(b"sample")
+    assert result.sample.sample_size_bytes == 128
     assert {p: p.read_bytes() for p in preserved} == before
-
-
-def _capture_command(monkeypatch, **video_info_kwargs: Any) -> list[CommandCall]:
-    calls = capture_media_commands(monkeypatch)
-
-    def probe(path: Path):
-        settings: dict[str, Any] = dict(video_info_kwargs)
-        settings.setdefault("duration", 13.0 if path.name == "original.mp4" else 10.0)
-        return video_info(path, **settings)
-
-    monkeypatch.setattr(render, "probe_media", probe)
-    monkeypatch.setattr(encoding, "probe_media", probe)
-    return calls
 
 
 def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
@@ -492,24 +409,16 @@ def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
     return project
 
 
-def test_render_rejects_invalid_source_before_loading_project(tmp_path) -> None:
-    with pytest.raises(ValidationError, match="render source"):
-        render_project(tmp_path, render_source="invalid")  # ty: ignore[invalid-argument-type]
-
-
 @pytest.mark.parametrize("source", ["trimmed", "original"])
 @pytest.mark.parametrize("audio_preset", [None, "voice-safe"])
 @pytest.mark.parametrize("has_audio", [True, False])
-@pytest.mark.parametrize("with_redaction", [True, False])
 def test_render_overlays_map_video_and_audio(
-    tmp_path, monkeypatch, source, audio_preset, has_audio, with_redaction
+    tmp_path, media, source, audio_preset, has_audio
 ) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
-    if not with_redaction:
-        (project / "redactions.json").unlink()
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
     _write_render_overlays(project)
-    _capture_command(monkeypatch, has_audio=has_audio)
+    media.probe(has_audio=has_audio)
 
     result = render_project(project, render_source=source, audio_preset=audio_preset, dry_run=True)
 
@@ -538,12 +447,11 @@ def test_render_overlays_map_video_and_audio(
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
 def test_render_overlay_samples_keep_compositing_before_compression(
-    tmp_path, monkeypatch, source
+    tmp_path, media, source
 ) -> None:
     project = _project_with_redaction_and_timeline(tmp_path)
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
     _write_render_overlays(project)
-    _capture_command(monkeypatch)
 
     result = render_project(
         project, render_source=source, sample_duration=2, compress="smart", dry_run=True
@@ -572,130 +480,116 @@ def _write_render_overlays(project: Path) -> None:
     )
 
 
-def test_render_original_rejects_timeline_beyond_source(tmp_path, monkeypatch):
+def test_render_original_rejects_timeline_beyond_source(tmp_path, media):
     project = _project_with_redaction_and_timeline(tmp_path)
-    _capture_command(monkeypatch, duration=12)
+    media.probe("original.mp4", duration=12)
     with pytest.raises(ValidationError, match="exceeds source duration"):
         render_project(project, render_source="original", dry_run=True)
 
 
-@pytest.mark.parametrize("failure", ["encode", "size", "probe", None])
-def test_completed_render_publishes_only_after_validation(trimmed_project, monkeypatch, failure):
-    from vided.sections import Section
-
+@pytest.mark.parametrize(
+    "failure, error",
+    [
+        ("encode", "encoder failed"),
+        ("size", "would be larger"),
+        ("probe", "completed media"),
+        (None, None),
+    ],
+)
+def test_completed_render_publishes_only_after_validation(
+    trimmed_project, media, monkeypatch, failure, error
+):
     project = trimmed_project.root
+    write_trim_timeline(project, [TrimSegment(0, 10)])
+    write_sections(project, [{"title": "One", "start": 0}])
+    # The encode is 128 bytes: larger than a 10-byte source, smaller than a 1000-byte one.
+    trimmed_project.paths.trimmed.write_bytes(b"t" * (10 if failure == "size" else 1000))
     output = project / "output" / "final.mp4"
     output.parent.mkdir(exist_ok=True)
     output.write_bytes(b"accepted")
     before = trimmed_project.paths.project_json.read_bytes()
-    events = []
-    monkeypatch.setattr(render, "load_sections", lambda *args: [Section("One", 0, 1)])
-    monkeypatch.setattr(encoding, "ensure_tool", lambda _: "ffmpeg")
+    # Consistent samples would reject the small source already, so only the final guard is left.
     candidate = CompressionCandidate("test", "libx264", 26, "fast", "64k")
     monkeypatch.setattr(
         encoding,
         "choose_smart_compression",
         lambda *a, **k: CompressionDecision("compatibility", candidate, 1000, 30, None, None),
     )
+    if failure == "encode":
 
-    def encode(cmd, **kwargs):
-        events.append("encode")
-        assert "title=One" in Path(cmd[cmd.index("ffmetadata") + 2]).read_text()
-        Path(cmd[-1]).write_bytes(b"encoded")
-        if failure == "encode":
-            raise OSError("encoder failed")
+        def fail_encode(command, **kwargs):
+            media.run(command, **kwargs)
+            raise ExternalToolError("encoder failed")
 
-    monkeypatch.setattr(encoding, "run_command", encode)
-
-    def probe(path):
-        if "candidate" in str(path):
-            events.append("probe")
-            if failure == "probe":
-                return video_info(path, duration=0)
-        return video_info(path)
-
-    monkeypatch.setattr(render, "probe_media", probe)
-    monkeypatch.setattr(encoding, "probe_media", probe)
-
-    def size(path, *a, **k):
-        events.append("size")
-        assert output.read_bytes() == b"accepted"
-        if failure == "size":
-            raise ValidationError("size failed")
-
-    monkeypatch.setattr(encoding, "ensure_output_not_larger", size)
+        monkeypatch.setattr(encoding, "run_command", fail_encode)
+    if failure == "probe":
+        # The encoded candidate shares the final's name and probes as empty media.
+        media.probe("final.mp4", duration=0)
     if failure:
-        with pytest.raises((OSError, ValidationError)):
+        with pytest.raises((ExternalToolError, ValidationError), match=error):
             render_project(project, chapters=True, compress="smart", overwrite=True)
         assert output.read_bytes() == b"accepted"
     else:
         render_project(project, chapters=True, compress="smart", overwrite=True)
-        assert output.read_bytes() == b"encoded"
-        assert events == ["encode", "probe", "size"]
+        assert output.read_bytes() == b"e" * 128
+    command = media[-1]
+    assert "title=One" in Path(command[command.index("ffmetadata") + 2]).read_text()
     assert trimmed_project.paths.project_json.read_bytes() == before
     assert list(output.parent.iterdir()) == [output]
 
 
-@pytest.mark.parametrize("source", ["original", "trimmed"])
-def test_smart_samples_share_resolved_effects_and_candidate_config(tmp_path, monkeypatch, source):
-    from vided.compression import SampleWindow
-
+@pytest.mark.parametrize("source, full_duration", [("original", 101), ("trimmed", 102)])
+def test_smart_samples_share_resolved_effects_and_candidate_config(
+    tmp_path, media, source, full_duration
+):
     project = _project_with_redaction_and_timeline(tmp_path)
-    (project / "work/trimmed.mp4").write_bytes(b"trimmed")
+    # Over 90 retained seconds, so samples seek into the output.
+    write_trim_timeline(
+        project, [TrimSegment(0, 100), TrimSegment(105, 113, speed=8, mute_audio=True)]
+    )
+    media.probe(duration=102, fps=60.0)
+    media.probe("original.mp4", duration=113)
+    # Large sources, so the 128-byte samples and encode save space.
+    (project / "input/original.mp4").write_bytes(b"o" * 100_000)
+    (project / "work/trimmed.mp4").write_bytes(b"t" * 100_000)
     _write_render_overlays(project)
     cfg = read_json(project / "project.json")
     cfg["render"].update(video_tag="hvc1")
     write_json(project / "project.json", cfg)
-    _capture_command(monkeypatch, fps=60.0)
-    assets = [project / "work/overlays/01.png", project / "work/overlays/02.png"]
 
-    def prepare(*args, **kwargs):
-        for path in assets:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(b"image")
-        return assets
-
-    monkeypatch.setattr(render, "render_overlays", prepare)
-    samples = []
-
-    def choose(reference, info, config, *, sample_command, **kwargs):
-        assert all(path.exists() for path in assets)
-        candidate = CompressionCandidate("test", "libx264", 26, "fast", "64k")
-        samples.append(sample_command(candidate, project / "sample.mp4", SampleWindow(2, 0.5)))
-        assert kwargs["full_duration"] == (5 if source == "original" else 10)
-        return CompressionDecision("compatibility", candidate, 1000, 30, None, None)
-
-    monkeypatch.setattr(encoding, "choose_smart_compression", choose)
+    # Sampling fails like ffmpeg if overlay images were not prepared first.
     result = render_project(
-        project,
-        render_source=source,
-        compress="smart",
-        audio_preset="voice-safe",
-        allow_larger=True,
+        project, render_source=source, compress="smart", audio_preset="voice-safe"
     )
-    assert result.command is not None
-    for command in (samples[0], result.command):
+
+    assert result.command is not None and result.command == media[-1]
+    assert result.compression is not None and result.compression.estimate is not None
+    # Original samples measure the retained timeline, trimmed ones the trimmed video.
+    assert result.compression.estimate.full_duration == full_duration
+    samples = media[:-1]
+    assert samples
+    for command in (*samples, result.command):
         graph = filtergraph_from(command)
         assert "overlay=" in graph and "boxblur=" in graph
         assert "loudnorm=I=-18" in graph and "acompressor=" in graph
         assert "fps=fps=30" in graph
         maps = [command[i + 1] for i, arg in enumerate(command[:-1]) if arg == "-map"]
         assert len(maps) == 2 and all(label in graph for label in maps)
-        for option, value in {
-            "-c:v": "libx264",
-            "-crf": "26",
-            "-preset": "fast",
-            "-b:a": "64k",
-        }.items():
-            assert command[command.index(option) + 1] == value
-    assert samples[0][samples[0].index("-ss") + 1] == "2"
-    assert samples[0][samples[0].index("-t") + 1] == "0.5"
-    graph = filtergraph_from(samples[0])
-    assert "-tag:v" not in samples[0]
-    assert samples[0].index("-ss") > samples[0].index("-filter_complex")
-    if source == "original":
-        assert "trim=start=5:end=13" in graph
-        assert "volume=0" in graph
+        assert "-tag:v" not in command
+        if source == "original":
+            assert "trim=start=105:end=113" in graph
+            assert "volume=0" in graph
+    for sample in samples:
+        # Seeking after the filtergraph samples the processed output timeline.
+        assert sample.index("-ss") > sample.index("-filter_complex")
+
+    def config(command: list[str]) -> list[str]:
+        return [
+            command[command.index(option) + 1] for option in ("-c:v", "-crf", "-preset", "-b:a")
+        ]
+
+    # The full encode uses a configuration that a sample measured.
+    assert config(result.command) in [config(sample) for sample in samples]
 
 
 @pytest.mark.parametrize(

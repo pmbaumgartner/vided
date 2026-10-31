@@ -65,8 +65,10 @@ def commands(monkeypatch):
     return captured
 
 
-@pytest.mark.parametrize("overwrite", [False, True])
-@pytest.mark.parametrize("source_kind", ["default", "relative", "absolute"])
+@pytest.mark.parametrize(
+    "source_kind,overwrite",
+    [("default", False), ("relative", False), ("absolute", False), ("default", True)],
+)
 def test_split_cli_commands(split_project, commands, capsys, overwrite, source_kind):
     outputs = [split_project / "output" / "sections" / f"{i:02d}-intro.mp4" for i in (1, 2)]
     source = split_project / "output" / "final.mp4"
