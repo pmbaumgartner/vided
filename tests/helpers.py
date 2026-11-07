@@ -1,15 +1,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from vided.config import ProjectConfig, TrimSettings, project_config_dict
-from vided.ffmpeg import VideoInfo
-from vided.project import Project, ProjectPaths, write_json
+from vided.ffmpeg import MediaInfo
+from vided.project import Project, ProjectPaths
+from vided.documents import write_json
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 from vided.media_command import build_media_graph
+from vided.transcribe import TranscriptLine, Word
 from vided.trimmer import TrimPlan, plan_trim
 
 
@@ -20,7 +22,6 @@ class BasicProject:
 
 
 def video_info(
-    path: Path,
     *,
     duration: float = 10.0,
     fps: float | None = 60.0,
@@ -35,9 +36,8 @@ def video_info(
     format_bit_rate: int | None = None,
     video_bit_rate: int | None = None,
     audio_bit_rate: int | None = 128_000,
-) -> VideoInfo:
-    return VideoInfo(
-        path=path,
+) -> MediaInfo:
+    return MediaInfo(
         width=width,
         height=height,
         duration=duration,
@@ -57,7 +57,7 @@ def video_info(
 def project_config(**changes: Any) -> ProjectConfig:
     """The real defaults for a 10-second 1080p input/original.mp4, plus changes."""
     original = Path("input/original.mp4")
-    return replace(ProjectConfig(original_path=original, video=video_info(original)), **changes)
+    return replace(ProjectConfig(original_path=original, video=video_info()), **changes)
 
 
 def write_project_config(project: Path, **changes: Any) -> None:
@@ -140,5 +140,27 @@ def write_sections(project: Path, sections: Sequence[Mapping[str, Any]]) -> None
             "timeline": "output",
             "trim_timeline": timeline_fingerprint(Project.load(project).require_timeline()),
             "sections": list(sections),
+        },
+    )
+
+
+def word_lines(*starts: float, text: str = "Word") -> list[TranscriptLine]:
+    """One single-word transcript line per source start."""
+    return [
+        TranscriptLine(f"s{index}", "c1", start, text, [Word(text, start)])
+        for index, start in enumerate(starts, 1)
+    ]
+
+
+def write_transcript(
+    project: Path, lines: Sequence[TranscriptLine], *, source_duration: float = 60.0
+) -> None:
+    write_json(
+        project / "work" / "transcript.json",
+        {
+            "schema_version": 1,
+            "timeline": "source",
+            "source_duration": source_duration,
+            "lines": [asdict(line) for line in lines],
         },
     )

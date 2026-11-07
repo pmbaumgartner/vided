@@ -8,7 +8,8 @@ from pathlib import Path
 from .config import FrameSettings
 from .errors import ValidationError
 from .ffmpeg import ensure_tool, ffmpeg_base_args, probe_media, run_command
-from .project import Project, read_json, write_json
+from .documents import read_document, write_json
+from .project import Project
 from .trim_timeline import timeline_fingerprint
 
 
@@ -22,7 +23,7 @@ def build_frame_extraction_command(
     output: Path,
     *,
     timestamp: float,
-    options: FrameSettings,
+    thumbnail_width: int,
     overwrite: bool,
 ) -> list[str]:
     # Accurate seek selects the first available frame at/after the requested time.
@@ -37,7 +38,7 @@ def build_frame_extraction_command(
         "-frames:v",
         "1",
         "-vf",
-        f"scale={options.thumbnail_width}:-2",
+        f"scale={thumbnail_width}:-2",
         "-pix_fmt",
         "yuvj420p",
         "-q:v",
@@ -48,34 +49,33 @@ def build_frame_extraction_command(
     ]
 
 
-def frames_are_current(project: Project, settings: FrameSettings) -> bool:
+def frames_are_current(project: Project, frames: FrameSettings) -> bool:
     """Thumbnails exist for the current trim at the requested sampling."""
     p = project.paths
     if not p.frames_json.exists() or next(p.frames_dir.glob("frame_*.jpg"), None) is None:
         return False
-    frames = read_json(p.frames_json)
+    document = read_document(p.frames_json)
     timeline = project.timeline
     return (
-        frames.get("trim_timeline")
+        isinstance(document, dict)
+        and document.get("trim_timeline")
         == (timeline_fingerprint(timeline) if timeline is not None else None)
-        and frames.get("interval_seconds") == settings.interval_seconds
-        and frames.get("thumbnail_width") == settings.thumbnail_width
+        and document.get("interval_seconds") == frames.interval_seconds
+        and document.get("thumbnail_width") == frames.thumbnail_width
     )
 
 
 def generate_frames(
     project: Project,
     *,
-    settings: FrameSettings | None = None,
+    frames: FrameSettings | None = None,
     overwrite: bool = False,
 ) -> Path:
-    """Extract thumbnails; new sampling settings become the project's frame settings."""
+    """Extract thumbnails; new sampling settings are saved as the project's frame settings."""
     ensure_tool("ffmpeg")
     p = project.paths
-    trimmed = p.trimmed
-    if not trimmed.exists():
-        raise FileNotFoundError(f"Trimmed video not found: {trimmed}. Run `vided trim` first.")
-    options = settings or project.config.frames
+    trimmed = project.require_file(p.trimmed, "Trimmed video", "trim")
+    settings = frames or project.config.frames
 
     if overwrite and p.frames_dir.exists():
         shutil.rmtree(p.frames_dir)
@@ -86,19 +86,23 @@ def generate_frames(
     p.frames_dir.mkdir(parents=True, exist_ok=True)
 
     info = probe_media(trimmed)
-    timestamps = frame_timestamps(info.duration, options.interval_seconds)
-    frames = []
+    timestamps = frame_timestamps(info.duration, settings.interval_seconds)
+    extracted = []
     for idx, t in enumerate(timestamps):
         file = p.frames_dir / f"frame_{idx + 1:06d}.jpg"
         cmd = build_frame_extraction_command(
-            trimmed, file, timestamp=t, options=options, overwrite=overwrite
+            trimmed,
+            file,
+            timestamp=t,
+            thumbnail_width=settings.thumbnail_width,
+            overwrite=overwrite,
         )
         run_command(cmd)
         if not file.is_file():
             # A final request may lie after the last video frame's presentation
             # time but before the container duration. Do not invent a frame.
             continue
-        frames.append(
+        extracted.append(
             {
                 "index": idx,
                 "time": round(t, 6),
@@ -106,25 +110,20 @@ def generate_frames(
             }
         )
 
-    if not frames:
+    if not extracted:
         raise ValidationError(f"No frames were extracted from {trimmed}")
 
     timeline = project.timeline
     frames_json = {
         "schema_version": 1,
         "trim_timeline": timeline_fingerprint(timeline) if timeline is not None else None,
-        "video": {
-            "path": str(trimmed),
-            "width": info.width,
-            "height": info.height,
-            "duration": info.duration,
-        },
-        "interval_seconds": options.interval_seconds,
-        "thumbnail_width": options.thumbnail_width,
-        "frames": frames,
+        "video": {"width": info.width, "height": info.height, "duration": info.duration},
+        "interval_seconds": settings.interval_seconds,
+        "thumbnail_width": settings.thumbnail_width,
+        "frames": extracted,
     }
     write_json(p.frames_json, frames_json)
-    if options != project.config.frames:
+    if settings != project.config.frames:
         # Contact sheets sample at the same interval as the UI's latest thumbnails.
-        replace(project, config=replace(project.config, frames=options)).save()
+        replace(project, config=replace(project.config, frames=settings)).save()
     return p.frames_json

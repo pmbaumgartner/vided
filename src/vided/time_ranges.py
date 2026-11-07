@@ -3,35 +3,56 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import isfinite
 import re
+from typing import Annotated
 
 from .errors import ValidationError
 
+SECONDS_FORMS = "seconds (12.5), a duration with a unit (250ms, 1.5s), or HH:MM:SS(.sss)"
+_CLOCK = re.compile(r"\d{2,}:\d{2}:\d{2}(?:\.\d+)?")
+_DURATION = re.compile(
+    r"(?P<number>[+-]?(?:\d+(?:\.\d*)?|\.\d+))\s*(?P<unit>ms|s|secs?|seconds?)?", re.IGNORECASE
+)
 
-def parse_timestamp(value: object) -> float:
-    """Parse non-negative seconds or an HH:MM:SS(.sss) timestamp."""
-    if isinstance(value, bool):
-        raise ValidationError("time must be seconds or HH:MM:SS(.sss)")
-    if isinstance(value, (int, float)):
+
+class _SecondsMarker:
+    """Marks a settings field whose value is parsed with parse_seconds."""
+
+
+SECONDS = _SecondsMarker()
+Seconds = Annotated[float, SECONDS]
+
+
+def parse_seconds(value: object, *, allow_negative: bool = False) -> float:
+    """The one time grammar for every file and flag: see SECONDS_FORMS."""
+    seconds: float | None = None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
             seconds = float(value)
         except OverflowError as exc:
             raise ValidationError("time must be finite") from exc
-    elif isinstance(value, str) and re.fullmatch(r"\d{2,}:\d{2}:\d{2}(?:\.\d+)?", value):
-        hours, minutes, rest = value.split(":")
-        if int(minutes) >= 60 or float(rest) >= 60:
-            raise ValidationError("timestamp minutes and seconds must be less than 60")
-        seconds = int(hours) * 3600 + int(minutes) * 60 + float(rest)
-    else:
-        raise ValidationError("time must be seconds or HH:MM:SS(.sss)")
-    if not isfinite(seconds) or seconds < 0:
-        raise ValidationError("time must be finite and non-negative")
+    elif isinstance(value, str):
+        text = value.strip()
+        if _CLOCK.fullmatch(text):
+            hours, minutes, rest = text.split(":")
+            if int(minutes) >= 60 or float(rest) >= 60:
+                raise ValidationError("timestamp minutes and seconds must be less than 60")
+            seconds = int(hours) * 3600 + int(minutes) * 60 + float(rest)
+        elif match := _DURATION.fullmatch(text):
+            scale = 1000.0 if (match["unit"] or "").lower() == "ms" else 1.0
+            seconds = float(match["number"]) / scale
+    if seconds is None:
+        raise ValidationError(f"time must be {SECONDS_FORMS}")
+    if not isfinite(seconds):
+        raise ValidationError("time must be finite")
+    if seconds < 0 and not allow_negative:
+        raise ValidationError("time must be non-negative")
     return seconds
 
 
 @dataclass(frozen=True)
 class TimeRange:
-    start: float
-    end: float
+    start: Seconds
+    end: Seconds
 
     def __post_init__(self) -> None:
         if not isfinite(self.start) or not isfinite(self.end):

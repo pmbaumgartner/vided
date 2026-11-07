@@ -21,8 +21,8 @@ from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
 def sample_command(candidate, output, window):
-    spec = MediaSpec(Path("source.mp4"), video_info(Path("source.mp4")), force_video_encode=True)
-    graph = build_media_graph(spec, candidate.apply(EncodeSettings()))
+    spec = MediaSpec(Path("source.mp4"), video_info(), force_video_encode=True)
+    graph = build_media_graph(spec, candidate.encoding)
     return graph.command(output, window=window)
 
 
@@ -30,34 +30,34 @@ def test_selected_candidate_clears_inherited_tag(tmp_path) -> None:
     inherited = EncodeSettings(video_tag="hvc1")
     decision = choose_smart_compression(
         tmp_path / "source.mp4",
-        video_info(tmp_path / "source.mp4", fps=24.0),
+        video_info(fps=24.0),
         inherited,
         sample_command=sample_command,
         dry_run=True,
     )
 
-    effective = decision.candidate.apply(inherited)
+    effective = decision.candidate.encoding
 
     assert effective.video_tag is None
     assert "-tag:v" not in video_encode_args(effective)
 
 
 def test_smart_fps_cap_only_caps_high_fps() -> None:
-    assert smart_fps_cap(video_info(Path("source.mp4"), fps=60.0), max_fps=None) == 30.0
-    assert smart_fps_cap(video_info(Path("source.mp4"), fps=30.0), max_fps=None) is None
-    assert smart_fps_cap(video_info(Path("source.mp4"), fps=60.0), max_fps=24.0) == 24.0
+    assert smart_fps_cap(video_info(fps=60.0), max_fps=None) == 30.0
+    assert smart_fps_cap(video_info(fps=30.0), max_fps=None) is None
+    assert smart_fps_cap(video_info(fps=60.0), max_fps=24.0) == 24.0
 
 
 def test_smart_audio_bitrate_never_increases_source_audio() -> None:
     assert (
         smart_audio_bitrate(
-            video_info(Path("source.mp4"), audio_bit_rate=64_000),
+            video_info(audio_bit_rate=64_000),
             EncodeSettings(audio_bitrate="192k"),
         )
         == "64k"
     )
     requested = smart_audio_bitrate(
-        video_info(Path("source.mp4"), audio_bit_rate=192_000),
+        video_info(audio_bit_rate=192_000),
         EncodeSettings(audio_bitrate="128k"),
     )
     assert 0 < int(requested.removesuffix("k")) <= 128
@@ -65,25 +65,25 @@ def test_smart_audio_bitrate_never_increases_source_audio() -> None:
 
 def test_compatibility_candidates_do_not_use_hevc() -> None:
     candidates = smart_compression_candidates(
-        video_info(Path("source.mp4"), fps=60.0),
+        video_info(fps=60.0),
         EncodeSettings(),
         priority="compatibility",
     )
 
     assert candidates
-    assert all(candidate.video_codec == "libx264" for candidate in candidates)
+    assert all(candidate.encoding.video_codec == "libx264" for candidate in candidates)
 
 
 def test_size_candidates_can_use_hevc() -> None:
     candidates = smart_compression_candidates(
-        video_info(Path("source.mp4"), fps=60.0),
+        video_info(fps=60.0),
         EncodeSettings(),
         priority="size",
     )
 
-    modern = [candidate for candidate in candidates if candidate.video_codec == "libx265"]
+    modern = [candidate for candidate in candidates if candidate.encoding.video_codec == "libx265"]
     assert modern
-    assert all(candidate.video_tag == "hvc1" for candidate in modern)
+    assert all(candidate.encoding.video_tag == "hvc1" for candidate in modern)
 
 
 def test_sample_windows_use_representative_points_for_long_videos() -> None:
@@ -101,8 +101,18 @@ def test_choose_smart_compression_selects_smallest_viable_candidate(tmp_path, mo
     source = tmp_path / "source.mp4"
     source.write_bytes(b"x" * 1000)
     candidates = [
-        CompressionCandidate("first", "libx264", 21, "fast", "64k"),
-        CompressionCandidate("second", "libx264", 29, "fast", "64k"),
+        CompressionCandidate(
+            "first",
+            EncodeSettings(
+                video_codec="libx264", crf=21, preset="fast", audio_codec="aac", audio_bitrate="64k"
+            ),
+        ),
+        CompressionCandidate(
+            "second",
+            EncodeSettings(
+                video_codec="libx264", crf=29, preset="fast", audio_codec="aac", audio_bitrate="64k"
+            ),
+        ),
     ]
     monkeypatch.setattr(
         "vided.compression.smart_compression_candidates", lambda *a, **k: candidates
@@ -120,7 +130,7 @@ def test_choose_smart_compression_selects_smallest_viable_candidate(tmp_path, mo
     monkeypatch.setattr("vided.compression.run_command", fake_runner)
     decision = choose_smart_compression(
         source,
-        video_info(source, duration=10.0, fps=60.0, audio_bit_rate=128_000),
+        video_info(duration=10.0, fps=60.0, audio_bit_rate=128_000),
         EncodeSettings(),
         sample_command=sample_command,
         full_duration=10.0,
@@ -148,7 +158,7 @@ def test_choose_smart_compression_rejects_when_samples_do_not_save_size(
     with pytest.raises(ValidationError, match="could not find"):
         choose_smart_compression(
             source,
-            video_info(source, duration=10.0, fps=60.0),
+            video_info(duration=10.0, fps=60.0),
             EncodeSettings(),
             sample_command=sample_command,
             full_duration=10.0,
@@ -158,7 +168,7 @@ def test_choose_smart_compression_rejects_when_samples_do_not_save_size(
 
 def test_smart_fps_rejects_nonfinite_cap() -> None:
     with pytest.raises(ValidationError):
-        smart_fps_cap(video_info(Path("source.mp4")), max_fps=float("nan"))
+        smart_fps_cap(video_info(), max_fps=float("nan"))
 
 
 def test_samples_use_retained_duration_and_cleanup_partial_failure(tmp_path, monkeypatch):
@@ -179,7 +189,7 @@ def test_samples_use_retained_duration_and_cleanup_partial_failure(tmp_path, mon
     with pytest.raises(RuntimeError, match="failed"):
         choose_smart_compression(
             source,
-            video_info(source, duration=1000),
+            video_info(duration=1000),
             EncodeSettings(),
             full_duration=5,
             sample_command=factory,

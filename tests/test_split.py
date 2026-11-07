@@ -9,7 +9,8 @@ from helpers import write_project_config, write_sections
 from vided import cli, split
 from vided.config import EncodeSettings
 from vided.errors import ValidationError
-from vided.project import Project, read_json, write_json
+from vided.project import Project
+from vided.documents import read_document, write_json
 from vided.sections import load_sections
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
@@ -121,7 +122,7 @@ def test_split_requires_final_video(split_project, commands, capsys, source_kind
     assert cli.main(args) == 1
     stderr = capsys.readouterr().err
     assert str(source) in stderr
-    assert "Run vided render first" in stderr
+    assert f"Run `vided render {split_project}` first" in stderr
     assert commands == []
 
 
@@ -130,18 +131,18 @@ def test_split_checks_all_outputs_before_writing(split_project, commands):
     output.parent.mkdir()
     output.write_bytes(b"existing video")
     with pytest.raises(FileExistsError, match="--overwrite"):
-        split.split_project(split_project)
+        split.split_project(Project.load(split_project))
     assert commands == []
     assert output.read_bytes() == b"existing video"
     assert not (output.parent / "01-intro.mp4").exists()
-    split.split_project(split_project, overwrite=True)
+    split.split_project(Project.load(split_project), overwrite=True)
     assert len(commands) == 2
     assert output.read_bytes() == b"new video"
 
 
 def test_split_rejects_stale_sections_before_writing(split_project, commands, capsys):
     path = split_project / "sections.json"
-    document = read_json(path)
+    document = read_document(path)
     document["trim_timeline"] = "stale"
     write_json(path, document)
     assert cli.main(["split", str(split_project)]) == 1
@@ -185,7 +186,7 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
 
 @pytest.mark.parametrize("overwrite", [False, True])
 def test_split_replaces_owned_set_preserving_unrelated(split_project, commands, overwrite):
-    outputs = split.split_project(split_project)
+    outputs = split.split_project(Project.load(split_project))
     directory = outputs[0].parent
     (directory / "notes.txt").write_text("keep")
     (directory / "manual.mp4").write_bytes(b"manual video")
@@ -193,7 +194,7 @@ def test_split_replaces_owned_set_preserving_unrelated(split_project, commands, 
     (directory / "extras" / "notes.txt").write_text("nested notes")
     (directory / "link").symlink_to("extras", target_is_directory=True)
     write_sections(split_project, [{"title": "Replacement", "start": 0}])
-    new_outputs = split.split_project(split_project, overwrite=overwrite)
+    new_outputs = split.split_project(Project.load(split_project), overwrite=overwrite)
     assert sorted(p.name for p in directory.glob("*.mp4")) == ["01-replacement.mp4", "manual.mp4"]
     assert (directory / "manual.mp4").read_bytes() == b"manual video"
     assert (directory / "extras" / "notes.txt").read_text() == "nested notes"
@@ -202,11 +203,11 @@ def test_split_replaces_owned_set_preserving_unrelated(split_project, commands, 
     assert not list(directory.parent.glob(".sections-*"))
     assert new_outputs[0].read_bytes() == b"new video"
     assert (directory / "notes.txt").read_text() == "keep"
-    assert read_json(directory / ".vided-sections.json") == ["01-replacement.mp4"]
+    assert read_document(directory / ".vided-sections.json") == ["01-replacement.mp4"]
 
 
 def test_split_encode_failure_preserves_prior_set(split_project, commands, monkeypatch):
-    outputs = split.split_project(split_project)
+    outputs = split.split_project(Project.load(split_project))
     before = {p.name: p.read_bytes() for p in outputs[0].parent.iterdir()}
 
     def fail(command):
@@ -216,14 +217,14 @@ def test_split_encode_failure_preserves_prior_set(split_project, commands, monke
 
     monkeypatch.setattr(split, "run_command", fail)
     with pytest.raises(RuntimeError, match="encode failed"):
-        split.split_project(split_project, overwrite=True)
+        split.split_project(Project.load(split_project), overwrite=True)
     assert {p.name: p.read_bytes() for p in outputs[0].parent.iterdir()} == before
     assert not list(outputs[0].parent.parent.glob(".sections-*"))
 
 
 @pytest.mark.parametrize("rollback_fails", [False, True])
 def test_split_publication_failure(split_project, commands, monkeypatch, rollback_fails):
-    outputs = split.split_project(split_project)
+    outputs = split.split_project(Project.load(split_project))
     directory = outputs[0].parent
     before = {p.name: p.read_bytes() for p in directory.iterdir()}
     rename = Path.rename
@@ -237,7 +238,7 @@ def test_split_publication_failure(split_project, commands, monkeypatch, rollbac
 
     monkeypatch.setattr(Path, "rename", fail)
     with pytest.raises((RuntimeError if rollback_fails else OSError), match="failed") as error:
-        split.split_project(split_project, overwrite=True)
+        split.split_project(Project.load(split_project), overwrite=True)
     if rollback_fails:
         (backup,) = directory.parent.glob(".sections-backup-*")
         assert str(backup) in str(error.value)
@@ -256,7 +257,7 @@ def test_split_invalid_manifest_before_encode(split_project, commands, entries):
     directory.mkdir()
     write_json(directory / ".vided-sections.json", entries)
     with pytest.raises(ValidationError, match="manifest"):
-        split.split_project(split_project)
+        split.split_project(Project.load(split_project))
     assert commands == []
 
 
@@ -270,7 +271,7 @@ def test_split_never_removes_directory_contents(split_project, commands, owned):
     if owned:
         write_json(directory / split.OWNERSHIP_MANIFEST, [name])
     with pytest.raises(IsADirectoryError, match="cannot replace a directory"):
-        split.split_project(split_project, overwrite=True)
+        split.split_project(Project.load(split_project), overwrite=True)
     assert commands == []
     assert (manual / "notes.txt").read_text() == "keep"
     assert not list(directory.parent.glob(".sections-*"))
@@ -283,7 +284,7 @@ def test_split_rejects_symlink_output_directory(split_project, commands):
     directory = split_project / "output" / "sections"
     directory.symlink_to(external, target_is_directory=True)
     with pytest.raises(ValidationError, match="must not be a symlink"):
-        split.split_project(split_project, overwrite=True)
+        split.split_project(Project.load(split_project), overwrite=True)
     assert commands == []
     assert directory.is_symlink()
     assert (external / "notes.txt").read_text() == "keep"

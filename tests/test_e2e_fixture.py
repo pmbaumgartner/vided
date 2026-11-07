@@ -11,7 +11,7 @@ from PIL import Image
 from vided.config import TrimSettings
 from vided.contact_sheet import render_contact_sheet
 from vided.ffmpeg import probe_media
-from vided.project import create_project
+from vided.project import Project, create_project
 from vided.render import render_project
 from vided.trimmer import plan_trim, run_trim_plan
 
@@ -87,32 +87,32 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
     with served_ui(project) as base_url:
         assert _read_json(f"{base_url}/api/health") == {"ok": True}
         project_payload = _read_json(f"{base_url}/api/project")
-        assert len(project_payload["frames"]["frames"]) == len(frames)
+        assert len(project_payload["frames"]) == len(frames)
 
         with urlopen(f"{base_url}/{frames[0]['image']}", timeout=5) as response:
             assert response.status == 200
             assert response.headers["Content-Type"] == "image/jpeg"
 
-        payload = _read_json(f"{base_url}/api/redactions")["redactions"]
+        payload = _read_json(f"{base_url}/api/redactions")
         payload["redactions"] = [
             {
                 "id": "e2e-redaction-early",
-                "selected_start_seconds": 5.0,
-                "selected_end_seconds": 11.0,
+                "output_start": 5.0,
+                "output_end": 11.0,
                 "rect": {"x": 60, "y": 40, "w": 180, "h": 140},
                 "style": {"type": "solid", "color": "magenta"},
             },
             {
                 "id": "e2e-redaction-middle",
-                "selected_start_seconds": 25.0,
-                "selected_end_seconds": 31.0,
+                "output_start": 25.0,
+                "output_end": 31.0,
                 "rect": {"x": 150, "y": 80, "w": 180, "h": 150},
                 "style": {"type": "blur", "filter": "boxblur", "luma_radius": 18},
             },
             {
                 "id": "e2e-redaction-late",
-                "selected_start_seconds": 55.0,
-                "selected_end_seconds": 61.0,
+                "output_start": 55.0,
+                "output_end": 61.0,
                 "rect": {"x": 230, "y": 120, "w": 160, "h": 150},
                 "style": {"type": "blur", "filter": "boxblur", "luma_radius": 18},
             },
@@ -124,32 +124,28 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
             method="PUT",
         )
         with urlopen(request, timeout=5) as response:
-            saved_view = json.loads(response.read().decode("utf-8"))["redactions"]
+            saved_view = json.loads(response.read().decode("utf-8"))
             for actual, expected in zip(
                 saved_view["redactions"], payload["redactions"], strict=True
             ):
-                assert actual["selected_start_seconds"] == pytest.approx(
-                    expected["selected_start_seconds"]
-                )
-                assert actual["selected_end_seconds"] == pytest.approx(
-                    expected["selected_end_seconds"]
-                )
+                assert actual["output_start"] == pytest.approx(expected["output_start"])
+                assert actual["output_end"] == pytest.approx(expected["output_end"])
                 assert actual["rect"] == expected["rect"]
 
-        redactions = _read_json(f"{base_url}/api/redactions")["redactions"]
+        redactions = _read_json(f"{base_url}/api/redactions")
         assert [redaction["id"] for redaction in redactions["redactions"]] == [
             "e2e-redaction-early",
             "e2e-redaction-middle",
             "e2e-redaction-late",
         ]
 
-    preview_sheet = render_contact_sheet(project, overwrite=True)
-    final_video = render_project(project, overwrite=True).path
-    final_sheet = render_contact_sheet(project, source="final", overwrite=True)
+    preview_sheet = render_contact_sheet(Project.load(project), overwrite=True)
+    final_video = render_project(Project.load(project), overwrite=True).path
+    final_sheet = render_contact_sheet(Project.load(project), source="final", overwrite=True)
     final_info = probe_media(final_video)
 
-    assert preview_sheet == project.resolve() / "output/contact-sheet-preview.jpg"
-    assert final_sheet == project.resolve() / "output/contact-sheet.jpg"
+    assert preview_sheet == project.resolve() / "output/contact-sheet-trimmed.jpg"
+    assert final_sheet == project.resolve() / "output/contact-sheet-final.jpg"
     assert preview_sheet.exists()
     assert final_sheet.exists()
     assert final_video.exists()

@@ -9,12 +9,12 @@ from pathlib import Path
 
 from .config import TrimSettings
 from .errors import ValidationError
-from .ffmpeg import VideoInfo, run_command
+from .ffmpeg import MediaInfo, run_command
 from .time_ranges import TimeRange
 
 
 def audio_activity_ranges(
-    source: Path, media_info: VideoInfo, settings: TrimSettings
+    source: Path, media_info: MediaInfo, settings: TrimSettings
 ) -> list[TimeRange]:
     """Ranges loud enough to keep; a source without audio is active throughout."""
     duration = media_info.duration
@@ -111,7 +111,7 @@ def pcm_audio_levels(
     return levels
 
 
-def _trim_timebase(media_info: VideoInfo) -> float:
+def _trim_timebase(media_info: MediaInfo) -> float:
     fps = media_info.fps
     if fps is None or fps <= 0:
         return 30.0
@@ -123,7 +123,7 @@ def _trim_timebase(media_info: VideoInfo) -> float:
     return rounded
 
 
-def _read_audio_levels(source: Path, *, media_info: VideoInfo, timebase_fps: float) -> list[float]:
+def _read_audio_levels(source: Path, *, media_info: MediaInfo, timebase_fps: float) -> list[float]:
     if not media_info.has_audio:
         return []
     if not media_info.audio_sample_rate or not media_info.audio_channels:

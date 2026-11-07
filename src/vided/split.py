@@ -9,16 +9,16 @@ import tempfile
 import re
 import unicodedata
 
-from .media_command import audio_encode_args, video_encode_args
 from .errors import ValidationError, already_exists
 from .ffmpeg import (
     ensure_tool,
     ffmpeg_base_args,
+    ffmpeg_decimal,
     ffmpeg_input_args,
     ffmpeg_output_args,
-    ffmpeg_seconds,
     run_command,
 )
+from .media_command import audio_encode_args, video_encode_args
 from .project import Project
 from .sections import load_sections
 
@@ -32,15 +32,13 @@ def section_filename(number: int, title: str) -> str:
 
 
 def split_project(
-    project: Path, *, final_video: Path | None = None, overwrite: bool = False
+    project: Project, *, final_video: Path | None = None, overwrite: bool = False
 ) -> list[Path]:
     """Stage a complete owned set, then publish with rollback on rename failure."""
-    loaded = Project.load(project)
-    sections = load_sections(loaded)
-    p = loaded.paths
-    source = p.final if final_video is None else loaded.resolve(final_video)
-    if not source.is_file():
-        raise FileNotFoundError(f"Missing {source}. Run vided render first.")
+    sections = load_sections(project)
+    p = project.paths
+    final = p.final if final_video is None else project.resolve(final_video)
+    source = project.require_file(final, "Final video", "render")
 
     output_dir = p.output_dir / "sections"
     if output_dir.is_symlink():
@@ -52,7 +50,7 @@ def split_project(
     # Check every destination before writing any part.
     for output in outputs:
         if not overwrite and (output.exists() or output.is_symlink()):
-            raise already_exists("Output", output)
+            raise already_exists("Section video", output)
 
     owned = _load_owned_section_names(output_dir)
     # Ownership covers files, never manually created directory trees.
@@ -62,7 +60,7 @@ def split_project(
             raise IsADirectoryError(f"Section export cannot replace a directory: {candidate}")
 
     ensure_tool("ffmpeg")
-    encoding = loaded.config.render
+    encoding = project.config.render
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".sections-stage-", dir=output_dir.parent))
     try:
@@ -74,11 +72,11 @@ def split_project(
                 candidate.unlink()
         for section, output in zip(sections, outputs, strict=True):
             command = ffmpeg_base_args(overwrite=overwrite)
-            command.extend(["-ss", ffmpeg_seconds(section.start)])
+            command.extend(["-ss", ffmpeg_decimal(section.start)])
             command.extend(ffmpeg_input_args(source))
-            command.extend(["-t", ffmpeg_seconds(section.duration)])
+            command.extend(["-t", ffmpeg_decimal(section.duration)])
             command.extend(video_encode_args(encoding))
-            command.extend(audio_encode_args(encoding))
+            command.extend(audio_encode_args(encoding, reencode=True))
             command.extend(ffmpeg_output_args(staging / output.name))
             run_command(command)
         staged_manifest = staging / OWNERSHIP_MANIFEST

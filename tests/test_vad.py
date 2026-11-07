@@ -8,6 +8,7 @@ import pytest
 from helpers import BasicProject, build_trim_command_for_test, video_info
 from vided import vad
 from vided.config import TrimSettings, VadSettings
+from vided.errors import ValidationError
 from vided.time_ranges import TimeRange
 
 
@@ -16,7 +17,7 @@ def test_build_vad_report_merges_speech_and_manual_keep_ranges(tmp_path) -> None
     source = project / "input" / "original.mp4"
     audio = project / "work" / "vad.wav"
     settings = VadSettings(
-        merge_speech_gap_seconds=0.25,
+        merge_gap_seconds=0.25,
         manual_keep_ranges=(TimeRange(start=5.0, end=6.0),),
     )
 
@@ -24,7 +25,7 @@ def test_build_vad_report_merges_speech_and_manual_keep_ranges(tmp_path) -> None
         project_root=project,
         source_video=source,
         audio_source=audio,
-        media_info=video_info(source, duration=8.0, fps=30.0),
+        media_info=video_info(duration=8.0, fps=30.0),
         settings=settings,
         speech_ranges=[
             TimeRange(start=1.0, end=2.0),
@@ -47,7 +48,7 @@ def test_build_vad_report_keeps_full_video_when_no_speech_is_detected(tmp_path) 
         project_root=project,
         source_video=source,
         audio_source=None,
-        media_info=video_info(source, duration=8.0, fps=30.0),
+        media_info=video_info(duration=8.0, fps=30.0),
         settings=VadSettings(),
         speech_ranges=[],
     )
@@ -103,8 +104,8 @@ def test_speech_ranges_from_probabilities_uses_thresholds() -> None:
         model=model,
         settings=VadSettings(
             threshold=0.5,
-            min_speech_duration_ms=1,
-            min_silence_duration_ms=0,
+            min_speech_ms=1,
+            min_silence_ms=0,
             speech_pad_ms=0,
         ),
     )
@@ -117,8 +118,8 @@ def test_speech_ranges_from_probabilities_uses_thresholds() -> None:
             model=model,
             settings=VadSettings(
                 threshold=0.5,
-                min_speech_duration_ms=1,
-                min_silence_duration_ms=0,
+                min_speech_ms=1,
+                min_silence_ms=0,
                 speech_pad_ms=0,
             ),
         )
@@ -131,7 +132,7 @@ def test_vad_trim_command_preview_does_not_create_vad_report(
 ) -> None:
     project = basic_project.root
 
-    with pytest.raises(vad.ProjectError, match="VAD ranges not found or stale"):
+    with pytest.raises(ValidationError, match="VAD ranges not found or stale"):
         build_trim_command_for_test(project, settings=TrimSettings(detector="vad"))
 
     assert not (project / "work" / "vad_ranges.json").exists()
@@ -140,7 +141,7 @@ def test_vad_trim_command_preview_does_not_create_vad_report(
 
 @pytest.mark.parametrize(
     "settings",
-    [{"threshold": 2}, {"speech_pad_ms": -1}, {"merge_speech_gap_seconds": float("nan")}],
+    [{"threshold": 2}, {"speech_pad_ms": -1}, {"merge_gap_seconds": float("nan")}],
 )
 def test_vad_settings_validate_at_construction(settings) -> None:
     with pytest.raises(vad.ValidationError):

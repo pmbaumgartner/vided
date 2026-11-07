@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .overlays import Overlay
-from .redactions import BlurStyle, Redaction, SolidStyle
+from .redactions import BlurStyle, ResolvedRedaction, SolidStyle
 
 
 def _expr_between(start: float, end: float) -> str:
@@ -12,7 +12,7 @@ def _expr_between(start: float, end: float) -> str:
 
 
 def build_final_filtergraph(
-    redactions: list[Redaction],
+    redactions: list[ResolvedRedaction],
     *,
     overlays: list[Overlay] | None = None,
     input_label: str = "0:v",
@@ -46,7 +46,7 @@ def build_final_filtergraph(
 
 
 def _build_redaction_filtergraph(
-    redactions: list[Redaction],
+    redactions: list[ResolvedRedaction],
     *,
     input_label: str = "0:v",
     output_label: str = "vout",
@@ -82,10 +82,10 @@ def _build_redaction_filtergraph(
 
     for idx, (r, style) in enumerate(blur):
         power = style.luma_power
-        # Full-resolution planes keep odd crop sizes and positions exact.
-        # Retain a positive radius so unsupported tiny crops cannot silently skip blur.
+        # Full-resolution planes keep odd crop sizes and positions exact. ffmpeg needs
+        # radius < side / 2; keep it positive so tiny crops fail rather than skip blur.
         min_side = min(r.rect.w, r.rect.h)
-        luma_radius = max(1, min(style.luma_radius, min_side // 2))
+        luma_radius = max(1, min(style.luma_radius, (min_side - 1) // 2))
         chroma_radius = luma_radius
         enable = _expr_between(r.start, r.end)
         parts.append(
@@ -107,7 +107,6 @@ def _build_redaction_filtergraph(
     return ";\n".join(parts)
 
 
-def write_filtergraph(path: Path, graph: str) -> Path:
+def write_filtergraph(path: Path, graph: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(graph + "\n", encoding="utf-8")
-    return path

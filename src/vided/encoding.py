@@ -20,12 +20,13 @@ from .compression import (
     SampleWindow,
     SizeEstimate,
     choose_smart_compression,
+    compression_hint,
     format_size,
     smart_fps_cap,
 )
 from .config import EncodeSettings
 from .errors import ValidationError, already_exists
-from .ffmpeg import VideoInfo, ensure_tool, probe_media, run_command
+from .ffmpeg import MediaInfo, ensure_tool, probe_media, run_command
 from .filtergraph import write_filtergraph
 from .media_command import MediaSpec, build_media_graph
 from .project import Project, ProjectPaths
@@ -65,6 +66,7 @@ def ensure_output_not_larger(
     reference: Path,
     *,
     allow_larger: bool,
+    priority: CompressionPriority,
 ) -> None:
     if allow_larger:
         return
@@ -79,13 +81,11 @@ def ensure_output_not_larger(
     raise ValidationError(
         "compressed output would be larger than its source "
         f"({format_size(output_size)} > {format_size(reference_size)}). "
-        "Use --allow-larger to keep it anyway, or try --compression-priority size "
-        "or a lower --max-fps."
+        f"Use --allow-larger to keep it anyway. {compression_hint(priority)}"
     )
 
 
-def validate_completed_media(info: VideoInfo) -> None:
-
+def validate_completed_media(info: MediaInfo) -> None:
     if (
         not math.isfinite(info.duration)
         or info.duration <= 0
@@ -180,10 +180,10 @@ def protected_project_paths(p: ProjectPaths) -> tuple[Path, ...]:
 
 @dataclass(frozen=True)
 class MediaTarget:
-    """Where one trim or render writes: its full `output`, or a disposable sample of it."""
+    """Where one trim or render writes: its `full_output`, or a disposable sample of it."""
 
-    path: Path
-    output: Path
+    destination: Path
+    full_output: Path
     sample_duration: float | None
     work_dir: Path
 
@@ -241,9 +241,9 @@ def encode_media(
     max_fps: float | None = None,
     allow_larger: bool = False,
     dry_run: bool = False,
-    save: Project | None = None,
+    project_to_save: Project | None = None,
 ) -> MediaResult:
-    """Encode a sibling candidate, validate it, then publish it, saving `save` alongside.
+    """Encode a sibling candidate, validate it, then publish it with `project_to_save`.
 
     A smart-compressed full output larger than its source is refused unless
     `allow_larger`. Samples never save project metadata.
@@ -258,39 +258,44 @@ def encode_media(
             spec.info,
             encoding,
             sample_command=lambda candidate, destination, window: build_media_graph(
-                spec, candidate.apply(encoding), fps_cap=fps_cap
+                spec, candidate.encoding, fps_cap=fps_cap
             ).command(destination, window=window),
             priority=compression_priority,
             output_fps=fps_cap,
             full_duration=spec.output_duration,
             sample_dir=target.work_dir / "compression-samples",
-            sample_label=target.output.stem,
+            sample_label=target.full_output.stem,
             dry_run=dry_run,
         )
-        encoding = decision.candidate.apply(encoding)
+        encoding = decision.candidate.encoding
     window = None if target.sample_duration is None else SampleWindow(0.0, target.sample_duration)
     graph = build_media_graph(spec, encoding, fps_cap=fps_cap, chapters=job.chapters)
     if dry_run:
-        command = graph.command(target.path, window=window)
+        command = graph.command(target.destination, window=window)
         run_command(command, dry_run=True)
     else:
-        with media_candidate(target.path) as candidate:
+        with media_candidate(target.destination) as candidate:
             command = graph.command(candidate, window=window)
             if job.filtergraph_log is not None and graph.filtergraph is not None:
                 write_filtergraph(job.filtergraph_log, graph.filtergraph)
             run_command(command)
             validate_completed_media(probe_media(candidate))
             if decision is not None and window is None:
-                ensure_output_not_larger(candidate, spec.source, allow_larger=allow_larger)
-            metadata = save if window is None else None
+                ensure_output_not_larger(
+                    candidate,
+                    spec.source,
+                    allow_larger=allow_larger,
+                    priority=compression_priority,
+                )
+            metadata = project_to_save if window is None else None
             publish_media(
                 candidate,
-                target.path,
+                target.destination,
                 metadata=None if metadata is None else metadata.paths.project_json,
                 write_metadata=None if metadata is None else metadata.save,
             )
     sample = None
     if window is not None:
-        size = None if dry_run else target.path.stat().st_size
+        size = None if dry_run else target.destination.stat().st_size
         sample = SizeEstimate(window.duration, spec.output_duration, size)
-    return MediaResult(target.path, command, sample, decision)
+    return MediaResult(target.destination, command, sample, decision)

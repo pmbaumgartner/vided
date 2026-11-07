@@ -9,7 +9,8 @@ import pytest
 from helpers import basic_project_at, write_sections
 from vided import chapters, cli
 from vided.errors import ValidationError
-from vided.project import Project, write_json
+from vided.project import Project
+from vided.documents import write_json
 import vided.render as render
 from vided.sections import Section, load_sections
 from vided.trim_timeline import TrimSegment, TrimTimeline
@@ -53,7 +54,7 @@ def test_format_chapters_escapes_metadata_characters(character):
 def test_missing_sections_fail_before_any_rendering(chapter_project, media_commands):
     (chapter_project / "sections.json").unlink()
     with pytest.raises(ValidationError):
-        render.render_project(chapter_project, chapters=True)
+        render.render_project(Project.load(chapter_project), chapters=True)
     assert not media_commands
     assert not (chapter_project / "output").exists()
 
@@ -69,9 +70,7 @@ def test_chapters_dry_run_prints_command_without_writes(
         if p.is_file()
     }
     assert (
-        cli.main(
-            ["render", str(chapter_project), "--render-source", source, "--chapters", "--dry-run"]
-        )
+        cli.main(["render", str(chapter_project), "--source", source, "--chapters", "--dry-run"])
         == 0
     )
     stdout = capsys.readouterr().out
@@ -93,7 +92,7 @@ def test_sample_skips_chapters_even_when_sections_are_invalid(
     (chapter_project / "sections.json").write_text("not JSON", encoding="utf-8")
     media_commands.probe(duration=10)
     result = render.render_project(
-        chapter_project, render_source=source, chapters=True, sample_duration=1, dry_run=True
+        Project.load(chapter_project), source=source, chapters=True, sample_duration=1, dry_run=True
     )
     assert result.command is not None
     assert "ffmetadata" not in result.command
@@ -108,7 +107,7 @@ def test_copy_path_chapters_protect_existing_output(chapter_project, media_comma
     output.write_bytes(b"existing final")
 
     with pytest.raises(FileExistsError, match="--overwrite"):
-        render.render_project(chapter_project, chapters=True)
+        render.render_project(Project.load(chapter_project), chapters=True)
     assert not media_commands
     assert output.read_bytes() == b"existing final"
 
@@ -124,6 +123,7 @@ def test_cli_chapters_fixture_titles_and_times(prepared_e2e_project, mode):
         write_json(
             project / "redactions.json",
             {
+                "schema_version": 1,
                 "timeline": "source",
                 "redactions": [
                     {
@@ -135,10 +135,10 @@ def test_cli_chapters_fixture_titles_and_times(prepared_e2e_project, mode):
                 ],
             },
         )
-        args += ["--render-source", "trimmed"]
+        args += ["--source", "trimmed"]
     elif mode == "original":
         output = project / "output" / "custom-chapters.mp4"
-        args += ["--render-source", "original", "--output", str(output)]
+        args += ["--source", "original", "--output", str(output)]
     assert cli.main(args) == 0
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(output)],

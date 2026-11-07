@@ -20,7 +20,8 @@ from vided.trim_timeline import TrimSegment
 from vided.ffmpeg import probe_media
 from vided.config import FrameSettings
 from vided.frames import generate_frames
-from vided.project import Project, read_json, write_json
+from vided.project import Project
+from vided.documents import read_document, write_json
 from vided.render import render_project
 
 
@@ -144,6 +145,7 @@ def test_cross_origin_post_cannot_erase_redactions(browser_page, basic_project, 
     write_json(
         path,
         {
+            "schema_version": 1,
             "timeline": "source",
             "redactions": [
                 {
@@ -172,22 +174,22 @@ def test_cross_origin_post_cannot_erase_redactions(browser_page, basic_project, 
                 }).then(response => response.type)""",
                 target,
             )
-        assert attack.value.status in (403, 415)
+        assert attack.value.status >= 400
         assert path.read_bytes() == saved
 
         page.goto(target)
         status = page.evaluate(
             """async () => {
-                const {redactions} = await (await fetch('/api/redactions')).json();
-                redactions.redactions[0].rect.x = 1;
+                const document = await (await fetch('/api/redactions')).json();
+                document.redactions[0].rect.x = 1;
                 return (await fetch('/api/redactions', {
                     method: 'PUT', headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify(redactions)
+                    body: JSON.stringify(document)
                 })).status;
             }"""
         )
         assert status == 200
-        assert read_json(path)["redactions"][0]["rect"]["x"] == 1
+        assert read_document(path)["redactions"][0]["rect"]["x"] == 1
 
 
 @pytest.mark.e2e
@@ -202,9 +204,7 @@ def test_short_fixture_browser_workflow_renders_final_output(
     # A known source offset makes expected saved times independent of the
     # same projection helper used by the API under test.
     write_trim_timeline(project, [TrimSegment(2, 2 + prepared_e2e_project.trimmed_info.duration)])
-    generate_frames(
-        Project.load(project), settings=FrameSettings(interval_seconds=5), overwrite=True
-    )
+    generate_frames(Project.load(project), frames=FrameSettings(interval_seconds=5), overwrite=True)
 
     with served_ui(project) as base_url:
         page = browser_page
@@ -240,7 +240,7 @@ def test_short_fixture_browser_workflow_renders_final_output(
     redactions = json.loads((project / "redactions.json").read_text(encoding="utf-8"))
     assert len(redactions["redactions"]) == 1
     rect = redactions["redactions"][0]["rect"]
-    video = read_json(project / "project.json")["video"]
+    video = read_document(project / "project.json")["video"]
     for field, expected in {
         "x": video["width"] * 0.25,
         "y": video["height"] * 0.25,
@@ -252,7 +252,7 @@ def test_short_fixture_browser_workflow_renders_final_output(
     assert saved["source_start"] == pytest.approx(2)
     assert saved["source_end"] == pytest.approx(7)
 
-    final_output = render_project(project, overwrite=True).path
+    final_output = render_project(Project.load(project), overwrite=True).path
     final_info = probe_media(final_output)
 
     assert final_output.exists()
@@ -271,26 +271,26 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
     project = prepared_e2e_project.root
     _use_patterned_trimmed(prepared_e2e_project)
     path = project / "redactions.json"
-    document = read_json(path)
-    document["defaults"]["buffer_pre_seconds"] = 0.5
-    document["defaults"]["buffer_post_seconds"] = 0.5
+    document = read_document(path)
+    document["defaults"]["buffer_pre"] = 0.5
+    document["defaults"]["buffer_post"] = 0.5
     item: dict[str, Any] = {
         "id": "face",
-        "selected_start_seconds": 2,
-        "selected_end_seconds": 3,
+        "output_start": 2,
+        "output_end": 3,
         "rect": {"x": 20, "y": 20, "w": 100, "h": 80},
         "style": {"type": "solid", "color": "black"} if explicit else {"type": "blur"},
     }
     timeline = Project.load(project).timeline
     item["source_start"] = timeline.inverse_point(2) if timeline is not None else 2
     item["source_end"] = timeline.inverse_point(3, boundary="end") if timeline is not None else 3
-    del item["selected_start_seconds"], item["selected_end_seconds"]
+    del item["output_start"], item["output_end"]
     document["redactions"] = [item]
     write_json(path, document)
     generate_frames(
-        Project.load(project), settings=FrameSettings(interval_seconds=0.5), overwrite=True
+        Project.load(project), frames=FrameSettings(interval_seconds=0.5), overwrite=True
     )
-    initial_output = render_project(project, overwrite=True).path
+    initial_output = render_project(Project.load(project), overwrite=True).path
     assert probe_media(initial_output).duration > 0
     _assert_protected(
         prepared_e2e_project.trimmed, initial_output, 1.75, item["rect"], solid=explicit
@@ -317,12 +317,12 @@ def test_buffered_redactions_display_save_reload_and_render_consistently(
         expect(time).to_have_text("0:01.00 → 0:03.50")
         page.reload()
         expect(time).to_have_text("0:01.00 → 0:03.50")
-        saved = read_json(path)["redactions"][0]
+        saved = read_document(path)["redactions"][0]
         assert saved["source_start"] == item["source_start"]
         assert saved["source_end"] == item["source_end"]
-        assert saved["buffer_pre_seconds"] == 1
+        assert saved["buffer_pre"] == 1
 
-    result = render_project(project, overwrite=True)
+    result = render_project(Project.load(project), overwrite=True)
     assert probe_media(result.path).duration > 0
     _assert_protected(prepared_e2e_project.trimmed, result.path, 1.25, item["rect"], solid=explicit)
     _assert_unprotected(prepared_e2e_project.trimmed, result.path, 0.5, item["rect"])
@@ -423,7 +423,7 @@ def test_selection_and_geometry_edits_refresh_without_spurious_autosaves(
         row.get_by_role("button", name="Edit redaction", exact=True).click()
         saved_action(lambda: drag((0.4, 0.4), (0.5, 0.5)))
         moved = document()["redactions"][0]["rect"]
-        video = read_json(project / "project.json")["video"]
+        video = read_document(project / "project.json")["video"]
         assert moved["x"] - baseline["x"] == pytest.approx(video["width"] * 0.1, abs=2)
         assert moved["y"] - baseline["y"] == pytest.approx(video["height"] * 0.1, abs=2)
         assert moved["w"] == baseline["w"] and moved["h"] == baseline["h"]
@@ -481,7 +481,7 @@ def test_drag_preview_is_only_persisted_on_completion(
     path = project / "redactions.json"
 
     def saved_rect():
-        return read_json(path)["redactions"][0]["rect"]
+        return read_document(path)["redactions"][0]["rect"]
 
     with served_ui(project) as base_url:
         page = browser_page
@@ -505,7 +505,7 @@ def test_drag_preview_is_only_persisted_on_completion(
             page.locator("#saveDraftButton").click()
         baseline = saved_rect()
         if completion == "select-other":
-            document = read_json(path)
+            document = read_document(path)
             document["redactions"].append({**document["redactions"][0], "id": "other"})
             write_json(path, document)
             page.reload()

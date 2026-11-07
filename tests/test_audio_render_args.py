@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from helpers import filtergraph_from, write_trim_timeline
+from vided.project import Project
 from vided.trim_timeline import TrimSegment
-from vided.project import write_json
+from vided.documents import write_json
 import vided.render as render
 
 
@@ -11,7 +12,7 @@ def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
 ) -> None:
     project = trimmed_project.root
 
-    result = render.render_project(project, audio_preset="level", dry_run=True)
+    result = render.render_project(Project.load(project), audio_preset="level", dry_run=True)
 
     cmd = result.command
     assert cmd == media_commands[0]
@@ -31,6 +32,7 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
     write_json(
         project / "redactions.json",
         {
+            "schema_version": 1,
             "timeline": "source",
             "redactions": [
                 {
@@ -44,7 +46,7 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
         },
     )
 
-    result = render.render_project(project, audio_preset="voice-safe", dry_run=True)
+    result = render.render_project(Project.load(project), audio_preset="voice-safe", dry_run=True)
 
     cmd = result.command
     assert cmd == media_commands[0]
@@ -65,13 +67,16 @@ def test_render_audio_preset_warns_and_renders_video_only_without_audio(
     project = trimmed_project.root
     media_commands.probe(has_audio=False)
 
-    result = render.render_project(project, audio_preset="level", dry_run=True)
+    result = render.render_project(Project.load(project), audio_preset="level", dry_run=True)
 
     cmd = result.command
     assert cmd == media_commands[0]
     assert cmd is not None
     assert "-c:a" not in cmd
-    assert "audio preset requested but trimmed video has no audio stream" in capsys.readouterr().err
+    assert (
+        "audio preset requested but the trimmed video has no audio stream"
+        in capsys.readouterr().err
+    )
 
 
 def test_render_honors_explicit_audio_settings_and_default_copy(
@@ -79,12 +84,12 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
 ) -> None:
     project = trimmed_project.root
     write_trim_timeline(project, [TrimSegment(0, 10)])
-    from vided.project import read_json
+    from vided.documents import read_document
 
-    cfg = read_json(project / "project.json")
+    cfg = read_document(project / "project.json")
     cfg["render"].update(audio_codec="aac", audio_bitrate="96k")
     write_json(project / "project.json", cfg)
-    cmd = render.render_project(project, render_source="original", dry_run=True).command
+    cmd = render.render_project(Project.load(project), source="original", dry_run=True).command
     assert cmd is not None
     assert cmd[cmd.index("-c:a") + 1] == "aac"
     assert cmd[cmd.index("-b:a") + 1] == "96k"
@@ -94,6 +99,7 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
     write_json(
         project / "redactions.json",
         {
+            "schema_version": 1,
             "timeline": "source",
             "redactions": [
                 {
@@ -106,7 +112,7 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
             ],
         },
     )
-    cmd = render.render_project(project, dry_run=True).command
+    cmd = render.render_project(Project.load(project), dry_run=True).command
     assert cmd is not None
     assert cmd[cmd.index("-c:a") + 1] == "copy"
     assert "-b:a" not in cmd
@@ -116,7 +122,7 @@ def test_render_sample_has_bounded_media_output_options(trimmed_project, media_c
     project = trimmed_project.root
     write_trim_timeline(project, [TrimSegment(0, 10)])
     result = render.render_project(
-        project, render_source="original", sample_duration=2.5, dry_run=True
+        Project.load(project), source="original", sample_duration=2.5, dry_run=True
     )
     cmd = result.command
     assert cmd is not None

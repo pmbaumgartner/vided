@@ -12,7 +12,7 @@ from vided.audio_presets import list_audio_presets
 from vided.audio_preview import render_audio_preview
 from vided.config import TrimSettings
 from vided.ffmpeg import probe_media, run_command
-from vided.project import create_project
+from vided.project import Project, create_project
 from vided.render import render_project
 from vided.trim_timeline import TrimSegment
 from vided.trimmer import plan_trim, run_trim_plan
@@ -55,8 +55,8 @@ def test_audio_presets_and_preview_smoke_with_ffmpeg(
 
     write_trim_timeline(project, [TrimSegment(source_start=0.0, source_end=3.0)])
 
-    preview = render_audio_preview(project, audio_preset="level", overwrite=True).path
-    final = render_project(project, audio_preset="voice-safe", overwrite=True).path
+    preview = render_audio_preview(Project.load(project), audio_preset="level", overwrite=True).path
+    final = render_project(Project.load(project), audio_preset="voice-safe", overwrite=True).path
 
     assert probe_media(preview).has_audio
     assert probe_media(final).has_audio
@@ -85,13 +85,13 @@ def test_realistic_fixture_audio_preview_and_render_all_presets(
 
     for preset in list_audio_presets():
         preview = render_audio_preview(
-            project,
+            Project.load(project),
             audio_preset=preset.name,
             output=Path(f"output/audio-preview-{preset.name}.mp4"),
             overwrite=True,
         ).path
         final = render_project(
-            project,
+            Project.load(project),
             audio_preset=preset.name,
             output=Path(f"output/final-{preset.name}.mp4"),
             overwrite=True,

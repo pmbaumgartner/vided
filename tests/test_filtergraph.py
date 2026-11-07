@@ -5,7 +5,7 @@ import pytest
 
 from vided.filtergraph import build_final_filtergraph
 from vided.overlays import Overlay
-from vided.redactions import BlurStyle, Rect, Redaction, SolidStyle
+from vided.redactions import BlurStyle, Rect, ResolvedRedaction, SolidStyle
 
 
 def _render_graph(graph: str, *, output: str = "vout", extra_inputs: tuple[str, ...] = ()) -> bytes:
@@ -40,7 +40,7 @@ def _render_graph(graph: str, *, output: str = "vout", extra_inputs: tuple[str, 
 def test_final_filtergraph_contains_crop_blur_and_overlay() -> None:
     graph = build_final_filtergraph(
         [
-            Redaction(
+            ResolvedRedaction(
                 id="r1",
                 start=1.0,
                 end=2.0,
@@ -65,7 +65,7 @@ def test_final_filtergraph_accepts_custom_labels() -> None:
 def test_chroma_radius_is_clamped_for_small_rectangles() -> None:
     graph = build_final_filtergraph(
         [
-            Redaction(
+            ResolvedRedaction(
                 id="r1",
                 start=1.0,
                 end=2.0,
@@ -78,14 +78,16 @@ def test_chroma_radius_is_clamped_for_small_rectangles() -> None:
 
 
 def test_empty_blur_style_uses_defaults() -> None:
-    graph = build_final_filtergraph([Redaction("blur", 0, 1, Rect(0, 0, 100, 100), BlurStyle())])
+    graph = build_final_filtergraph(
+        [ResolvedRedaction("blur", 0, 1, Rect(0, 0, 100, 100), BlurStyle())]
+    )
     assert "boxblur=luma_radius=18:luma_power=3:chroma_radius=18:chroma_power=3" in graph
 
 
 def test_blur_accepts_zero_power() -> None:
     graph = build_final_filtergraph(
         [
-            Redaction(
+            ResolvedRedaction(
                 "blur",
                 0,
                 1,
@@ -99,7 +101,7 @@ def test_blur_accepts_zero_power() -> None:
 
 def test_solid_style_uses_safe_color_and_timing() -> None:
     graph = build_final_filtergraph(
-        [Redaction("solid", 1, 2, Rect(10, 20, 100, 80), SolidStyle("#ff0000@0.5"))]
+        [ResolvedRedaction("solid", 1, 2, Rect(10, 20, 100, 80), SolidStyle("#ff0000@0.5"))]
     )
     assert "drawbox=x=10:y=20:w=100:h=80:color=#ff0000@0.5:t=fill" in graph
     assert "enable='between(t\\,1.000000\\,2.000000)'" in graph
@@ -122,10 +124,10 @@ def test_solid_style_uses_safe_color_and_timing() -> None:
 def test_overlays_follow_redactions_with_input_indices_and_windows(tmp_path) -> None:
     graph = build_final_filtergraph(
         [
-            Redaction("solid", 1, 2, Rect(0, 0, 100, 80), SolidStyle()),
-            Redaction("blur", 1, 2, Rect(0, 0, 100, 80), BlurStyle()),
+            ResolvedRedaction("solid", 1, 2, Rect(0, 0, 100, 80), SolidStyle()),
+            ResolvedRedaction("blur", 1, 2, Rect(0, 0, 100, 80), BlurStyle()),
         ],
-        overlays=[Overlay("title", "Title", 1, 3), Overlay("lower-third", "Name", 4, 8)],
+        overlays=[Overlay("title", "Title", 1, 3), Overlay("callout", "Name", 4, 8)],
         input_label="trimv",
         output_label="done",
     )
@@ -212,7 +214,7 @@ def test_encoded_blur_covers_odd_edges_without_spilling(tmp_path) -> None:
 
     for width, height in [(21, 21), (3, 5)]:
         rect = Rect(11, 11, width, height)
-        graph = build_final_filtergraph([Redaction("r", 1, 2, rect, BlurStyle())])
+        graph = build_final_filtergraph([ResolvedRedaction("r", 1, 2, rect, BlurStyle())])
         output = tmp_path / f"blur-{width}-{height}.mkv"
         run(
             "-i",

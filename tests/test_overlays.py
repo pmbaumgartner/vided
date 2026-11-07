@@ -1,19 +1,26 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 from PIL import Image, ImageChops, ImageStat
 import pytest
 
-from helpers import plan_with_timeline, video_info, write_project_config
+from helpers import (
+    plan_with_timeline,
+    video_info,
+    word_lines,
+    write_project_config,
+    write_transcript,
+)
 from vided import cli, trimmer
 from vided.config import SpeedIndicatorSettings, TrimSettings
 from vided.errors import ValidationError
-from vided.overlays import Overlay, load_overlays, render_overlays
-from vided.project import Project, read_json, write_json
+from vided.overlays import Overlay, load_overlays, overlay_warnings, render_overlays
+from vided.project import Project
+from vided.documents import read_document, write_json
+from vided.transcribe import TranscriptLine, Word
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 
-VIDEO = video_info(Path("input/original.mp4"), width=1280, height=720)
+VIDEO = video_info(width=1280, height=720)
 
 
 @pytest.fixture
@@ -28,7 +35,7 @@ def overlay_project(tmp_path):
             "trim_timeline": timeline_fingerprint(timeline),
             "overlays": [
                 {"type": "title", "text": "Universe\nNASA", "start": 0},
-                {"type": "lower-third", "text": "Light-years", "start": "00:00:05"},
+                {"type": "callout", "text": "Light-years", "start": "00:00:05"},
             ],
         },
     )
@@ -37,15 +44,14 @@ def overlay_project(tmp_path):
 
 def change_document(project, **changes):
     path = project / "overlays.json"
-    document = read_json(path)
+    document = read_document(path)
     document.update(changes)
     write_json(path, document)
 
 
 def test_render_overlays_writes_full_frame_pngs(overlay_project):
-    paths = render_overlays(
-        Project.load(overlay_project), load_overlays(Project.load(overlay_project))
-    )
+    project = Project.load(overlay_project)
+    paths = [path for _, path in render_overlays(project, load_overlays(project))]
     assert paths == [
         overlay_project / "work/overlays/01.png",
         overlay_project / "work/overlays/02.png",
@@ -70,7 +76,7 @@ def test_overlays_cli_preview_and_overwrite(overlay_project, media_commands, cap
     output = capsys.readouterr()
     assert "#\tType\tStart\tEnd\tText" in output.out
     assert "1\ttitle\t0.000\t3.000\tUniverse NASA" in output.out
-    assert "2\tlower-third\t5.000\t9.000\tLight-years" in output.out
+    assert "2\tcallout\t5.000\t9.000\tLight-years" in output.out
     assert output.err == ""
     assert [float(cmd[cmd.index("-ss") + 1]) for cmd in calls] == [1.5, 7]
     assert all(cmd[cmd.index("-i") + 1] == str(p.trimmed) for cmd in calls)
@@ -103,7 +109,7 @@ def test_overlays_cli_warnings_and_validation(overlay_project, capsys):
     assert cli.main(command) == 0
     result = capsys.readouterr()
     assert "NASA" in result.out
-    assert "Warning: overlay 1 duration is shorter" in result.err
+    assert "warning: overlay 1 duration is shorter" in result.err
     assert not (overlay_project / "work/overlays").exists()
     change_document(overlay_project, trim_timeline="stale")
     assert cli.main(command) == 1
@@ -120,12 +126,11 @@ def test_load_rejects_unfittable_overlay(overlay_project):
     assert not (overlay_project / "work/overlays").exists()
 
 
-def test_defaults_and_clipping(overlay_project, capsys):
+def test_defaults_and_clipping(overlay_project):
     assert load_overlays(Project.load(overlay_project)) == [
         Overlay("title", "Universe\nNASA", 0, 3, background="solid"),
-        Overlay("lower-third", "Light-years", 5, 9, position="bottom-left"),
+        Overlay("callout", "Light-years", 5, 9, corner="bottom-left"),
     ]
-    assert capsys.readouterr().err == ""
     change_document(
         overlay_project,
         overlays=[
@@ -158,7 +163,7 @@ def test_stale_fingerprint(overlay_project, value):
     [
         ({"schema_version": True}, "schema_version"),
         ({"timeline": "source"}, "timeline"),
-        ({"unknown": 1}, "unknown keys"),
+        ({"unknown": 1}, "unknown fields: unknown"),
         ({"overlays": None}, "must be a list"),
     ],
 )
@@ -181,10 +186,9 @@ def test_document_validation(overlay_project, changes, match):
         ({"duration": True}, "time"),
         ({"theme": "blue"}, "theme"),
         ({"background": "blur"}, "background"),
-        ({"position": "top-left"}, "not valid for title"),
-        ({"type": "lower-third", "background": "solid"}, "not valid for lower-third"),
-        ({"type": "lower-third", "position": "center"}, "corner"),
-        ({"extra": 1}, "not valid"),
+        ({"corner": "top-left"}, r"overlay 1 \(title\) has unknown fields: corner"),
+        ({"type": "callout", "background": "solid"}, r"\(callout\) has unknown fields: background"),
+        ({"type": "callout", "corner": "center"}, "corner must be one of"),
     ],
 )
 def test_overlay_validation(overlay_project, fields, match):
@@ -195,7 +199,7 @@ def test_overlay_validation(overlay_project, fields, match):
         load_overlays(Project.load(overlay_project))
 
 
-def test_advisories_and_half_open_overlap(overlay_project, capsys):
+def test_advisories_and_half_open_overlap(overlay_project):
     write_project_config(
         overlay_project,
         video=VIDEO,
@@ -206,26 +210,28 @@ def test_advisories_and_half_open_overlap(overlay_project, capsys):
         overlay_project,
         overlays=[
             {
-                "type": "lower-third",
+                "type": "callout",
                 "text": "Too many words to read here",
                 "start": 0,
                 "duration": 1,
-                "position": "top-left",
+                "corner": "top-left",
             },
-            {"type": "lower-third", "text": "NASA", "start": 0.5, "position": "top-left"},
-            {"type": "lower-third", "text": "NASA", "start": 4.5, "position": "top-left"},
-            {"type": "lower-third", "text": "NASA", "start": 0},
+            {"type": "callout", "text": "NASA", "start": 0.5, "corner": "top-left"},
+            {"type": "callout", "text": "NASA", "start": 4.5, "corner": "top-left"},
+            {"type": "callout", "text": "NASA", "start": 0},
         ],
     )
-    assert len(load_overlays(Project.load(overlay_project))) == 4
-    warnings = capsys.readouterr().err
-    assert "overlay 1 duration is shorter" in warnings
-    assert "overlays 1 and 2 overlap at the same position" in warnings
-    assert warnings.count("overlap at the same position") == 1
-    assert warnings.count("speed-indicator corner") == 3
+    project = Project.load(overlay_project)
+    overlays = load_overlays(project)
+    assert len(overlays) == 4
+    warnings = overlay_warnings(project, overlays)
+    assert "overlay 1 duration is shorter than 1 s + words/3" in warnings
+    assert "overlays 1 and 2 overlap in the same corner" in warnings
+    assert sum("same corner" in warning for warning in warnings) == 1
+    assert sum("speed-indicator corner" in warning for warning in warnings) == 3
 
 
-def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, capsys):
+def test_speech_warning_projects_audible_word_and_line_starts(overlay_project):
     timeline = TrimTimeline(
         (
             TrimSegment(10, 20, speed=2),
@@ -244,47 +250,21 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project, c
             {"type": "title", "text": "End", "start": 15, "duration": 3},
         ],
     )
-    write_json(
-        overlay_project / "work/transcript.json",
-        {
-            "segments": [
-                {
-                    "id": "s1",
-                    "chunk": "c1",
-                    "text": "Removed Start Word",
-                    "source_start": 8,
-                    "words": [
-                        {"text": "Removed", "start": 8},
-                        {"text": "Start", "start": 10},
-                        {"text": "Word", "start": 14},
-                    ],
-                },
-                {
-                    "id": "s21",
-                    "chunk": "c1",
-                    "text": "Word",
-                    "source_start": 21,
-                    "words": [{"text": "Word", "start": 21}],
-                },
-                {
-                    "id": "s35",
-                    "chunk": "c1",
-                    "text": "Word",
-                    "source_start": 35,
-                    "words": [{"text": "Word", "start": 35}],
-                },
-                {
-                    "id": "s43",
-                    "chunk": "c1",
-                    "text": "Word",
-                    "source_start": 43,
-                    "words": [{"text": "Word", "start": 43}],
-                },
-            ]
-        },
+    write_transcript(
+        overlay_project,
+        [
+            TranscriptLine(
+                "s1",
+                "c1",
+                8,
+                "Removed Start Word",
+                [Word("Removed", 8), Word("Start", 10), Word("Word", 14)],
+            ),
+            *word_lines(21, 35, 43),
+        ],
     )
-    load_overlays(Project.load(overlay_project))
-    warnings = capsys.readouterr().err
+    project = Project.load(overlay_project)
+    warnings = "\n".join(overlay_warnings(project, load_overlays(project)))
     assert "title overlay 1 overlaps unmuted transcript speech" in warnings
     assert "title overlay 2 overlaps unmuted transcript speech" in warnings
     assert "title overlay 3" not in warnings

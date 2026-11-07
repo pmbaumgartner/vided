@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import pytest
 
-from helpers import plan_with_timeline, write_project_config, write_sections
+from helpers import (
+    plan_with_timeline,
+    word_lines,
+    write_project_config,
+    write_sections,
+    write_transcript,
+)
 from vided import cli, trimmer
 from vided.errors import ValidationError
-from vided.project import Project, read_json, write_json
-from vided.sections import Section, format_sections, load_sections
+from vided.project import Project
+from vided.documents import read_document, write_json
+from vided.sections import Section, format_sections, load_sections, section_warnings
 from vided.trim_timeline import (
     TrimSegment,
     TrimTimeline,
@@ -28,12 +35,11 @@ def section_project(tmp_path):
     return tmp_path
 
 
-def test_load_sections_derives_touching_ends(section_project, capsys):
+def test_load_sections_derives_touching_ends(section_project):
     assert load_sections(Project.load(section_project)) == [
         Section("Introduction", 0, 102),
         Section("Token setup", 102, 120),
     ]
-    assert capsys.readouterr().err == ""
 
 
 @pytest.mark.parametrize(
@@ -68,25 +74,25 @@ def test_load_sections_derives_touching_ends(section_project, capsys):
             "less than",
         ),
         ("sections", [{"title": "Intro", "start": -1}], "non-negative"),
-        ("sections", [{"title": "Intro", "start": 0, "end": 10}], "only title and start"),
+        ("sections", [{"title": "Intro", "start": 0, "end": 10}], "unknown fields: end"),
         ("trim_timeline", "old", "against work/transcript.md"),
     ],
 )
 def test_validation(section_project, field, value, match):
     path = section_project / "sections.json"
-    document = read_json(path)
+    document = read_document(path)
     document[field] = value
     write_json(path, document)
     with pytest.raises(ValidationError, match=match):
         load_sections(Project.load(section_project))
 
 
-def test_warnings_use_audible_projected_line_starts(section_project, capsys):
+def test_warnings_use_audible_projected_line_starts(section_project):
     # Source 10 maps to output 0; source 30 maps to output 10 at 2x.
     timeline = TrimTimeline((TrimSegment(10, 50, speed=2), TrimSegment(50, 60, mute_audio=True)))
     write_project_config(section_project, trim_timeline=timeline)
     path = section_project / "sections.json"
-    document = read_json(path)
+    document = read_document(path)
     document["trim_timeline"] = timeline_fingerprint(timeline)
     document["sections"] = [
         {"title": "Intro", "start": 0},
@@ -95,23 +101,11 @@ def test_warnings_use_audible_projected_line_starts(section_project, capsys):
         {"title": "Muted", "start": 20.5},
     ]
     write_json(path, document)
-    write_json(
-        section_project / "work/transcript.json",
-        {
-            "segments": [
-                {
-                    "id": str(t),
-                    "chunk": "c1",
-                    "text": "Word",
-                    "source_start": t,
-                    "words": [{"text": "Word", "start": t}],
-                }
-                for t in [5, 10, 30, 50.5]
-            ]
-        },
-    )
-    assert len(load_sections(Project.load(section_project))) == 4
-    warnings = capsys.readouterr().err
+    write_transcript(section_project, word_lines(5, 10, 30, 50.5))
+    project = Project.load(section_project)
+    sections = load_sections(project)
+    assert len(sections) == 4
+    warnings = "\n".join(section_warnings(project, sections))
     assert "section 1" not in warnings
     assert "section 2 (Aligned) is shorter than 10 s" in warnings
     assert "section 2 start" not in warnings
@@ -119,16 +113,14 @@ def test_warnings_use_audible_projected_line_starts(section_project, capsys):
     assert "section 4 start is more than 0.5 s" in warnings
 
 
-def test_section_warnings_follow_split_multiword_markdown(section_project, capsys):
-    from dataclasses import asdict
-
+def test_section_warnings_follow_split_multiword_markdown(section_project):
     from vided import transcribe as t
 
     timeline = TrimTimeline(
         (TrimSegment(1, 3), TrimSegment(4, 6, mute_audio=True), TrimSegment(7, 30))
     )
     write_project_config(section_project, trim_timeline=timeline)
-    document = read_json(section_project / "sections.json")
+    document = read_document(section_project / "sections.json")
     document["trim_timeline"] = timeline_fingerprint(timeline)
     document["sections"] = [
         {"title": "Retained after removed first word", "start": 0},
@@ -148,25 +140,23 @@ def test_section_warnings_follow_split_multiword_markdown(section_project, capsy
             ("now.", 8),
         ]
     ]
-    segments = [t.Segment("s1", "c1", 0, "original sentence", words)]
-    write_json(
-        section_project / "work/transcript.json",
-        {"segments": [asdict(segment) for segment in segments]},
-    )
-    markdown = t.transcript_markdown(segments, source_duration=30, timeline=timeline)
+    lines = [t.TranscriptLine("s1", "c1", 0, "original sentence", words)]
+    write_transcript(section_project, lines, source_duration=30)
+    markdown = t.transcript_markdown(t.Transcript(lines, 30), timeline=timeline)
     assert "[00:00:00.0] Hello there" in markdown
     assert "[00:00:04.0] Resume now." in markdown
-    load_sections(Project.load(section_project))
-    warnings = capsys.readouterr().err
+    project = Project.load(section_project)
+    warnings = "\n".join(section_warnings(project, load_sections(project)))
     assert "section 1 start" not in warnings
     assert "section 2 start" not in warnings
     assert "section 3 start is more than 0.5 s" in warnings
 
 
-def test_empty_transcript_warns_for_every_start(section_project, capsys):
-    write_json(section_project / "work/transcript.json", {"segments": []})
-    load_sections(Project.load(section_project))
-    assert capsys.readouterr().err.count("more than 0.5 s") == 2
+def test_empty_transcript_warns_for_every_start(section_project):
+    write_transcript(section_project, [])
+    project = Project.load(section_project)
+    warnings = section_warnings(project, load_sections(project))
+    assert sum("more than 0.5 s" in warning for warning in warnings) == 2
 
 
 @pytest.mark.parametrize(
@@ -194,7 +184,7 @@ def test_cli_formats_and_validation(section_project, capsys):
     assert "2\t102.000\t120.000\t18.000\tToken setup" in output
     assert cli.main(["sections", str(section_project), "--format", "youtube"]) == 0
     assert capsys.readouterr().out == "00:00 Introduction\n01:42 Token setup\n"
-    document = read_json(section_project / "sections.json")
+    document = read_document(section_project / "sections.json")
     document["trim_timeline"] = "stale"
     write_json(section_project / "sections.json", document)
     assert cli.main(["sections", str(section_project)]) == 1
@@ -212,4 +202,4 @@ def test_trim_warns_until_sections_match_new_timeline(basic_project, media_comma
     assert f'set trim_timeline to "{current}"' in warning
     write_json(path, {"trim_timeline": current})
     trimmer.run_trim_plan(plan, overwrite=True)
-    assert "Warning" not in capsys.readouterr().err
+    assert "warning" not in capsys.readouterr().err

@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from vided import transcribe as t
-from vided.errors import ProjectError
+from vided.errors import ExternalToolError
+from vided.project import Project
 from vided.time_ranges import TimeRange
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
@@ -57,12 +58,12 @@ def test_tokens_words_and_segment_boundaries() -> None:
         t.Word("After", 1.2),
         t.Word("gap", 3),
     ]
-    segments = t.words_to_segments(words, "c0001")
+    segments = t.words_to_lines(words, "c0001")
     assert [s.text for s in segments[:3]] == ["Hi.", "Yes?", "No!"]
     # Pause and long-span grouping may change; no words or source times may be lost.
     assert [w for s in segments for w in s.words] == words
     continuous = [t.Word("word", i * 0.5) for i in range(62)]
-    segments = t.words_to_segments(continuous, "c0001")
+    segments = t.words_to_lines(continuous, "c0001")
     assert [w for s in segments for w in s.words] == continuous
     assert all(s.chunk == "c0001" and s.source_start == s.words[0].start for s in segments)
 
@@ -108,19 +109,19 @@ def test_missing_extra_has_install_command(monkeypatch) -> None:
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", missing)
-    with pytest.raises(ProjectError, match=r"uvx --from 'vided\[transcribe\]'"):
+    with pytest.raises(ExternalToolError, match=r"uvx --from 'vided\[transcribe\]'"):
         t.recognize_chunks([], [])
 
 
 def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
     words = [t.Word("Hello.", 1), t.Word("Cut.", 3), t.Word("Muted.", 5), t.Word("Again!", 8)]
     segments = [
-        t.Segment(f"s{i:04d}", "c0001", w.start, w.text, [w]) for i, w in enumerate(words, 1)
+        t.TranscriptLine(f"s{i:04d}", "c0001", w.start, w.text, [w]) for i, w in enumerate(words, 1)
     ]
     timeline = TrimTimeline(
         (TrimSegment(0, 2), TrimSegment(4, 6, speed=2, mute_audio=True), TrimSegment(7, 10))
     )
-    markdown = t.transcript_markdown(segments, source_duration=10, timeline=timeline)
+    markdown = t.transcript_markdown(t.Transcript(segments, 10), timeline=timeline)
     assert "Timeline: trimmed output" in markdown
     assert "Duration: 6.0 s" in markdown
     assert f"Trim timeline: {t.timeline_fingerprint(timeline)}" in markdown
@@ -129,7 +130,7 @@ def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
     assert "[00:00:04.0] Again!" in markdown
     assert "Cut." not in markdown and "Muted." not in markdown
     assert "source gap: 7 s between word starts" in markdown
-    identity = t.transcript_markdown(segments, source_duration=10, timeline=None)
+    identity = t.transcript_markdown(t.Transcript(segments, 10), timeline=None)
     assert "Timeline: source (no trim)" in identity
     assert "Trim timeline: none" in identity
     assert "Left-out words: 0" in identity
@@ -160,16 +161,16 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
             ("end", 10),
         ]
     ]
-    segments = [t.Segment("s1", "c1", 1, "stale full sentence", words)]
-    lines, omitted = t.project_transcript(segments, _timeline(timeline["segments"]))
+    segments = [t.TranscriptLine("s1", "c1", 1, "stale full sentence", words)]
+    lines = t.project_transcript(segments, _timeline(timeline["segments"]))
     assert [(line.start, line.text) for line in lines] == [(0, "Keep this"), (2, "Resume now.")]
     assert [word.start for line in lines for word in line.words] == [0, 0.5, 2, 3]
-    assert omitted == 4
     markdown = t.transcript_markdown(
-        segments, source_duration=11, timeline=_timeline(timeline["segments"])
+        t.Transcript(segments, 11), timeline=_timeline(timeline["segments"])
     )
     assert "[00:00:00.0] Keep this" in markdown
     assert "[00:00:02.0] Resume now." in markdown
+    assert "Left-out words: 4" in markdown
     assert "stale full sentence" not in markdown
     assert [word.start for word in words] == [1, 2, 3, 4, 5, 6, 7, 10]
 
@@ -183,21 +184,21 @@ def test_wordless_removed_or_muted_span_splits_line(middle):
             {"source_start": 5, "source_end": 8},
         ]
     )
-    segment = t.Segment("s1", "c1", 1, "Before after", [t.Word("Before", 1), t.Word("after", 6)])
-    lines, omitted = t.project_transcript([segment], timeline)
+    segment = t.TranscriptLine(
+        "s1", "c1", 1, "Before after", [t.Word("Before", 1), t.Word("after", 6)]
+    )
+    lines = t.project_transcript([segment], timeline)
     assert [line.text for line in lines] == ["Before", "after"]
-    assert omitted == 0
 
 
 @pytest.mark.parametrize("identity", [None, [{"source_start": 0, "source_end": 4}]])
 def test_identity_projection_preserves_multiword_lines(identity):
-    segments = t.words_to_segments(
+    segments = t.words_to_lines(
         [t.Word("Hello", 1), t.Word("world.", 2), t.Word("Again!", 3)], "c1"
     )
     timeline = _timeline(identity) if identity is not None else None
-    lines, omitted = t.project_transcript(segments, timeline)
+    lines = t.project_transcript(segments, timeline)
     assert [(line.start, line.text) for line in lines] == [(1, "Hello world."), (3, "Again!")]
-    assert omitted == 0
 
 
 def test_contiguous_speed_change_keeps_sentence_and_projects_each_word():
@@ -207,19 +208,17 @@ def test_contiguous_speed_change_keeps_sentence_and_projects_each_word():
             {"source_start": 2, "source_end": 4, "speed": 2},
         ]
     )
-    segments = t.words_to_segments([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
-    lines, omitted = t.project_transcript(segments, timeline)
+    segments = t.words_to_lines([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
+    lines = t.project_transcript(segments, timeline)
     assert [line.text for line in lines] == ["One two three."]
     assert [word.start for word in lines[0].words] == [1, 2, 2.5]
     assert lines[0].source_starts == [1, 2, 3]
-    assert omitted == 0
 
 
 def test_cut_middle_word_splits_sentence_without_claiming_output_pause():
-    segments = t.words_to_segments([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
+    segments = t.words_to_lines([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
     markdown = t.transcript_markdown(
-        segments,
-        source_duration=4,
+        t.Transcript(segments, 4),
         timeline=_timeline(
             [
                 {"source_start": 0, "source_end": 1.5},
@@ -248,7 +247,7 @@ def test_existing_transcript_rejected_before_expensive_work(
     monkeypatch.setattr(t, "recognize_chunks", unexpected_work)
 
     with pytest.raises(FileExistsError, match="--overwrite"):
-        t.transcribe_project(basic_project.root)
+        t.transcribe_project(Project.load(basic_project.root))
 
     assert existing.read_bytes() == contents
     other = p.transcript_md if destination == "transcript_json" else p.transcript_json

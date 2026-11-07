@@ -1,3 +1,5 @@
+"""Text rendered to images: the speed badge, contact-sheet chips, titles, and callouts."""
+
 from __future__ import annotations
 
 import math
@@ -43,6 +45,7 @@ LIGHT_BADGE_STYLE = BadgeStyle(
     text_fill=(0, 0, 0, 255),
     stroke_fill=(255, 255, 255, 230),
 )
+BADGE_STYLES = {"dark": DARK_BADGE_STYLE, "light": LIGHT_BADGE_STYLE}
 
 
 def render_text_badge(
@@ -97,8 +100,10 @@ class OverlayStyle:
     shadow_alpha: int
 
 
-DARK_OVERLAY_STYLE = OverlayStyle((12, 13, 16), (255, 255, 255), (255, 255, 255, 28), 90)
-LIGHT_OVERLAY_STYLE = OverlayStyle((246, 246, 247), (14, 15, 18), (0, 0, 0, 22), 60)
+OVERLAY_STYLES = {
+    "dark": OverlayStyle((12, 13, 16), (255, 255, 255), (255, 255, 255, 28), 90),
+    "light": OverlayStyle((246, 246, 247), (14, 15, 18), (0, 0, 0, 22), 60),
+}
 PANEL_ALPHA = {"dark": 200, "light": 218}
 DIM_ALPHA = 215
 SUBTITLE_ALPHA = 170
@@ -164,7 +169,7 @@ def fit_overlay(
 ) -> OverlayLayout:
     """Measure exactly the layout used by rendering, or reject text that cannot fit.
 
-    Titles allow three lines per text block, lower-thirds two. Both main text
+    Titles allow three lines per text block, callouts two. Both main text
     and subtitle shrink together; the minimum main font size is 12 pixels.
     """
     label = name or f"overlay {overlay.text!r}"
@@ -235,7 +240,7 @@ def _lift(width: int, height: int) -> Image.Image:
 
 
 def _draw_overlay(overlay: Overlay, width: int, height: int, layout: OverlayLayout) -> Image.Image:
-    style = DARK_OVERLAY_STYLE if overlay.theme == "dark" else LIGHT_OVERLAY_STYLE
+    style = OVERLAY_STYLES[overlay.theme]
     title = overlay.type == "title"
     size = (width, height)
     if title:
@@ -247,7 +252,7 @@ def _draw_overlay(overlay: Overlay, width: int, height: int, layout: OverlayLayo
         y = (height - layout.height) / 2
     else:
         image = Image.new("RGBA", size, (0, 0, 0, 0))
-        corner = overlay.position or "bottom-left"
+        corner = overlay.corner or "bottom-left"
         x = width - layout.inset - layout.width if corner.endswith("right") else layout.inset
         y = height - layout.inset - layout.height if corner.startswith("bottom") else layout.inset
         short = min(width, height)
@@ -285,15 +290,6 @@ def _draw_overlay(overlay: Overlay, width: int, height: int, layout: OverlayLayo
     return image
 
 
-def render_title_card(overlay: Overlay, width: int, height: int) -> Image.Image:
-    """Render an opaque or dim full-frame title card."""
-    if overlay.type != "title":
-        raise ValidationError("render_title_card requires a title overlay")
-    return _draw_overlay(overlay, width, height, fit_overlay(overlay, width, height))
-
-
-def render_lower_third(overlay: Overlay, width: int, height: int) -> Image.Image:
-    """Render a corner panel on a transparent full-frame canvas."""
-    if overlay.type != "lower-third":
-        raise ValidationError("render_lower_third requires a lower-third overlay")
+def render_overlay(overlay: Overlay, width: int, height: int) -> Image.Image:
+    """A full-frame RGBA image: an opaque or dim title card, or a corner callout panel."""
     return _draw_overlay(overlay, width, height, fit_overlay(overlay, width, height))

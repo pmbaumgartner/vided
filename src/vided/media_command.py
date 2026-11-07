@@ -3,8 +3,8 @@
 Inputs are numbered in order: source, speed badge, overlay images, chapter metadata.
 Video runs trim → redactions → overlays → smart compression's fps cap; audio runs
 trim → audio preset.
-Untouched video is stream-copied unless encoding is forced; untouched audio keeps the
-configured codec ("copy" by default), and filtered audio is AAC.
+Untouched video is stream-copied unless encoding is forced. Audio uses the configured
+codec ("copy" by default); audio that must be re-encoded uses AAC when that codec is "copy".
 """
 
 from __future__ import annotations
@@ -15,10 +15,10 @@ from pathlib import Path
 from .compression import SampleWindow
 from .config import EncodeSettings
 from .errors import ValidationError
-from .ffmpeg import VideoInfo, ffmpeg_base_args, ffmpeg_number, ffmpeg_output_args, ffmpeg_seconds
+from .ffmpeg import MediaInfo, ffmpeg_base_args, ffmpeg_decimal, ffmpeg_number, ffmpeg_output_args
 from .filtergraph import build_final_filtergraph
 from .overlays import Overlay
-from .redactions import Redaction
+from .redactions import ResolvedRedaction
 from .speed_indicator import SpeedBadge
 from .trim_timeline import TrimTimeline
 
@@ -34,10 +34,12 @@ def video_encode_args(settings: EncodeSettings) -> list[str]:
     return args
 
 
-def audio_encode_args(settings: EncodeSettings, *, codec: str = "aac") -> list[str]:
-    if codec == "aac":
-        return ["-c:a", "aac", "-b:a", settings.audio_bitrate]
-    return ["-c:a", codec]
+def audio_encode_args(settings: EncodeSettings, *, reencode: bool) -> list[str]:
+    """The configured audio codec; re-encoded audio cannot be copied, so it falls back to AAC."""
+    codec = "aac" if reencode and settings.audio_codec == "copy" else settings.audio_codec
+    if codec == "copy":
+        return ["-c:a", "copy"]
+    return ["-c:a", codec, "-b:a", settings.audio_bitrate]
 
 
 @dataclass(frozen=True)
@@ -45,10 +47,10 @@ class MediaSpec:
     """What one encode reads and changes, before encode settings are chosen."""
 
     source: Path
-    info: VideoInfo
+    info: MediaInfo
     timeline: TrimTimeline | None = None
     speed_badge: SpeedBadge | None = None
-    redactions: tuple[Redaction, ...] = ()
+    redactions: tuple[ResolvedRedaction, ...] = ()
     overlays: tuple[tuple[Overlay, Path], ...] = ()
     audio_filter: str | None = None
     force_video_encode: bool = False
@@ -68,9 +70,9 @@ class MediaGraph:
     video_map: str
     audio_map: str | None
     copy_video: bool
-    audio_codec: str  # "copy" streams the source audio unchanged
+    reencode_audio: bool
     shortest: bool
-    chapters_input: int = -1
+    chapters_input: int | None = None
 
     def command(self, output: Path, *, window: SampleWindow | None = None) -> list[str]:
         command = ffmpeg_base_args(overwrite=True)
@@ -82,11 +84,11 @@ class MediaGraph:
         command.extend(["-c:v", "copy"] if self.copy_video else video_encode_args(self.encoding))
         if self.audio_map is not None:
             command.extend(["-map", self.audio_map])
-            command.extend(audio_encode_args(self.encoding, codec=self.audio_codec))
+            command.extend(audio_encode_args(self.encoding, reencode=self.reencode_audio))
         if window is not None:
             if window.start:
-                command.extend(["-ss", ffmpeg_seconds(window.start)])
-            command.extend(["-t", ffmpeg_seconds(window.duration)])
+                command.extend(["-ss", ffmpeg_decimal(window.start)])
+            command.extend(["-t", ffmpeg_decimal(window.duration)])
         if self.shortest:
             command.append("-shortest")
         return [*command, *ffmpeg_output_args(output, chapters_input=self.chapters_input)]
@@ -125,12 +127,12 @@ def build_media_graph(
         )
         video = "vout"
     if fps_cap is not None:
-        chains.append(f"[{video}]fps=fps={ffmpeg_seconds(fps_cap)}[voutfps]")
+        chains.append(f"[{video}]fps=fps={ffmpeg_decimal(fps_cap)}[voutfps]")
         video = "voutfps"
     if spec.audio_filter is not None and audio is not None:
         chains.append(f"[{audio}]{spec.audio_filter}[aout]")
         audio = "aout"
-    chapters_input = -1
+    chapters_input = None
     if chapters is not None:
         chapters_input = len(inputs)
         inputs.append(("-f", "ffmetadata", "-i", str(chapters)))
@@ -141,7 +143,7 @@ def build_media_graph(
         video_map="0:v:0" if video == "0:v" else f"[{video}]",
         audio_map=None if audio is None else "0:a:0" if audio == "0:a" else f"[{audio}]",
         copy_video=video == "0:v" and not spec.force_video_encode,
-        audio_codec=encoding.audio_codec if audio == "0:a" else "aac",
+        reencode_audio=audio != "0:a",
         shortest=spec.timeline is not None,
         chapters_input=chapters_input,
     )

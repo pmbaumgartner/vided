@@ -7,7 +7,7 @@ import pytest
 
 from helpers import write_basic_project
 from vided import project as project_module
-from vided.config import TrimSettings, VadSettings
+from vided.config import FrameSettings, TrimSettings, VadSettings
 from vided.errors import ValidationError
 from vided.project import Project
 from vided.time_ranges import TimeRange
@@ -32,7 +32,9 @@ def test_saved_settings_load_back_unchanged(tmp_path, media_commands) -> None:
     source = tmp_path / "source.mp4"
     source.write_bytes(b"video")
     media_commands.probe(duration=3)
-    created = project_module.create_project(source, tmp_path / "project", frame_interval=2.5)
+    created = project_module.create_project(
+        source, tmp_path / "project", frames=FrameSettings(interval_seconds=2.5)
+    )
     config = replace(
         created.config,
         trim=TrimSettings(

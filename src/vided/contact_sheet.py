@@ -3,71 +3,60 @@ from __future__ import annotations
 import math
 import shutil
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Literal
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .errors import ValidationError, already_exists
 from .ffmpeg import ensure_tool, probe_media, run_command
 from .frames import build_frame_extraction_command, frame_timestamps
-from .image_badge import DARK_BADGE_STYLE, bundled_font, render_text_badge
-from .overlays import Overlay, composite_overlays, load_overlays, render_overlays
+from .overlays import OverlayImage, composite_overlays, load_overlays, render_overlays
 from .project import Project
-from .redactions import Redaction, load_redactions, resolve_redactions
+from .redactions import ResolvedRedaction, load_redactions, resolve_redactions
+from .text_images import DARK_BADGE_STYLE, bundled_font, render_text_badge
 
 BACKGROUND = "#101218"
 NORMAL_BORDER = "#303746"
 REDACTION_BORDER = "#7db8ff"
 REDACTION_FILL = (125, 184, 255, 34)
 CAPTION_TEXT = "#eef1f5"
-ContactSheetSource = Literal["preview", "final"]
+ContactSheetSource = Literal["trimmed", "final"]
 
 
 def render_contact_sheet(
-    project_root: Path,
+    project: Project,
     *,
-    source: ContactSheetSource = "preview",
+    source: ContactSheetSource = "trimmed",
     final_video: Path | None = None,
     output: Path | None = None,
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> Path:
-    project = Project.load(project_root)
+    """Sample frames at the UI's thumbnail interval into one image.
+
+    The trimmed sheet previews redactions and overlays; the final sheet shows the render.
+    """
     p = project.paths
-
-    if source not in get_args(ContactSheetSource):
-        raise ValidationError("contact sheet source must be 'preview' or 'final'")
     if final_video is not None and source != "final":
-        raise ValidationError("--final-video can only be used with --source final.")
-
-    if source == "preview":
-        video = p.trimmed
+        raise ValidationError("--final-video can only be used with --source final")
+    if source == "trimmed":
+        video = project.require_file(p.trimmed, "Trimmed video", "trim")
     else:
-        video = p.final if final_video is None else project.resolve(final_video)
-    if not video.exists():
-        if source == "preview":
-            raise FileNotFoundError(f"Trimmed video not found: {video}. Run `vided trim` first.")
-        raise FileNotFoundError(
-            f"Final video not found: {video}. Run `vided render {p.root}` first."
-        )
-
-    if output is None:
-        output = p.output_dir / (
-            "contact-sheet-preview.jpg" if source == "preview" else "contact-sheet.jpg"
-        )
-    else:
-        output = project.resolve(output)
-
+        final = p.final if final_video is None else project.resolve(final_video)
+        video = project.require_file(final, "Final video", "render")
+    output = (
+        p.output_dir / f"contact-sheet-{source}.jpg" if output is None else project.resolve(output)
+    )
     if output.exists() and not overwrite and not dry_run:
         raise already_exists("Contact sheet", output)
 
-    overlays = load_overlays(project) if source == "preview" and p.overlays_json.exists() else []
-    overlay_paths = render_overlays(project, overlays) if not dry_run else []
+    overlays = load_overlays(project) if source == "trimmed" else []
+    overlay_images = render_overlays(project, overlays, dry_run=dry_run)
 
     ensure_tool("ffmpeg")
-    options = project.config.frames
+    frames = project.config.frames
     info = probe_media(video)
-    timestamps = frame_timestamps(info.duration, options.interval_seconds)
+    timestamps = frame_timestamps(info.duration, frames.interval_seconds)
 
     work_dir = p.work_dir / f"contact-sheet-{source}"
     frame_paths = [work_dir / f"frame_{index + 1:06d}.jpg" for index in range(len(timestamps))]
@@ -83,7 +72,7 @@ def render_contact_sheet(
             video,
             frame_path,
             timestamp=timestamp,
-            options=options,
+            thumbnail_width=frames.thumbnail_width,
             overwrite=True,
         )
         run_command(cmd, dry_run=dry_run)
@@ -93,21 +82,18 @@ def render_contact_sheet(
     extracted = [
         (path, time) for path, time in zip(frame_paths, timestamps, strict=True) if path.is_file()
     ]
-    frames = [path for path, _ in extracted]
-    timestamps = [time for _, time in extracted]
-    if not frames:
+    if not extracted:
         raise ValidationError(f"No frames were extracted from {source} video: {video}")
 
     redactions = resolve_redactions(load_redactions(project), project.timeline)
     compose_contact_sheet(
-        frames,
-        timestamps=timestamps,
+        [path for path, _ in extracted],
+        timestamps=[time for _, time in extracted],
         redactions=redactions,
         output=output,
-        draw_redaction_rectangles=source == "preview",
+        draw_redactions=source == "trimmed",
         video_size=(info.width, info.height),
-        overlays=overlays,
-        overlay_paths=overlay_paths,
+        overlays=overlay_images,
     )
     return output
 
@@ -116,12 +102,11 @@ def compose_contact_sheet(
     frame_paths: list[Path],
     *,
     timestamps: list[float],
-    redactions: list[Redaction],
+    redactions: list[ResolvedRedaction],
     output: Path,
-    draw_redaction_rectangles: bool = False,
+    draw_redactions: bool = False,
     video_size: tuple[int, int] | None = None,
-    overlays: list[Overlay] | None = None,
-    overlay_paths: list[Path] | None = None,
+    overlays: list[OverlayImage] | None = None,
 ) -> Path:
     if len(frame_paths) != len(timestamps):
         raise ValidationError("frame_paths and timestamps must have the same length")
@@ -156,7 +141,7 @@ def compose_contact_sheet(
         border_color = REDACTION_BORDER if redacted else NORMAL_BORDER
         border_width = border if redacted else 2
         display_image = image
-        if draw_redaction_rectangles:
+        if draw_redactions:
             display_image = _blur_redaction_regions(
                 image,
                 active_redactions,
@@ -164,9 +149,7 @@ def compose_contact_sheet(
             )
 
         if overlays:
-            display_image = composite_overlays(
-                display_image, timestamp, overlays, overlay_paths or []
-            )
+            display_image = composite_overlays(display_image, timestamp, overlays)
 
         draw.rectangle(
             [x, y, x + tile_width + border * 2 - 1, y + tile_height + border * 2 - 1],
@@ -174,7 +157,7 @@ def compose_contact_sheet(
             width=border_width,
         )
         sheet.alpha_composite(display_image.convert("RGBA"), (image_x, image_y))
-        if draw_redaction_rectangles:
+        if draw_redactions:
             _draw_redaction_rectangles(
                 sheet,
                 active_redactions,
@@ -194,13 +177,15 @@ def compose_contact_sheet(
     return output
 
 
-def redactions_at_timestamp(timestamp: float, redactions: list[Redaction]) -> list[Redaction]:
+def redactions_at_timestamp(
+    timestamp: float, redactions: list[ResolvedRedaction]
+) -> list[ResolvedRedaction]:
     return [redaction for redaction in redactions if redaction.start <= timestamp < redaction.end]
 
 
 def _draw_redaction_rectangles(
     sheet: Image.Image,
-    redactions: list[Redaction],
+    redactions: list[ResolvedRedaction],
     *,
     video_size: tuple[int, int] | None,
     image_origin: tuple[int, int],
@@ -241,7 +226,7 @@ def _draw_redaction_rectangles(
 
 def _blur_redaction_regions(
     image: Image.Image,
-    redactions: list[Redaction],
+    redactions: list[ResolvedRedaction],
     *,
     video_size: tuple[int, int] | None,
 ) -> Image.Image:
@@ -265,7 +250,7 @@ def _blur_redaction_regions(
 
 
 def _scaled_redaction_box(
-    redaction: Redaction,
+    redaction: ResolvedRedaction,
     *,
     video_size: tuple[int, int],
     image_origin: tuple[int, int],

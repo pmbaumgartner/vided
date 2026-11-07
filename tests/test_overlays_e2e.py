@@ -11,8 +11,10 @@ import pytest
 
 from helpers import write_sections
 from vided.ffmpeg import probe_media, run_command
-from vided.overlays import preview_overlays
-from vided.project import Project, create_project, write_json
+from vided.overlays import load_overlays, preview_overlays
+from vided.project import Project, create_project
+from vided.audio_presets import AudioPresetName
+from vided.documents import write_json
 from vided.render import RenderSource, render_project
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
 from vided.trimmer import plan_trim, run_trim_plan
@@ -53,8 +55,8 @@ def _difference(left: Image.Image, right: Image.Image) -> float:
     ("source", "kind", "preset", "has_audio", "redact"),
     [
         ("trimmed", "title", "none", True, False),
-        ("original", "lower-third", "level", True, True),
-        ("trimmed", "lower-third", "voice-safe", False, True),
+        ("original", "callout", "level", True, True),
+        ("trimmed", "callout", "voice-safe", False, True),
         ("original", "title", "none", False, False),
     ],
 )
@@ -64,7 +66,7 @@ def test_overlay_pixels_and_duration(
     require_tools: Callable[..., None],
     source: RenderSource,
     kind: str,
-    preset: str,
+    preset: AudioPresetName,
     has_audio: bool,
     redact: bool,
 ) -> None:
@@ -102,6 +104,7 @@ def test_overlay_pixels_and_duration(
         write_json(
             project / "redactions.json",
             {
+                "schema_version": 1,
                 "timeline": "source",
                 "redactions": [
                     {
@@ -115,10 +118,10 @@ def test_overlay_pixels_and_duration(
             },
         )
     baseline = render_project(
-        project,
+        Project.load(project),
         output=Path("output/baseline.mp4"),
         audio_preset=preset,
-        render_source=source,
+        source=source,
         overwrite=True,
     ).path
     write_json(
@@ -131,10 +134,10 @@ def test_overlay_pixels_and_duration(
         },
     )
     rendered = render_project(
-        project,
+        Project.load(project),
         output=Path("output/overlay.mp4"),
         audio_preset=preset,
-        render_source=source,
+        source=source,
         overwrite=True,
     ).path
     info = probe_media(rendered)
@@ -145,12 +148,13 @@ def test_overlay_pixels_and_duration(
     for seconds in (0.5, 3.5):
         assert _difference(_frame(baseline, seconds), _frame(rendered, seconds)) < 3
     # Measure where the badge actually paints, rather than diluting a small
-    # lower-third across the entire frame.
+    # callout across the entire frame.
     with Image.open(project / "work/overlays/01.png") as badge:
         bounds = badge.getchannel("A").getbbox()
     assert bounds is not None
     assert _difference(_frame(baseline, 1.5).crop(bounds), _frame(rendered, 1.5).crop(bounds)) > 5
-    previews = preview_overlays(Project.load(project))
+    loaded = Project.load(project)
+    previews = preview_overlays(loaded, load_overlays(loaded))
     assert len(previews) == 1
     with Image.open(previews[0]) as preview:
         assert _difference(preview.crop(bounds), _frame(rendered, 2).crop(bounds)) < 4
@@ -175,13 +179,13 @@ def test_section_titles_pixels_and_duration(
     plan = replace(plan_trim(created), timeline=TrimTimeline((TrimSegment(2, 8),)))
     run_trim_plan(plan, overwrite=True)
     baseline = render_project(
-        project, output=Path("output/baseline.mp4"), render_source=source
+        Project.load(project), output=Path("output/baseline.mp4"), source=source
     ).path
     write_sections(project, [{"title": "NASA", "start": 0}, {"title": "Universe", "start": 5}])
     rendered = render_project(
-        project,
+        Project.load(project),
         output=Path("output/sections.mp4"),
-        render_source=source,
+        source=source,
         section_titles=True,
         sample_duration=sample,
     ).path

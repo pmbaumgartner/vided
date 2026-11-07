@@ -7,9 +7,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .config import VadSettings
-from .errors import ProjectError, ValidationError
-from .ffmpeg import VideoInfo, ensure_tool, ffmpeg_base_args, run_command
-from .project import ProjectPaths, read_json, write_json
+from .errors import ValidationError
+from .ffmpeg import MediaInfo, ensure_tool, ffmpeg_base_args, run_command
+from .documents import read_document, write_json
+from .project import ProjectPaths
 from .time_ranges import TimeRange, merge_close_ranges, sort_and_clamp_ranges, union_ranges
 
 VAD_AUDIO_FILE = "vad.wav"
@@ -151,8 +152,8 @@ def speech_ranges_from_probabilities(
 def ranges_from_speech_probabilities(
     speech_probs: list[float], *, sample_count: int, settings: VadSettings
 ) -> list[TimeRange]:
-    min_speech_samples = VAD_SAMPLE_RATE * settings.min_speech_duration_ms / 1000.0
-    min_silence_samples = VAD_SAMPLE_RATE * settings.min_silence_duration_ms / 1000.0
+    min_speech_samples = VAD_SAMPLE_RATE * settings.min_speech_ms / 1000.0
+    min_silence_samples = VAD_SAMPLE_RATE * settings.min_silence_ms / 1000.0
     speech_pad_samples = int(VAD_SAMPLE_RATE * settings.speech_pad_ms / 1000.0)
     negative_threshold = max(settings.threshold - 0.15, 0.01)
 
@@ -208,13 +209,13 @@ def build_vad_report(
     project_root: Path,
     source_video: Path,
     audio_source: Path | None,
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     settings: VadSettings,
     speech_ranges: list[TimeRange] | tuple[TimeRange, ...],
 ) -> dict[str, Any]:
     duration = max(0.0, float(media_info.duration))
     raw_speech = sort_and_clamp_ranges(speech_ranges, duration)
-    speech = merge_close_ranges(raw_speech, settings.merge_speech_gap_seconds)
+    speech = merge_close_ranges(raw_speech, settings.merge_gap_seconds)
     manual_keep = sort_and_clamp_ranges(settings.manual_keep_ranges, duration)
     normal_speed = sort_and_clamp_ranges(union_ranges(speech, manual_keep), duration)
     if duration > 0 and not normal_speed:
@@ -237,20 +238,20 @@ def load_or_create_vad_report(
     p: ProjectPaths,
     *,
     source: Path,
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     settings: VadSettings,
     allow_detection: bool = True,
 ) -> dict[str, Any]:
     report_path = p.work_dir / VAD_RANGES_FILE
     if report_path.exists():
-        report = read_json(report_path)
+        report = read_document(report_path)
         if _report_matches(
             report, root=p.root, source=source, media_info=media_info, settings=settings
         ):
             return report
 
     if not allow_detection:
-        raise ProjectError(
+        raise ValidationError(
             "VAD ranges not found or stale. Run "
             f"`vided trim {p.root} --detector vad` without --dry-run first."
         )
@@ -264,7 +265,7 @@ def create_vad_report(
     p: ProjectPaths,
     *,
     source: Path,
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     settings: VadSettings,
 ) -> dict[str, Any]:
     audio_source: Path | None = None
@@ -328,7 +329,7 @@ def _report_matches(
     *,
     root: Path,
     source: Path,
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     settings: VadSettings,
 ) -> bool:
     if report.get("detector") != "vad":

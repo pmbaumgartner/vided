@@ -33,8 +33,8 @@ const autosave = createAutosave({
     }
     return response.json();
   },
-  onSaved(payload) {
-    acceptServerView(payload);
+  onSaved(document) {
+    acceptServerView(document);
     refresh({ rebuildList: true });
   },
 });
@@ -87,12 +87,12 @@ function selectRedaction(id, { scrollRow = false } = {}) {
 
 function jumpToRedaction(id) {
   if (state.selectedId !== id) setSelection(id);
-  jumpTo(redactionById(id).selected_start_seconds);
+  jumpTo(redactionById(id).output_start);
 }
 
 function startEdit(id) {
   setSelection(id, id);
-  jumpTo(redactionById(id).selected_start_seconds);
+  jumpTo(redactionById(id).output_start);
 }
 
 function stopEdit() {
@@ -152,13 +152,13 @@ function saveDraft() {
 
   redactions().push({
     id: newRedactionId(),
-    selected_start_seconds: Number(start.toFixed(6)),
-    selected_end_seconds: Number(end.toFixed(6)),
+    output_start: Number(start.toFixed(6)),
+    output_end: Number(end.toFixed(6)),
     ...bufferValues(),
     rect: state.draft.rect,
     style: blurStyle(),
   });
-  redactions().sort((a, b) => a.selected_start_seconds - b.selected_start_seconds);
+  redactions().sort((a, b) => a.output_start - b.output_start);
   state.draft = { startSeconds: null, rect: null };
   commit();
 }
@@ -186,10 +186,10 @@ async function loadProject() {
     throw new Error(`Failed to load project: ${response.status}`);
   }
   const payload = await response.json();
-  state.document = payload.redactions;
-  state.frames = payload.frames.frames;
-  frameInterval = payload.frames.interval_seconds;
-  acceptServerView(payload);
+  state.document = payload.document;
+  state.frames = payload.frames;
+  frameInterval = payload.frame_interval;
+  acceptServerView(payload.document);
 
   const { width, height, duration } = state.video;
   projectMeta.textContent = `${width}×${height}, ${fmtTime(duration)}, ${state.frames.length} thumbnails`;

@@ -39,9 +39,9 @@ export function installRedactionList(handlers) {
 function redactionRow(redaction, index) {
   const timing = state.resolved.get(redaction.id);
   const timeRange = effectiveTimeRange(redaction);
-  const selectedFrames = displayFrameRange(redaction.selected_start_seconds, redaction.selected_end_seconds);
+  const selectedFrames = displayFrameRange(redaction.output_start, redaction.output_end);
   const effectiveFrames = timing
-    ? displayFrameRange(timing.effective_start_seconds, timing.effective_end_seconds)
+    ? displayFrameRange(timing.effective_start, timing.effective_end)
     : "pending";
   const r = redaction.rect;
   const geometry = `x ${r.x}, y ${r.y}, ${r.w}×${r.h}`;

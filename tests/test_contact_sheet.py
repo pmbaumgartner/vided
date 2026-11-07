@@ -7,6 +7,7 @@ import pytest
 from PIL import Image
 
 from helpers import BasicProject, video_info, write_project_config
+from vided.project import Project
 from vided import contact_sheet
 from vided.config import FrameSettings
 from vided.contact_sheet import (
@@ -16,14 +17,15 @@ from vided.contact_sheet import (
     redactions_at_timestamp,
     render_contact_sheet,
 )
-from vided.project import write_json
+from vided.documents import write_json
+from vided.errors import ValidationError
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
-from vided.redactions import BlurStyle, Rect, Redaction
+from vided.redactions import BlurStyle, Rect, ResolvedRedaction
 
 
 def test_active_redactions_use_half_open_ranges() -> None:
     redactions = [
-        Redaction(
+        ResolvedRedaction(
             id="r1",
             start=1.0,
             end=2.0,
@@ -48,7 +50,7 @@ def test_compose_contact_sheet_highlights_redacted_frames(tmp_path) -> None:
         [first, second],
         timestamps=[1.0, 4.0],
         redactions=[
-            Redaction(
+            ResolvedRedaction(
                 id="r1",
                 start=0.5,
                 end=1.5,
@@ -80,7 +82,7 @@ def test_compose_contact_sheet_draws_preview_rectangles(tmp_path) -> None:
         [frame],
         timestamps=[1.0],
         redactions=[
-            Redaction(
+            ResolvedRedaction(
                 id="r1",
                 start=0.5,
                 end=1.5,
@@ -89,7 +91,7 @@ def test_compose_contact_sheet_draws_preview_rectangles(tmp_path) -> None:
             )
         ],
         output=output,
-        draw_redaction_rectangles=True,
+        draw_redactions=True,
         video_size=(200, 160),
     )
 
@@ -110,7 +112,7 @@ def test_preview_blur_only_changes_redaction_region() -> None:
     blurred = contact_sheet._blur_redaction_regions(
         image,
         [
-            Redaction(
+            ResolvedRedaction(
                 id="r1",
                 start=0.0,
                 end=1.0,
@@ -130,12 +132,8 @@ def test_render_contact_sheet_requires_trimmed_video_by_default(
 ) -> None:
     project = basic_project.root
 
-    try:
-        render_contact_sheet(project)
-    except FileNotFoundError as exc:
-        assert "Run `vided trim` first" in str(exc)
-    else:
-        raise AssertionError("missing trimmed video should fail")
+    with pytest.raises(FileNotFoundError, match="Run `vided trim .*` first"):
+        render_contact_sheet(Project.load(project))
 
 
 def test_render_contact_sheet_final_source_requires_final_video(
@@ -143,12 +141,8 @@ def test_render_contact_sheet_final_source_requires_final_video(
 ) -> None:
     project = basic_project.root
 
-    try:
-        render_contact_sheet(project, source="final")
-    except FileNotFoundError as exc:
-        assert "Run `vided render" in str(exc)
-    else:
-        raise AssertionError("missing final video should fail")
+    with pytest.raises(FileNotFoundError, match="Run `vided render"):
+        render_contact_sheet(Project.load(project), source="final")
 
 
 def test_render_contact_sheet_refuses_existing_output(basic_project: BasicProject) -> None:
@@ -156,18 +150,14 @@ def test_render_contact_sheet_refuses_existing_output(basic_project: BasicProjec
     p = basic_project.paths
     p.trimmed.write_bytes(b"trimmed")
     p.output_dir.mkdir()
-    output = p.output_dir / "contact-sheet-preview.jpg"
+    output = p.output_dir / "contact-sheet-trimmed.jpg"
     output.write_bytes(b"existing")
 
-    try:
-        render_contact_sheet(project)
-    except FileExistsError as exc:
-        assert "Use --overwrite" in str(exc)
-    else:
-        raise AssertionError("existing contact sheet should fail without overwrite")
+    with pytest.raises(FileExistsError, match="Use --overwrite"):
+        render_contact_sheet(Project.load(project))
 
 
-@pytest.mark.parametrize("source", [None, "final"], ids=["preview-default", "final"])
+@pytest.mark.parametrize("source", [None, "final"], ids=["trimmed-default", "final"])
 def test_render_contact_sheet_extracts_from_selected_video(
     basic_project: BasicProject, media_commands, source
 ) -> None:
@@ -179,6 +169,7 @@ def test_render_contact_sheet_extracts_from_selected_video(
     write_json(
         p.redactions_json,
         {
+            "schema_version": 1,
             "timeline": "source",
             "redactions": [
                 {
@@ -193,17 +184,17 @@ def test_render_contact_sheet_extracts_from_selected_video(
     media_commands.probe(duration=2.0)
 
     kwargs = {} if source is None else {"source": source}
-    output = render_contact_sheet(project, overwrite=True, **kwargs)
+    output = render_contact_sheet(Project.load(project), overwrite=True, **kwargs)
 
-    expected_name = "contact-sheet-preview.jpg" if source is None else "contact-sheet.jpg"
+    expected_name = "contact-sheet-trimmed.jpg" if source is None else "contact-sheet-final.jpg"
     assert output == p.output_dir / expected_name
     assert output.exists()
     assert [float(cmd[cmd.index("-ss") + 1]) for cmd in media_commands] == [0, 1]
     assert all(str(video) in cmd for cmd in media_commands)
 
 
-@pytest.mark.parametrize("source", ["preview", "final"])
-def test_contact_sheet_composites_active_overlays_only_in_preview(
+@pytest.mark.parametrize("source", ["trimmed", "final"])
+def test_contact_sheet_composites_active_overlays_only_on_trimmed_source(
     basic_project, media_commands, source
 ):
     p = basic_project.paths
@@ -213,7 +204,7 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
     timeline = TrimTimeline((TrimSegment(0, 3),))
     write_project_config(
         p.root,
-        video=video_info(p.original, width=640, height=360),
+        video=video_info(width=640, height=360),
         trim_timeline=timeline,
         frames=FrameSettings(thumbnail_width=100),
     )
@@ -238,14 +229,14 @@ def test_contact_sheet_composites_active_overlays_only_in_preview(
     # Extracted 100x50 tiles: 100 px thumbnails of a 2:1 trimmed video.
     media_commands.probe(duration=3, width=200, height=100)
     media_commands.frame_color = (10, 20, 30)
-    output = render_contact_sheet(p.root, source=source, output=Path("sheet.png"))
+    output = render_contact_sheet(Project.load(p.root), source=source, output=Path("sheet.png"))
     with Image.open(output) as sheet:
         rgb = sheet.convert("RGB")
         # Sample the top-right of each tile, away from timestamp chips/borders.
         assert rgb.getpixel((110, 25)) == (10, 20, 30)
         active_pixel = rgb.getpixel((234, 25))
         assert isinstance(active_pixel, tuple)
-        if source == "preview":
+        if source == "trimmed":
             assert min(active_pixel) > 200
         else:
             assert active_pixel == (10, 20, 30)
@@ -258,8 +249,5 @@ def _hex_to_rgb(value: str) -> tuple[int, int, int]:
 
 
 def test_compose_contact_sheet_rejects_empty_frames(tmp_path) -> None:
-    import pytest
-    from vided.errors import ValidationError
-
     with pytest.raises(ValidationError, match="at least one frame"):
         compose_contact_sheet([], timestamps=[], redactions=[], output=tmp_path / "sheet.png")

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 
@@ -8,7 +7,7 @@ from helpers import video_info
 from vided.errors import ValidationError
 from vided.redactions import parse_redactions
 
-VIDEO = video_info(Path("input/original.mp4"))
+VIDEO = video_info()
 RECT = {"x": 0, "y": 0, "w": 10, "h": 10}
 
 
@@ -34,7 +33,7 @@ def test_redaction_document_rejects_invalid_times(start: float, end: float) -> N
         {"source_start": "invalid"},
         {"rect": {"x": "invalid", "y": 0, "w": 10, "h": 10}},
         {"rect": None},
-        {"buffer_pre_seconds": -1},
+        {"buffer_pre": -1},
     ],
 )
 def test_redaction_parser_normalizes_invalid_domain_inputs(override) -> None:
@@ -48,4 +47,4 @@ def test_redaction_document_normalizes_invalid_schema_version() -> None:
 
 
 def _parse(item: dict) -> None:
-    parse_redactions({"timeline": "source", "redactions": [item]}, VIDEO)
+    parse_redactions({"schema_version": 1, "timeline": "source", "redactions": [item]}, VIDEO)

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 import pytest
 
@@ -17,7 +16,7 @@ from vided.redactions import (
 )
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
-VIDEO = video_info(Path("input/original.mp4"), duration=30.0)
+VIDEO = video_info(duration=30.0)
 RECT = {"x": 0, "y": 0, "w": 10, "h": 10}
 
 
@@ -25,13 +24,13 @@ def test_document_keeps_selected_times_and_applies_buffers() -> None:
     payload = {
         "timeline": "source",
         "schema_version": 1,
-        "defaults": {"buffer_pre_seconds": 0.25, "buffer_post_seconds": 0.5},
+        "defaults": {"buffer_pre": 0.25, "buffer_post": 0.5},
         "redactions": [
             {
                 "id": "face",
                 "source_start": 2.0,
                 "source_end": 3.0,
-                "buffer_pre_seconds": 0.75,
+                "buffer_pre": 0.75,
                 "rect": {"x": 10, "y": 20, "w": 100, "h": 80},
             }
         ],
@@ -69,7 +68,7 @@ INVALID_STYLES = [
 def test_document_rejects_invalid_style(style, field) -> None:
     item = {"id": "face", "source_start": 0, "source_end": 1, "rect": RECT, "style": style}
     with pytest.raises(ValidationError) as exc:
-        parse_redactions({"timeline": "source", "redactions": [item]}, VIDEO)
+        parse_redactions({"schema_version": 1, "timeline": "source", "redactions": [item]}, VIDEO)
     assert "face" in str(exc.value)
     assert field in str(exc.value)
 
@@ -80,7 +79,13 @@ def test_document_rejects_invalid_style(style, field) -> None:
 def test_empty_document_rejects_invalid_default_style(style, field) -> None:
     with pytest.raises(ValidationError) as exc:
         parse_redactions(
-            {"timeline": "source", "defaults": {"style": style}, "redactions": []}, VIDEO
+            {
+                "schema_version": 1,
+                "timeline": "source",
+                "defaults": {"style": style},
+                "redactions": [],
+            },
+            VIDEO,
         )
     assert f"defaults.{field}" in str(exc.value)
 
@@ -89,6 +94,7 @@ def test_items_without_style_follow_default_style() -> None:
     item = {"source_start": 0, "source_end": 1, "rect": RECT}
     document = parse_redactions(
         {
+            "schema_version": 1,
             "timeline": "source",
             "defaults": {"style": {"type": "solid", "color": "red"}},
             "redactions": [{**item, "id": "a"}, {**item, "id": "b", "style": {"type": "blur"}}],
@@ -103,8 +109,9 @@ def test_items_without_style_follow_default_style() -> None:
 def test_source_projection_buffers_and_retrim() -> None:
     document = parse_redactions(
         {
+            "schema_version": 1,
             "timeline": "source",
-            "defaults": {"buffer_pre_seconds": 0.5, "buffer_post_seconds": 0.5},
+            "defaults": {"buffer_pre": 0.5, "buffer_post": 0.5},
             "redactions": [{"id": "r", "source_start": 9, "source_end": 15, "rect": RECT}],
         },
         VIDEO,
@@ -124,8 +131,12 @@ def test_source_projection_buffers_and_retrim() -> None:
     [
         {"redactions": []},
         {"timeline": "output"},
-        {"timeline": "source", "redactions": [{"id": "r", "start": 0, "end": 1, "rect": RECT}]},
-        {"timeline": "source", "redaction": []},
+        {
+            "schema_version": 1,
+            "timeline": "source",
+            "redactions": [{"id": "r", "start": 0, "end": 1, "rect": RECT}],
+        },
+        {"schema_version": 1, "timeline": "source", "redaction": []},
     ],
 )
 def test_rejects_documents_that_are_not_source_time_redactions(data) -> None:
@@ -140,13 +151,14 @@ def test_redaction_ids_are_required_and_unique(ids) -> None:
         for rid in ids
     ]
     with pytest.raises(ValidationError, match="id"):
-        parse_redactions({"timeline": "source", "redactions": items}, VIDEO)
+        parse_redactions({"schema_version": 1, "timeline": "source", "redactions": items}, VIDEO)
 
 
 def test_editor_roundtrip_keeps_redactions_hidden_by_the_trim() -> None:
     timeline = TrimTimeline((TrimSegment(0, 10), TrimSegment(20, 30)))
     document = parse_redactions(
         {
+            "schema_version": 1,
             "timeline": "source",
             "redactions": [
                 {"id": "shown", "source_start": 1.0, "source_end": 2.0, "rect": RECT},
@@ -155,7 +167,7 @@ def test_editor_roundtrip_keeps_redactions_hidden_by_the_trim() -> None:
         },
         VIDEO,
     )
-    view = editor_view(document, timeline)["redactions"]
+    view = editor_view(document, timeline)
     assert [item["id"] for item in view["redactions"]] == ["shown"]
 
     saved = apply_editor_view(view, document, timeline)
@@ -173,6 +185,7 @@ def test_editor_inverse_boundaries_and_geometry_roundtrip() -> None:
     timeline = TrimTimeline((TrimSegment(2, 4), TrimSegment(8, 12, speed=2, mute_audio=True)))
     source = parse_redactions(
         {
+            "schema_version": 1,
             "timeline": "source",
             "redactions": [
                 {"id": "r", "source_start": 1, "source_end": 10, "rect": {"w": 2, "h": 2}}
@@ -180,16 +193,16 @@ def test_editor_inverse_boundaries_and_geometry_roundtrip() -> None:
         },
         VIDEO,
     )
-    view = editor_view(source, timeline)["redactions"]
+    view = editor_view(source, timeline)
     item = view["redactions"][0]
-    assert (item["selected_start_seconds"], item["selected_end_seconds"]) == (0, 3)
+    assert (item["output_start"], item["output_end"]) == (0, 3)
     item["rect"] = {"w": 3, "h": 3}
     saved = apply_editor_view(view, source, timeline).redactions[0]
     assert (saved.source_start, saved.source_end) == (1, 10)
-    item["selected_start_seconds"] = 2
+    item["output_start"] = 2
     assert apply_editor_view(view, source, timeline).redactions[0].source_start == 8
-    item["selected_start_seconds"] = 0
-    item["selected_end_seconds"] = 2
+    item["output_start"] = 0
+    item["output_end"] = 2
     assert apply_editor_view(view, source, timeline).redactions[0].source_end == 4
 
     # A newly drawn selection uses the later side of the cut and traverses
@@ -197,13 +210,13 @@ def test_editor_inverse_boundaries_and_geometry_roundtrip() -> None:
     view["redactions"] = [
         {
             "id": "new",
-            "selected_start_seconds": 2,
-            "selected_end_seconds": 4,
+            "output_start": 2,
+            "output_end": 4,
             "rect": {"w": 3, "h": 3},
         }
     ]
     saved_document = apply_editor_view(view, source, timeline)
     saved = saved_document.redactions[0]
     assert (saved.source_start, saved.source_end) == (8, 12)
-    reloaded = editor_view(saved_document, timeline)["redactions"]["redactions"][0]
-    assert (reloaded["selected_start_seconds"], reloaded["selected_end_seconds"]) == (2, 4)
+    reloaded = editor_view(saved_document, timeline)["redactions"][0]
+    assert (reloaded["output_start"], reloaded["output_end"]) == (2, 4)

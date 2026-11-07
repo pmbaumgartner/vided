@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 import io
 import re
 import shlex
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import cyclopts
-from cyclopts import App, Parameter
+from cyclopts import App, Parameter, Token
 
 from ._version import get_version
 from .audio_presets import AudioPresetName, list_audio_presets
@@ -22,20 +23,32 @@ from .compression import (
     format_compression_decision,
     format_compression_result,
 )
-from .config import Detector, SpeedIndicatorCorner, SpeedIndicatorStyle, TrimMode
+from .config import Corner, Detector, FrameSettings, Theme, TrimMode
 from .contact_sheet import ContactSheetSource, render_contact_sheet
 from .encoding import MediaResult, format_sample_estimate, validate_sample_options
-from .errors import ExternalToolError, ValidationError, VidedError
+from .errors import ExternalToolError, ValidationError, VidedError, warn
 from .ffmpeg import ensure_tool
+from .overlays import format_overlays, load_overlays, overlay_warnings, preview_overlays
 from .project import Project, create_project
 from .redactions import load_redactions
 from .render import RenderSource, copy_trimmed_to_final, render_project
-from .sections import SectionFormat, format_sections, load_sections
+from .sections import SectionFormat, format_sections, load_sections, section_warnings
 from .skill_installer import AgentName, install_skill
+from .split import split_project
+from .time_ranges import SECONDS_FORMS, parse_seconds
 from .transcribe import TranscribeProfile, transcribe_project
 from .trimmer import plan_trim, run_trim_plan
 
 StoreTrue = Parameter(negative=())
+
+
+def _seconds_converter(type_: Any, tokens: Sequence[Token]) -> float:
+    return parse_seconds(tokens[0].value)
+
+
+# Flags that take a time accept the same forms as the project files.
+SecondsFlag = Parameter(converter=_seconds_converter)
+SECONDS_HELP = f"Accepts {SECONDS_FORMS}."
 
 
 def _default_project_dir(source: Path) -> Path:
@@ -43,27 +56,30 @@ def _default_project_dir(source: Path) -> Path:
     return Path(name or "video-project")
 
 
-# Field names match the project.json settings they override; unset options keep them.
+# Each option is the project.json `trim` setting of the same name: --vad-X sets
+# trim.vad.X and --speed-indicator-X sets trim.speed_indicator.X. Unset options keep
+# the project's value; a published trim saves the values it used.
 @Parameter(name="*")
 @dataclass(frozen=True)
 class VadCliOptions:
     threshold: Annotated[float | None, Parameter(name="--vad-threshold")] = None
-    min_speech_duration_ms: Annotated[
+    min_speech_ms: Annotated[
         int | None,
         Parameter(name="--vad-min-speech-ms", help="Minimum speech duration in milliseconds."),
     ] = None
-    min_silence_duration_ms: Annotated[
+    min_silence_ms: Annotated[
         int | None,
         Parameter(name="--vad-min-silence-ms", help="Minimum silence duration in milliseconds."),
     ] = None
     speech_pad_ms: Annotated[
         int | None, Parameter(name="--vad-speech-pad-ms", help="Speech padding in milliseconds.")
     ] = None
-    merge_speech_gap_seconds: Annotated[
+    merge_gap_seconds: Annotated[
         float | None,
+        SecondsFlag,
         Parameter(
             name="--vad-merge-gap-seconds",
-            help="Merge speech gaps up to this duration in seconds.",
+            help=f"Merge speech separated by gaps up to this long. {SECONDS_HELP}",
         ),
     ] = None
 
@@ -72,12 +88,15 @@ class VadCliOptions:
 @dataclass(frozen=True)
 class SpeedIndicatorCliOptions:
     enabled: Annotated[bool | None, Parameter(name="--speed-indicator")] = None
-    corner: Annotated[SpeedIndicatorCorner | None, Parameter(name="--speed-indicator-corner")] = (
-        None
-    )
-    style: Annotated[SpeedIndicatorStyle | None, Parameter(name="--speed-indicator-style")] = None
-    min_display_seconds: Annotated[
-        float | None, Parameter(name="--speed-indicator-min-seconds")
+    corner: Annotated[Corner | None, Parameter(name="--speed-indicator-corner")] = None
+    theme: Annotated[Theme | None, Parameter(name="--speed-indicator-theme")] = None
+    min_seconds: Annotated[
+        float | None,
+        SecondsFlag,
+        Parameter(
+            name="--speed-indicator-min-seconds",
+            help=f"Shortest sped-up output stretch that shows the badge. {SECONDS_HELP}",
+        ),
     ] = None
 
 
@@ -117,7 +136,7 @@ class OutputCliOptions:
         float | None,
         Parameter(help="Smart compression FPS cap. Defaults to 30 when compression is smart."),
     ] = None
-    sample_duration: float | None = None
+    sample_duration: Annotated[float | None, SecondsFlag] = None
     sample_output: Path | None = None
     allow_larger: Annotated[
         bool,
@@ -156,19 +175,31 @@ class RenderOutputCliOptions(OutputCliOptions):
     """
 
 
-def _print_media_result(result: MediaResult, *, sample_label: str, output_label: str) -> None:
+def _print_output(label: str, path: Path, *, dry_run: bool) -> None:
+    print(f"Would write {label.lower()}: {path}" if dry_run else f"{label}: {path}")
+
+
+def _print_media_result(
+    result: MediaResult, *, sample_label: str, output_label: str, dry_run: bool
+) -> None:
     compression = result.compression
     if compression is not None:
         print(format_compression_decision(compression))
     if result.sample is not None:
-        print(f"{sample_label}: {result.path}")
-        print(format_sample_estimate(result.sample))
-    else:
-        print(f"{output_label}: {result.path}")
-        if compression is not None:
-            result_summary = format_compression_result(result.path, compression)
-            if result_summary is not None:
-                print(result_summary)
+        _print_output(sample_label, result.path, dry_run=dry_run)
+        if not dry_run:
+            print(format_sample_estimate(result.sample))
+        return
+    _print_output(output_label, result.path, dry_run=dry_run)
+    if compression is not None and not dry_run:
+        result_summary = format_compression_result(result.path, compression)
+        if result_summary is not None:
+            print(result_summary)
+
+
+def _warn_all(warnings: list[str]) -> None:
+    for message in warnings:
+        warn(message)
 
 
 app = App(
@@ -195,7 +226,9 @@ def init(
             help="Project folder to create. Defaults to a name based on the input video.",
         ),
     ] = None,
-    frame_interval: Annotated[float, Parameter(help="Default thumbnail interval.")] = 1.0,
+    frame_interval: Annotated[
+        float, SecondsFlag, Parameter(help=f"Default thumbnail interval. {SECONDS_HELP}")
+    ] = 1.0,
     symlink: Annotated[
         bool, StoreTrue, Parameter(help="Symlink instead of copying input video.")
     ] = False,
@@ -208,7 +241,7 @@ def init(
     project = create_project(
         source,
         output_dir or _default_project_dir(source),
-        frame_interval=frame_interval,
+        frames=FrameSettings(interval_seconds=frame_interval),
         copy_input=not symlink,
         overwrite=overwrite,
     )
@@ -219,7 +252,11 @@ def init(
     return 0
 
 
-@app.command(help="Run the trim renderer on the source video.", sort_key=1)
+@app.command(
+    help="Remove or speed up silence in the source video.\n\n"
+    "The settings a published trim used are saved as the project's trim settings.",
+    sort_key=1,
+)
 def trim(
     project: Path,
     /,
@@ -229,19 +266,16 @@ def trim(
     final: Annotated[
         bool,
         StoreTrue,
-        Parameter(help="Also copy the trimmed video to the final output path."),
+        Parameter(help="Also copy the trimmed video to output/final.mp4."),
     ] = False,
-    final_output: Annotated[
-        Path | None,
-        Parameter(help="Final output path; implies --final. Defaults to output/final.mp4."),
-    ] = None,
     overwrite: Annotated[bool, StoreTrue] = False,
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
     output_options = output_options or TrimOutputCliOptions()
+    # Fail on option mistakes before detection, which can be slow.
     validate_sample_options(output_options.sample_duration, output_options.sample_output)
-    if output_options.sample_duration is not None and (final or final_output is not None):
-        raise ValidationError("--sample-duration cannot be combined with --final or --final-output")
+    if output_options.sample_duration is not None and final:
+        raise ValidationError("--sample-duration cannot be combined with --final")
 
     loaded = Project.load(project)
     plan = plan_trim(
@@ -260,18 +294,12 @@ def trim(
         sample_duration=output_options.sample_duration,
         sample_output=output_options.sample_output,
     )
-    _print_media_result(result, sample_label="Trim sample", output_label="Trimmed video")
-    if result.sample is not None:
-        return 0
-
-    if final or final_output is not None:
-        output = copy_trimmed_to_final(
-            loaded,
-            output=final_output,
-            overwrite=overwrite,
-            dry_run=dry_run,
-        )
-        print(f"Final video: {output}")
+    _print_media_result(
+        result, sample_label="Trim sample", output_label="Trimmed video", dry_run=dry_run
+    )
+    if final:
+        output = copy_trimmed_to_final(loaded, overwrite=overwrite, dry_run=dry_run)
+        _print_output("Final video", output, dry_run=dry_run)
     return 0
 
 
@@ -292,14 +320,12 @@ def transcribe(
     ] = "fast",
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
-    json_path, md_path, duration, elapsed = transcribe_project(
-        project, profile=profile, overwrite=overwrite
-    )
-    print(f"Transcript JSON: {json_path}")
-    print(f"Transcript Markdown: {md_path}")
-    print(f"Audio duration: {duration:.1f}s")
-    print(f"Elapsed: {elapsed:.1f}s")
-    speed = f"{duration / elapsed:.2f}" if elapsed > 0 else "∞"
+    result = transcribe_project(Project.load(project), profile=profile, overwrite=overwrite)
+    print(f"Transcript JSON: {result.json_path}")
+    print(f"Transcript Markdown: {result.markdown_path}")
+    print(f"Audio duration: {result.audio_duration:.1f}s")
+    print(f"Elapsed: {result.elapsed:.1f}s")
+    speed = f"{result.audio_duration / result.elapsed:.2f}" if result.elapsed > 0 else "∞"
     print(f"Speed: {speed}× real time")
     return 0
 
@@ -311,11 +337,17 @@ def sections(
     *,
     format: SectionFormat = "text",
 ) -> int:
-    print(format_sections(load_sections(Project.load(project)), format=format))
+    loaded = Project.load(project)
+    items = load_sections(loaded)
+    _warn_all(section_warnings(loaded, items))
+    print(format_sections(items, format=format))
     return 0
 
 
-@app.command(help="Validate overlays and optionally write midpoint preview stills.", sort_key=2)
+@app.command(
+    help="Validate overlays and optionally write midpoint preview stills.",
+    sort_key=2,
+)
 def overlays(
     project: Path,
     /,
@@ -324,19 +356,20 @@ def overlays(
         bool,
         StoreTrue,
         Parameter(
-            help="Include section lower-thirds as in render; an opening title at 0 replaces the first."
+            help="Include section callouts as in render; an opening title at 0 replaces the first."
         ),
     ] = False,
     preview: Annotated[bool, StoreTrue] = False,
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
-    from .overlays import format_overlays, load_overlays, preview_overlays
-
     loaded = Project.load(project)
-    items = load_overlays(loaded, sections=load_sections(loaded) if section_titles else None)
+    if not section_titles:
+        loaded.require_file(loaded.paths.overlays_json, "overlays.json")
+    items = load_overlays(loaded, sections=load_sections(loaded) if section_titles else ())
+    _warn_all(overlay_warnings(loaded, items))
     print(format_overlays(items))
     if preview:
-        for path in preview_overlays(loaded, overlays=items, overwrite=overwrite):
+        for path in preview_overlays(loaded, items, overwrite=overwrite):
             print(f"Overlay preview: {path}")
     return 0
 
@@ -354,14 +387,18 @@ def split(
     ] = None,
     overwrite: Annotated[bool, StoreTrue] = False,
 ) -> int:
-    from .split import split_project
-
-    for output in split_project(project, final_video=final_video, overwrite=overwrite):
+    for output in split_project(
+        Project.load(project), final_video=final_video, overwrite=overwrite
+    ):
         print(f"Section video: {output}")
     return 0
 
 
-@app.command(help="Start the local annotation UI, generating frames if needed.", sort_key=3)
+@app.command(
+    help="Start the local annotation UI, generating frames if needed.\n\n"
+    "Frame options are saved as the project's frame settings.",
+    sort_key=3,
+)
 def ui(
     project: Path,
     /,
@@ -373,7 +410,8 @@ def ui(
     ] = False,
     frame_interval: Annotated[
         float | None,
-        Parameter(help="Seconds between thumbnails."),
+        SecondsFlag,
+        Parameter(help=f"Time between thumbnails. {SECONDS_HELP}"),
     ] = None,
     thumbnail_width: int | None = None,
     regenerate_frames: Annotated[
@@ -384,13 +422,17 @@ def ui(
 ) -> int:
     from .ui_server import run_ui
 
+    loaded = Project.load(project)
+    frames = loaded.config.frames
     run_ui(
-        project,
+        loaded,
+        frames=FrameSettings(
+            frames.interval_seconds if frame_interval is None else frame_interval,
+            frames.thumbnail_width if thumbnail_width is None else thumbnail_width,
+        ),
         host=host,
         port=port,
         open_browser=not no_open,
-        frame_interval=frame_interval,
-        thumbnail_width=thumbnail_width,
         regenerate_frames=regenerate_frames,
     )
     return 0
@@ -402,7 +444,13 @@ def render(
     /,
     *,
     audio_preset: AudioPresetName | None = None,
-    render_source: RenderSource = "trimmed",
+    source: Annotated[
+        RenderSource,
+        Parameter(
+            help="trimmed renders work/trimmed.mp4; original replays the saved trim on the "
+            "original input, with the trim's speed indicator."
+        ),
+    ] = "trimmed",
     chapters: Annotated[
         bool,
         StoreTrue,
@@ -411,7 +459,7 @@ def render(
     section_titles: Annotated[
         bool,
         StoreTrue,
-        Parameter(help="Show validated sections.json titles as lower-thirds (including samples)."),
+        Parameter(help="Show validated sections.json titles as callouts (including samples)."),
     ] = False,
     output_options: RenderOutputCliOptions | None = None,
     output: Path | None = None,
@@ -420,10 +468,10 @@ def render(
 ) -> int:
     output_options = output_options or RenderOutputCliOptions()
     result = render_project(
-        project,
+        Project.load(project),
         output=output,
         audio_preset=audio_preset,
-        render_source=render_source,
+        source=source,
         chapters=chapters,
         section_titles=section_titles,
         compress=output_options.compress,
@@ -435,20 +483,23 @@ def render(
         overwrite=overwrite,
         dry_run=dry_run,
     )
-    _print_media_result(result, sample_label="Render sample", output_label="Rendered video")
+    _print_media_result(
+        result, sample_label="Render sample", output_label="Rendered video", dry_run=dry_run
+    )
     return 0
 
 
 @app.command(
     name="contact-sheet",
-    help="Render a contact sheet for preview or final review.",
+    help="Render a contact sheet for preview or final review.\n\n"
+    "--source trimmed outlines redactions and shows overlays; --source final samples the render.",
     sort_key=5,
 )
 def contact_sheet_command(
     project: Path,
     /,
     *,
-    source: ContactSheetSource = "preview",
+    source: ContactSheetSource = "trimmed",
     final_video: Annotated[
         Path | None,
         Parameter(help="Final video to sample when using --source final."),
@@ -458,14 +509,14 @@ def contact_sheet_command(
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
     sheet = render_contact_sheet(
-        project,
+        Project.load(project),
         source=source,
         final_video=final_video,
         output=output,
         overwrite=overwrite,
         dry_run=dry_run,
     )
-    print(f"Contact sheet: {sheet}")
+    _print_output("Contact sheet", sheet, dry_run=dry_run)
     return 0
 
 
@@ -482,14 +533,20 @@ def audio_preview(
     /,
     *,
     audio_preset: AudioPresetName,
-    start: float | None = None,
-    duration: float | None = None,
+    start: Annotated[
+        float | None,
+        SecondsFlag,
+        Parameter(help=f"Trimmed-video time to start at. {SECONDS_HELP}"),
+    ] = None,
+    duration: Annotated[
+        float | None, SecondsFlag, Parameter(help=f"Preview length. {SECONDS_HELP}")
+    ] = None,
     output: Path | None = None,
     overwrite: Annotated[bool, StoreTrue] = False,
     dry_run: Annotated[bool, StoreTrue] = False,
 ) -> int:
     result = render_audio_preview(
-        project,
+        Project.load(project),
         audio_preset=audio_preset,
         start=start,
         duration=duration,
@@ -497,15 +554,29 @@ def audio_preview(
         overwrite=overwrite,
         dry_run=dry_run,
     )
-    print(f"Audio preview: {result.path}")
+    _print_output("Audio preview", result.path, dry_run=dry_run)
     return 0
 
 
-@app.command(show=False, sort_key=8)
+@app.command(
+    help="Validate every project file.\n\n"
+    "Checks project.json, redactions.json, and sections.json and overlays.json when present.",
+    sort_key=8,
+)
 def validate(project: Path, /) -> int:
     loaded = Project.load(project)
+    p = loaded.paths
+    print(f"OK: {p.project_json}")
     count = len(load_redactions(loaded).redactions)
-    print(f"OK: {count} redaction(s) valid in {loaded.paths.redactions_json}")
+    print(f"OK: {count} redaction(s) in {p.redactions_json}")
+    sections = load_sections(loaded) if p.sections_json.exists() else []
+    if sections:
+        _warn_all(section_warnings(loaded, sections))
+        print(f"OK: {len(sections)} section(s) in {p.sections_json}")
+    if p.overlays_json.exists():
+        items = load_overlays(loaded)
+        _warn_all(overlay_warnings(loaded, items))
+        print(f"OK: {len(items)} overlay(s) in {p.overlays_json}")
     return 0
 
 
@@ -559,7 +630,8 @@ def main(argv: list[str] | None = None) -> int:
     except cyclopts.CycloptsError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    except (FileNotFoundError, FileExistsError, VidedError, ValueError) as exc:
+    # OSError covers missing, existing and unwritable files; ValueError covers bad values.
+    except (OSError, VidedError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

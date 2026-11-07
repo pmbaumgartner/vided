@@ -1,3 +1,13 @@
+"""The local redaction UI and its JSON API.
+
+GET /api/project    {"frames": [...], "frame_interval": seconds, "document": <editor document>}
+GET /api/redactions <editor document>
+PUT /api/redactions <editor document> -> the saved <editor document>
+
+The editor document is redactions.editor_view(); its `video` and per-item
+`effective_start`/`effective_end` are response-only and ignored on PUT.
+"""
+
 from __future__ import annotations
 
 import json
@@ -9,8 +19,9 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from .config import FrameSettings
+from .documents import read_document
 from .frames import frames_are_current, generate_frames
-from .project import Project, read_json
+from .project import Project
 from .redactions import apply_editor_view, editor_view, load_redactions, save_redactions
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -39,16 +50,16 @@ def _safe_join(base: Path, relative: str) -> Path | None:
     return candidate
 
 
-def make_handler(project_root: Path):
-    p = Project.load(project_root).paths
+def make_handler(project: Project):
+    # Each request reloads the project, so edits to its files are always current.
+    p = project.paths
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             print(f"[ui] {self.address_string()} - {format % args}")
 
         def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
-            parsed = urlparse(self.path)
-            route = parsed.path
+            route = urlparse(self.path).path
             try:
                 if route == "/" or route == "/index.html":
                     self._send_file(STATIC_DIR / "index.html")
@@ -67,25 +78,19 @@ def make_handler(project_root: Path):
                 elif route == "/api/project":
                     self._send_project()
                 elif route == "/api/redactions":
-                    project = Project.load(p.root)
-                    _json_response(self, editor_view(load_redactions(project), project.timeline))
+                    current = Project.load(p.root)
+                    _json_response(self, editor_view(load_redactions(current), current.timeline))
                 elif route == "/api/health":
                     _json_response(self, {"ok": True})
                 else:
                     _error(self, 404, f"Not found: {route}")
-            except Exception as exc:  # intentionally broad for a local dev server
+            except Exception as exc:  # A local server reports any failure to its own page.
                 _error(self, 500, str(exc))
 
-        def do_POST(self) -> None:  # noqa: N802
-            self._handle_write()
-
         def do_PUT(self) -> None:  # noqa: N802
-            self._handle_write()
-
-        def _handle_write(self) -> None:
-            parsed = urlparse(self.path)
-            if parsed.path != "/api/redactions":
-                _error(self, 404, f"Not found: {parsed.path}")
+            route = urlparse(self.path).path
+            if route != "/api/redactions":
+                _error(self, 404, f"Not found: {route}")
                 return
             # Check authority against the actual local endpoint, not an attacker-controlled
             # Host. JSON excludes browser-simple writes; any supplied Origin must match.
@@ -107,21 +112,39 @@ def make_handler(project_root: Path):
                 _error(self, 415, "Redaction writes require application/json")
                 return
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-                body = self.rfile.read(length).decode("utf-8")
-                payload = json.loads(body)
-                project = Project.load(p.root)
-                document = apply_editor_view(payload, load_redactions(project), project.timeline)
-                save_redactions(project, document)
-                _json_response(self, editor_view(document, project.timeline))
+                current = Project.load(p.root)
+                previous = load_redactions(current)
             except Exception as exc:
+                _error(self, 500, str(exc))
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                document = apply_editor_view(payload, previous, current.timeline)
+            except ValueError as exc:  # Includes malformed JSON and invalid documents.
                 _error(self, 400, str(exc))
+                return
+            except Exception as exc:
+                _error(self, 500, str(exc))
+                return
+            try:
+                save_redactions(current, document)
+            except Exception as exc:
+                _error(self, 500, str(exc))
+                return
+            _json_response(self, editor_view(document, current.timeline))
 
         def _send_project(self) -> None:
-            project = Project.load(p.root)
-            frames = read_json(p.frames_json, default={"frames": []})
-            redactions = editor_view(load_redactions(project), project.timeline)
-            _json_response(self, {"frames": frames, **redactions})
+            current = Project.load(p.root)
+            frames = read_document(p.frames_json) if p.frames_json.exists() else {}
+            _json_response(
+                self,
+                {
+                    "frames": frames.get("frames", []),
+                    "frame_interval": frames.get("interval_seconds"),
+                    "document": editor_view(load_redactions(current), current.timeline),
+                },
+            )
 
         def _send_file(self, path: Path) -> None:
             if not path.exists() or not path.is_file():
@@ -140,52 +163,33 @@ def make_handler(project_root: Path):
 
 
 def create_server(
-    project_root: Path, *, host: str = "127.0.0.1", port: int = 8765
+    project: Project, *, host: str = "127.0.0.1", port: int = 8765
 ) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), make_handler(project_root))
+    return ThreadingHTTPServer((host, port), make_handler(project))
 
 
-def ensure_ui_frames(
-    project_root: Path,
-    *,
-    interval_seconds: float | None = None,
-    thumbnail_width: int | None = None,
-    regenerate: bool = False,
-) -> Path | None:
-    project = Project.load(project_root)
-    frames = project.config.frames
-    settings = FrameSettings(
-        frames.interval_seconds if interval_seconds is None else interval_seconds,
-        frames.thumbnail_width if thumbnail_width is None else thumbnail_width,
-    )
-    if not regenerate and frames_are_current(project, settings):
-        return None
-
+def ensure_ui_frames(project: Project, frames: FrameSettings, *, regenerate: bool = False) -> None:
+    """Generate thumbnails unless current ones match `frames`, which are then saved."""
+    if not regenerate and frames_are_current(project, frames):
+        return
     if project.paths.frames_json.exists():
         print("Regenerating thumbnails before opening the UI.")
     else:
         print("Frames not found. Generating thumbnails before opening the UI.")
-    return generate_frames(project, settings=settings, overwrite=True)
+    generate_frames(project, frames=frames, overwrite=True)
 
 
 def run_ui(
-    project_root: Path,
+    project: Project,
     *,
+    frames: FrameSettings,
     host: str = "127.0.0.1",
     port: int = 8765,
     open_browser: bool = True,
-    frame_interval: float | None = None,
-    thumbnail_width: int | None = None,
     regenerate_frames: bool = False,
 ) -> None:
-    ensure_ui_frames(
-        project_root,
-        interval_seconds=frame_interval,
-        thumbnail_width=thumbnail_width,
-        regenerate=regenerate_frames,
-    )
-
-    server = create_server(project_root, host=host, port=port)
+    ensure_ui_frames(project, frames, regenerate=regenerate_frames)
+    server = create_server(project, host=host, port=port)
     url = f"http://{host}:{port}/"
     print(f"Serving annotation UI at {url}")
     print("Press Ctrl+C to stop.")

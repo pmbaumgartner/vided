@@ -22,5 +22,4 @@ build/
 # Tracked test media fixtures use Git LFS.
 !tests/fixtures/media/*.mp4
 
-docs/
 .kata.local.toml

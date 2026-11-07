@@ -6,7 +6,6 @@ import re
 import shutil
 import struct
 import subprocess
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -20,6 +19,7 @@ from helpers import (
     plan_with_timeline,
     video_info,
     write_basic_project,
+    write_transcript,
     write_trim_timeline,
 )
 from vided import audio_activity, cli, retrim, transcribe, trimmer
@@ -32,7 +32,8 @@ from vided.config import (
 )
 from vided.errors import ExternalToolError, ValidationError
 from vided.media_command import build_media_graph
-from vided.project import Project, read_json, write_json
+from vided.project import Project
+from vided.documents import read_document, write_json
 from vided.time_ranges import TimeRange
 from vided.trim_timeline import TrimTimeline, timeline_fingerprint
 
@@ -44,7 +45,7 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     project = basic_project.root
     paths = basic_project.paths
     segments = [
-        transcribe.Segment(
+        transcribe.TranscriptLine(
             "s0001",
             "c0001",
             1.0,
@@ -58,12 +59,10 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     ]
     write_trim_timeline(project, [trimmer.TrimSegment(source_start=0.0, source_end=10.0)])
     old_timeline = Project.load(project).require_timeline()
-    write_json(
-        paths.transcript_json, {"source_duration": 10.0, "segments": [asdict(s) for s in segments]}
-    )
+    write_transcript(project, segments, source_duration=10.0)
     original_json = paths.transcript_json.read_bytes()
     old_markdown = transcribe.transcript_markdown(
-        segments, source_duration=10.0, timeline=old_timeline
+        transcribe.Transcript(segments, 10.0), timeline=old_timeline
     )
     paths.transcript_md.write_text(old_markdown, encoding="utf-8")
 
@@ -115,7 +114,7 @@ def test_default_project_config_uses_hybrid_trim_mode() -> None:
     cfg = project_config_dict(
         ProjectConfig(
             original_path=Path("input/original.mp4"),
-            video=video_info(Path("input/original.mp4"), duration=12.0),
+            video=video_info(duration=12.0),
         )
     )
 
@@ -358,7 +357,7 @@ def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
             margin="0s",
             smooth="0s,0s",
             speed_indicator=SpeedIndicatorSettings(
-                enabled=True, corner="bottom-left", style="light"
+                enabled=True, corner="bottom-left", theme="light"
             ),
         ),
     )
@@ -530,7 +529,7 @@ def test_restored_footage_compares_source_coverage(old_segments, new_segments, e
 @pytest.mark.parametrize("raw", ["invalid", {"segments": []}])
 def test_malformed_previous_timeline_rejected_before_encoding(basic_project, media_commands, raw):
     project = basic_project.root
-    cfg = read_json(basic_project.paths.project_json)
+    cfg = read_document(basic_project.paths.project_json)
     cfg["trim_timeline"] = raw
     write_json(basic_project.paths.project_json, cfg)
     before = basic_project.paths.project_json.read_bytes()

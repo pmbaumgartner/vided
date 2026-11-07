@@ -11,7 +11,7 @@ from .compression import CompressionMode, CompressionPriority
 from .config import EncodeSettings, TrimSettings
 from .encoding import EncodeJob, MediaResult, encode_media, media_target
 from .errors import ValidationError
-from .ffmpeg import VideoInfo, probe_media
+from .ffmpeg import MediaInfo, probe_media
 from .media_command import MediaSpec
 from .project import Project
 from .retrim import refresh_after_trim
@@ -25,7 +25,7 @@ from .vad import activity_ranges_from_vad_report, load_or_create_vad_report
 class TrimPlan:
     project: Project
     settings: TrimSettings
-    media_info: VideoInfo
+    media_info: MediaInfo
     timeline: TrimTimeline
     encoding: EncodeSettings
     compress: CompressionMode
@@ -52,7 +52,10 @@ def plan_trim(
     compression_priority: CompressionPriority = "compatibility",
     max_fps: float | None = None,
 ) -> TrimPlan:
-    """Plan with the project's trim settings, or command-line overrides of them."""
+    """Plan with the project's trim settings, or command-line overrides of them.
+
+    Publishing the plan saves these settings as the project's trim settings.
+    """
     settings = settings or project.config.trim
     media_info = probe_media(project.paths.original)
     if not math.isfinite(media_info.duration) or media_info.duration <= 0:
@@ -78,7 +81,7 @@ def plan_trim(
 def _trim_segments(
     project: Project,
     settings: TrimSettings,
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     allow_vad_detection: bool,
 ) -> list[TrimSegment]:
     original = project.paths.original
@@ -148,9 +151,10 @@ def run_trim_plan(
     )
     if plan.speed_badge is not None and not dry_run:
         plan.speed_badge.write()
-    published = replace(
-        plan.project, config=replace(plan.project.config, trim_timeline=plan.timeline)
-    )
+    # The timeline and the settings that produced it are saved together, so a re-trim
+    # and an original-source render reproduce this trim.
+    config = replace(plan.project.config, trim=plan.settings, trim_timeline=plan.timeline)
+    published = replace(plan.project, config=config)
     result = encode_media(
         target,
         EncodeJob(plan.media_spec, plan.encoding),
@@ -159,7 +163,7 @@ def run_trim_plan(
         max_fps=plan.max_fps,
         allow_larger=allow_larger,
         dry_run=dry_run,
-        save=published,
+        project_to_save=published,
     )
     if not dry_run and result.sample is None:
         refresh_after_trim(published, plan.project.timeline)

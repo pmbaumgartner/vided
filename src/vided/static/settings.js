@@ -7,8 +7,8 @@ const BLUR_PRESETS = {
 };
 
 const bufferInputs = {
-  buffer_pre_seconds: document.getElementById("bufferPreInput"),
-  buffer_post_seconds: document.getElementById("bufferPostInput"),
+  buffer_pre: document.getElementById("bufferPreInput"),
+  buffer_post: document.getElementById("bufferPostInput"),
 };
 const blurOptions = Array.from(document.querySelectorAll(".blur-option"));
 
@@ -38,8 +38,8 @@ export function showBuffers(redaction) {
 
 export function bufferValues() {
   return {
-    buffer_pre_seconds: Number(bufferInputs.buffer_pre_seconds.value),
-    buffer_post_seconds: Number(bufferInputs.buffer_post_seconds.value),
+    buffer_pre: Number(bufferInputs.buffer_pre.value),
+    buffer_post: Number(bufferInputs.buffer_post.value),
   };
 }
 

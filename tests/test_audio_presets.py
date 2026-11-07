@@ -2,27 +2,17 @@ from __future__ import annotations
 
 import re
 
-import pytest
-
-from vided.audio_presets import audio_filter_for_preset, list_audio_presets, normalize_audio_preset
-from vided.errors import ValidationError
+from vided.audio_presets import get_audio_preset, list_audio_presets
 
 
 def test_audio_presets_are_small_and_named() -> None:
     presets = list_audio_presets()
 
     assert [preset.name for preset in presets] == ["none", "level", "voice-safe"]
-    assert audio_filter_for_preset("none") is None
+    assert get_audio_preset("none").filter_chain is None
     for name in ("level", "voice-safe"):
-        filters = str(audio_filter_for_preset(name))
+        filters = str(get_audio_preset(name).filter_chain)
         target = re.search(r"(?:^|[,;])loudnorm=[^,;]*?\bI=([^:,;]+)", filters)
         assert target is not None
         assert float(target[1]) == -18
-    assert "acompressor=" in str(audio_filter_for_preset("voice-safe"))
-
-
-def test_audio_preset_names_normalize_and_validate() -> None:
-    assert normalize_audio_preset("voice-safe") == "voice-safe"
-
-    with pytest.raises(ValidationError, match="audio preset must be one of"):
-        normalize_audio_preset("laptop-noisy")
+    assert "acompressor=" in str(get_audio_preset("voice-safe").filter_chain)

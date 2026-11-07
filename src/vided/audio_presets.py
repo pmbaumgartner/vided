@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
-from .errors import ValidationError
 
 AudioPresetName = Literal["none", "level", "voice-safe"]
 
@@ -15,7 +14,7 @@ class AudioPreset:
     filter_chain: str | None
 
 
-_PRESETS: dict[str, AudioPreset] = {
+_PRESETS: dict[AudioPresetName, AudioPreset] = {
     "none": AudioPreset(
         name="none",
         description="Leave audio unchanged.",
@@ -41,21 +40,8 @@ _PRESETS: dict[str, AudioPreset] = {
 }
 
 
-def normalize_audio_preset(value: str | None) -> AudioPresetName:
-    raw = (value or "none").strip().lower()
-    preset = _PRESETS.get(raw)
-    if preset is None:
-        names = ", ".join(_PRESETS)
-        raise ValidationError(f"audio preset must be one of: {names}")
-    return preset.name
-
-
-def get_audio_preset(value: str | None) -> AudioPreset:
-    return _PRESETS[normalize_audio_preset(value)]
-
-
-def audio_filter_for_preset(value: str | None) -> str | None:
-    return get_audio_preset(value).filter_chain
+def get_audio_preset(name: AudioPresetName) -> AudioPreset:
+    return _PRESETS[name]
 
 
 def list_audio_presets() -> list[AudioPreset]:

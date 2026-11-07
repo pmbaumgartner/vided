@@ -9,7 +9,8 @@ from PIL import Image
 
 from helpers import filtergraph_from
 from vided import cli, transcribe
-from vided.project import Project, read_json, write_json
+from vided.project import Project
+from vided.documents import read_document, write_json
 from vided.skill_installer import load_packaged_skill
 
 
@@ -120,11 +121,11 @@ def test_transcribe_command_profiles_and_summary(
         if profile != "fast":
             args += ["--profile", profile, "--overwrite"]
         assert cli.main(args) == 0
-        document = read_json(media_project.paths.transcript_json)
+        document = read_document(media_project.paths.transcript_json)
         assert document["quantization"] == "int8"
         assert document["chunking"] == {"profile": profile, "max_chunk_seconds": cap}
         assert len(document["chunks"]) == chunks
-        assert document["segments"][0]["words"][0]["text"] == "Hello."
+        assert document["lines"][0]["words"][0]["text"] == "Hello."
         assert media_project.paths.transcript_md.is_file()
         output = capsys.readouterr().out
         elapsed = chunks * asr_seconds_per_chunk
@@ -179,7 +180,7 @@ def test_ui_passes_frame_generation_options(media_project, monkeypatch, capsys) 
         )
         == 0
     )
-    document = read_json(media_project.paths.frames_json)
+    document = read_document(media_project.paths.frames_json)
     assert document["interval_seconds"] == 0.5
     assert document["thumbnail_width"] == 960
     assert [f["time"] for f in document["frames"]] == [i * 0.5 for i in range(40)]
@@ -297,7 +298,7 @@ def test_trim_passes_detector_and_vad_options(
                 "--speed-indicator",
                 "--speed-indicator-corner",
                 "bottom-right",
-                "--speed-indicator-style",
+                "--speed-indicator-theme",
                 "light",
                 "--speed-indicator-min-seconds",
                 str(minimum_display),
@@ -305,13 +306,13 @@ def test_trim_passes_detector_and_vad_options(
         )
         == 0
     )
-    report = read_json(media_project.root / "work/vad_ranges.json")
+    report = read_document(media_project.root / "work/vad_ranges.json")
     assert report["settings"] == {
         "threshold": 0.4,
-        "min_speech_duration_ms": 200,
-        "min_silence_duration_ms": 350,
+        "min_speech_ms": 200,
+        "min_silence_ms": 350,
         "speech_pad_ms": 125,
-        "merge_speech_gap_seconds": 0.3,
+        "merge_gap_seconds": 0.3,
     }
     timeline = Project.load(media_project.root).require_timeline()
     assert timeline.segments[0].speed == 1
@@ -334,24 +335,27 @@ def test_trim_passes_detector_and_vad_options(
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_trim_can_publish_final_video(media_project, capsys, dry_run) -> None:
+def test_trim_publishes_final_video_and_saves_its_settings(media_project, capsys, dry_run) -> None:
     project = media_project.root
-    final = project / "output/auto-edited.mp4"
+    final = media_project.paths.final
     final.parent.mkdir()
     final.write_bytes(b"accepted final")
     trimmed_before = media_project.paths.trimmed.read_bytes()
     metadata_before = media_project.paths.project_json.read_bytes()
-    args = ["trim", str(project), "--final-output", "output/auto-edited.mp4", "--overwrite"]
+    args = ["trim", str(project), "--margin", "0.1s", "--final", "--overwrite"]
     if dry_run:
         args.append("--dry-run")
     assert cli.main(args) == 0
+    output = capsys.readouterr().out
     if dry_run:
         assert final.read_bytes() == b"accepted final"
         assert media_project.paths.trimmed.read_bytes() == trimmed_before
         assert media_project.paths.project_json.read_bytes() == metadata_before
+        assert f"Would write final video: {final}" in output
     else:
         assert final.read_bytes() == media_project.paths.trimmed.read_bytes() == b"e" * 128
-    assert f"Final video: {final}" in capsys.readouterr().out
+        assert Project.load(project).config.trim.margin == "0.1s"
+        assert f"Final video: {final}" in output
 
 
 def test_trim_passes_sample_options(media_project, media_commands, capsys) -> None:
@@ -404,7 +408,7 @@ def test_render_passes_render_source(media_project, media_commands, source) -> N
             [
                 "render",
                 str(media_project.root),
-                "--render-source",
+                "--source",
                 source,
                 "--audio-preset",
                 "level",
@@ -498,10 +502,10 @@ def test_render_sample_prints_sample_estimate(media_project, media_commands, cap
     assert "estimated full size: 512 B" in output
 
 
-def test_contact_sheet_defaults_to_preview_source(media_project, media_commands) -> None:
+def test_contact_sheet_defaults_to_trimmed_source(media_project, media_commands) -> None:
     assert cli.main(["contact-sheet", str(media_project.root)]) == 0
     assert all(c[c.index("-i") + 1] == str(media_project.paths.trimmed) for c in media_commands)
-    with Image.open(media_project.root / "output/contact-sheet-preview.jpg") as image:
+    with Image.open(media_project.root / "output/contact-sheet-trimmed.jpg") as image:
         assert image.width > 0 and image.height > 0
 
 
@@ -571,7 +575,8 @@ def test_audio_preview_passes_options(media_project, media_commands, capsys, dry
     assert command[command.index("-i") + 1] == str(media_project.paths.trimmed)
     assert "loudnorm=I=-18" in command[command.index("-af") + 1]
     assert destination.read_bytes() == (b"accepted preview" if dry_run else b"e" * 128)
-    assert f"Audio preview: {destination}" in capsys.readouterr().out
+    label = "Would write audio preview" if dry_run else "Audio preview"
+    assert f"{label}: {destination}" in capsys.readouterr().out
 
 
 def test_install_skill_passes_options(tmp_path, monkeypatch, capsys) -> None:
@@ -595,14 +600,14 @@ def test_install_skill_rejects_invalid_agent() -> None:
 def test_ui_reports_invalid_frame_settings_before_media_work(
     basic_project, media_commands, capsys
 ) -> None:
-    cfg = read_json(basic_project.paths.project_json)
+    cfg = read_document(basic_project.paths.project_json)
     cfg["frames"] = {"interval_seconds": "invalid"}
     write_json(basic_project.paths.project_json, cfg)
     basic_project.paths.trimmed.write_bytes(b"unchanged video")
 
     assert cli.main(["ui", str(basic_project.root), "--no-open"]) == 1
     error = capsys.readouterr().err
-    assert "invalid" in error
+    assert "project.json frames.interval_seconds" in error
     assert "Traceback" not in error
     assert not media_commands
     assert basic_project.paths.trimmed.read_bytes() == b"unchanged video"

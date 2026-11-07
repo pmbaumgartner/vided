@@ -11,7 +11,10 @@ from vided import encoding, trimmer
 from vided.config import FrameSettings, TrimSettings
 from vided.ffmpeg import probe_media
 from vided.frames import generate_frames
-from vided.project import Project, create_project, read_json, write_json
+from vided.project import Project, create_project
+from helpers import write_transcript
+from vided.transcribe import TranscriptLine, Word
+from vided.documents import read_document
 from vided.redactions import load_redactions, resolve_redactions
 from vided.render import render_project
 from vided.trim_timeline import timeline_fingerprint
@@ -42,45 +45,35 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
     )
     trimmer.run_trim_plan(initial)
     generate_frames(
-        Project.load(project), settings=FrameSettings(interval_seconds=2, thumbnail_width=160)
+        Project.load(project), frames=FrameSettings(interval_seconds=2, thumbnail_width=160)
     )
     with served_ui(project) as url:
-        view = request_json(f"{url}/api/redactions")["redactions"]
+        view = request_json(f"{url}/api/redactions")
         view["redactions"] = [
             {
                 "id": "private",
-                "selected_start_seconds": 0.5,
-                "selected_end_seconds": 2.0,
-                "buffer_pre_seconds": 0,
-                "buffer_post_seconds": 0,
+                "output_start": 0.5,
+                "output_end": 2.0,
+                "buffer_pre": 0,
+                "buffer_post": 0,
                 "rect": {"x": 20, "y": 20, "w": 60, "h": 60},
                 "style": {"type": "solid", "color": "black"},
             }
         ]
         request_json(f"{url}/api/redactions", view)
-    redactions = read_json(project / "redactions.json")
+    redactions = read_document(project / "redactions.json")
     item = redactions["redactions"][0]
     assert item["source_start"] == initial.timeline.inverse_point(0.5)
     assert item["source_end"] == initial.timeline.inverse_point(2, boundary="end")
-    final = render_project(project).path
+    final = render_project(Project.load(project)).path
     assert probe_media(final).duration > 0
 
     # Saved source words refresh without invoking a recognizer.
     word_time = item["source_start"]
-    write_json(
-        project / "work/transcript.json",
-        {
-            "source_duration": initial.media_info.duration,
-            "segments": [
-                {
-                    "id": "s1",
-                    "chunk": "c1",
-                    "source_start": word_time,
-                    "text": "Private",
-                    "words": [{"text": "Private", "start": word_time}],
-                }
-            ],
-        },
+    write_transcript(
+        project,
+        [TranscriptLine("s1", "c1", word_time, "Private", [Word("Private", word_time)])],
+        source_duration=initial.media_info.duration,
     )
     from vided import transcribe
 
@@ -130,13 +123,13 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
         f"Trim timeline: {timeline_fingerprint(timeline)}"
         in (project / "work/transcript.md").read_text()
     )
-    assert ensure_ui_frames(project) is not None
-    assert ensure_ui_frames(project) is None
+    ensure_ui_frames(retrimmed, retrimmed.config.frames)
+    frames = read_document(project / "work/frames/frames.json")
+    assert frames["trim_timeline"] == timeline_fingerprint(timeline)
     with served_ui(project) as url:
         payload = request_json(f"{url}/api/project")
-        assert payload["frames"]["trim_timeline"] == timeline_fingerprint(timeline)
-        displayed = payload["redactions"]["redactions"][0]
-        assert (displayed["selected_start_seconds"], displayed["selected_end_seconds"]) == expected
-    assert probe_media(render_project(project, overwrite=True).path).duration > 0
+        displayed = payload["document"]["redactions"][0]
+        assert (displayed["output_start"], displayed["output_end"]) == expected
+    assert probe_media(render_project(Project.load(project), overwrite=True).path).duration > 0
     graph = (project / "work/filtergraph.txt").read_text()
     assert f"between(t\\,{expected[0]:.6f}\\,{expected[1]:.6f})" in graph

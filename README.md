@@ -90,7 +90,7 @@ Tuning:
 
 - `--silent-speed 4` changes the 8x speed; `--no-mute-silent-audio` keeps gap audio.
 - `--speed-indicator` shows a ▶▶ 8x badge on sped-up gaps lasting at least 1
-  output second (`--speed-indicator-corner`, `--speed-indicator-style`,
+  output second (`--speed-indicator-corner`, `--speed-indicator-theme`,
   `--speed-indicator-min-seconds`).
 - Audio detector: `--margin 0.2s` pads around sound (`BEFORE,AFTER` also works);
   `--smooth 0.2s,0.1s` bridges silences shorter than the first value and ignores
@@ -98,9 +98,8 @@ Tuning:
 - VAD: `--vad-threshold`, `--vad-merge-gap-seconds` (seconds), and
   `--vad-min-speech-ms`, `--vad-min-silence-ms`, `--vad-speech-pad-ms` (milliseconds).
 
-Trim options apply to that run only. When you re-trim, repeat them, or set them in
-`project.json` under `trim` (for example `"detector": "vad"`) to make them the
-project default.
+A trim saves the options it used in `project.json` under `trim`, so later re-trims
+and `render --source original` reuse them. Dry runs and samples save nothing.
 
 ### 3. Blur sensitive areas (optional)
 
@@ -125,8 +124,8 @@ Check placement without rendering the whole video:
 uvx vided contact-sheet my-video --overwrite
 ```
 
-This writes `output/contact-sheet-preview.jpg`, a grid of frames with each
-redaction outlined.
+This writes `output/contact-sheet-trimmed.jpg`, a grid of frames with each
+redaction outlined and overlays drawn.
 
 ### 4. Render
 
@@ -147,23 +146,22 @@ Common options:
   files that some players cannot open.
 - `--audio-preset level` or `voice-safe`: see [Audio presets](#audio-presets).
 - `--output output/custom.mp4`: write somewhere other than `output/final.mp4`.
-- `--render-source original`: render from the original recording instead of
-  `work/trimmed.mp4`. Useful when you trimmed with `--compress smart` for a small
-  review copy. It draws the speed indicator only when `trim.speed_indicator.enabled`
-  is set in `project.json`.
+- `--source original`: replay the saved trim on the original recording instead of
+  using `work/trimmed.mp4`, including its speed indicator. Useful when you trimmed
+  with `--compress smart` for a small review copy.
 - `--sample-duration 10`: render a short sample (`output/final-sample-*.mp4`, or
   `--sample-output PATH`) without touching the final video. Also works on `trim`.
 - `--dry-run`: print the ffmpeg command without writing files.
 
-Review the final video as a contact sheet (`output/contact-sheet.jpg`):
+Review the final video as a contact sheet (`output/contact-sheet-final.jpg`):
 
 ```bash
 uvx vided contact-sheet my-video --source final --overwrite
 ```
 
 Shortcuts: `trim --compress smart` makes a smaller `work/trimmed.mp4`, and
-`trim --final` also copies it to `output/final.mp4` (`--final-output PATH` for
-another path) when you don't need redactions or overlays.
+`trim --final` also copies it to `output/final.mp4` when you don't need
+redactions or overlays.
 
 ### Re-trimming
 
@@ -211,10 +209,10 @@ on-screen topic banners. Create `my-video/sections.json` from the transcript:
 Copy `trim_timeline` from the `Trim timeline:` line in `work/transcript.md`; if
 it doesn't match the current trim, `vided sections` reports the expected value. The
 first section starts at `0`, starts increase, and each section ends where the
-next begins. Starts are output seconds or `HH:MM:SS.sss`.
+next begins. Starts are output times (see [Times](#times)).
 
 ```bash
-uvx vided sections my-video                   # validate and print a table
+uvx vided sections my-video                   # validate, print a table and warnings
 uvx vided sections my-video --format youtube  # YouTube chapter list
 uvx vided render my-video --chapters --overwrite        # embed MP4 chapters
 uvx vided render my-video --section-titles --overwrite  # show titles on screen
@@ -239,26 +237,26 @@ Use `--section-titles` for topics rather than repeating them as overlays. Create
   "trim_timeline": "0123456789ab",
   "overlays": [
     {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
-    {"type": "lower-third", "text": "Light-years", "start": 12, "position": "bottom-left"}
+    {"type": "callout", "text": "Light-years", "start": 12, "corner": "bottom-left"}
   ]
 }
 ```
 
 | Field | Values |
 | --- | --- |
-| `type` | `title` or `lower-third` (required) |
-| `text`, `start` | required; `start` in output seconds or `HH:MM:SS.sss` |
+| `type` | `title` or `callout` (required) |
+| `text`, `start` | required; `start` in output time |
 | `subtitle` | optional text |
-| `duration` | default 3s for titles, 4s for lower-thirds |
+| `duration` | default 3s for titles, 4s for callouts |
 | `theme` | `dark` (default) or `light` |
 | `background` | titles only: `solid` (default) or `dim` |
-| `position` | lower-thirds only: `bottom-left` (default) or any other corner |
+| `corner` | callouts only: `bottom-left` (default) or any other corner |
 
 Overlays cover the video; they do not add time. `render` applies `overlays.json`
 automatically when it exists. Check them first:
 
 ```bash
-uvx vided overlays my-video                    # validate and print a table
+uvx vided overlays my-video                    # validate, print a table and warnings
 uvx vided overlays my-video --preview --overwrite
 uvx vided overlays my-video --section-titles --preview --overwrite
 ```
@@ -293,29 +291,35 @@ my-video/
   project.json             # probed video info, settings, and the current trim
   redactions.json          # blur rectangles, in source time and pixels
   sections.json            # optional outline, in output time
-  overlays.json            # optional titles and lower-thirds, in output time
+  overlays.json            # optional titles and callouts, in output time
   input/original.mp4
   work/trimmed.mp4
   work/transcript.md       # optional, output time
   work/transcript.json     # optional, source time
   output/final.mp4
-  output/contact-sheet-preview.jpg
-  output/contact-sheet.jpg
+  output/contact-sheet-trimmed.jpg
+  output/contact-sheet-final.jpg
   output/sections/         # from `vided split`
 ```
 
 `project.json` holds the defaults that `trim`, `render`, and `ui` use when no
-option overrides them. Some settings have no flag: `trim.audio_threshold`
+option overrides them; `trim` and `ui` save the options they ran with. Some
+settings have no flag: `trim.audio_threshold`
 (`0.04`, `"4%"`, or `"-28dB"`), `trim.long_silence_min_seconds` (`1.5`), and
 `trim.vad.manual_keep_ranges` (source ranges such as `{"start": 10, "end": 20}`
-that VAD always keeps). Every command validates the whole file; unknown fields
-are errors.
+that VAD always keeps). Unknown fields are errors in every project file;
+`vided validate my-video` checks them all.
 
 Each redaction in `redactions.json` has a unique `id`, `source_start` and
 `source_end` in source seconds, and a `rect` (`x`, `y`, `w`, `h`) in source
 pixels. Optional `style` is `{"type": "blur"}` (default) or
-`{"type": "solid", "color": "black"}`, and optional `buffer_pre_seconds` and
-`buffer_post_seconds` override `defaults`.
+`{"type": "solid", "color": "black"}`, and optional `buffer_pre` and
+`buffer_post` (seconds) override `defaults`.
+
+### Times
+
+Every time, in flags and in project files, is seconds (`12.5`), a duration with a
+unit (`250ms`, `1.5s`), or `HH:MM:SS.sss`.
 
 Trim, render, and split validate each new file before replacing the previous
 one, so a failed run keeps the last good output.
@@ -329,11 +333,12 @@ transcribe      optionally transcribe audio locally
 sections        validate sections and print them as text or YouTube chapters
 overlays        validate overlays and optionally write preview stills
 ui              open the local redaction UI
-contact-sheet   render a preview or final contact sheet
+contact-sheet   render a trimmed or final contact sheet
 render          render the final video
 split           split the final video into one file per section
 audio-presets   list audio presets
 audio-preview   render a short audio preset preview
+validate        validate every project file
 doctor          check ffmpeg/ffprobe and optional onnx_asr availability
 install-skill   install the packaged coding-agent skill
 ```

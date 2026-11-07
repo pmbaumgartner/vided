@@ -21,7 +21,7 @@ from helpers import BasicProject, basic_project_at, video_info, write_trim_timel
 import vided
 from vided.errors import ExternalToolError
 from vided.trim_timeline import TrimSegment
-from vided.ffmpeg import VideoInfo, probe_media
+from vided.ffmpeg import MediaInfo, probe_media
 from vided.config import FrameSettings
 from vided.frames import generate_frames
 from vided.project import Project, create_project
@@ -39,7 +39,7 @@ REALISTIC_FIXTURE = Path(__file__).parent / "fixtures" / "media" / "realistic-sp
 class PreparedE2EProject:
     root: Path
     trimmed: Path
-    trimmed_info: VideoInfo
+    trimmed_info: MediaInfo
     frames_json: Path
     frames: list[dict[str, object]]
 
@@ -117,8 +117,8 @@ class MediaCommands(list[list[str]]):
         """Make decoded audio loud only within these (start, end) seconds."""
         self.loud = list(loud)
 
-    def info(self, path: Path) -> VideoInfo:
-        return video_info(path, **{**self.video, **self.videos.get(Path(path).name, {})})
+    def info(self, path: Path) -> MediaInfo:
+        return video_info(**{**self.video, **self.videos.get(Path(path).name, {})})
 
     def pcm(self, duration: float, rate: int, channels: int) -> bytes:
         frame = LOUD_SAMPLE * channels
@@ -252,7 +252,7 @@ def _prepare_e2e_project(
     trimmed_info = probe_media(trimmed)
     frames_json = generate_frames(
         Project.load(project),
-        settings=FrameSettings(interval_seconds=5.0, thumbnail_width=160),
+        frames=FrameSettings(interval_seconds=5.0, thumbnail_width=160),
         overwrite=True,
     )
     frames = json.loads(frames_json.read_text(encoding="utf-8"))["frames"]
@@ -271,7 +271,7 @@ def _prepare_e2e_project(
 def served_ui() -> Callable[[Path], AbstractContextManager[str]]:
     @contextmanager
     def _served(project: Path) -> Iterator[str]:
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(project))
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(Project.load(project)))
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 

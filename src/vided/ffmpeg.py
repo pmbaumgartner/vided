@@ -11,8 +11,9 @@ from .errors import ExternalToolError
 
 
 @dataclass(frozen=True)
-class VideoInfo:
-    path: Path
+class MediaInfo:
+    """What ffprobe reports about a file's first video and audio streams."""
+
     width: int
     height: int
     duration: float
@@ -52,13 +53,13 @@ def ffmpeg_input_args(path: Path) -> list[str]:
     return ["-i", str(path)]
 
 
-def ffmpeg_output_args(output: Path, *, chapters_input: int = -1) -> list[str]:
+def ffmpeg_output_args(output: Path, *, chapters_input: int | None = None) -> list[str]:
     """Write only mapped video/audio, with chapters from one input or none."""
     return [
         "-sn",
         "-dn",
         "-map_chapters",
-        str(chapters_input),
+        str(-1 if chapters_input is None else chapters_input),
         "-movflags",
         "+faststart",
         str(output),
@@ -170,7 +171,7 @@ def _parse_int(value: object) -> int | None:
     return parsed if parsed >= 0 else None
 
 
-def probe_media(path: Path) -> VideoInfo:
+def probe_media(path: Path) -> MediaInfo:
     """Return the basic media info this project needs."""
 
     ensure_tool("ffprobe")
@@ -205,12 +206,10 @@ def probe_media(path: Path) -> VideoInfo:
     width = int(video.get("width") or 0)
     height = int(video.get("height") or 0)
 
-    # Some mobile videos carry rotation metadata. This skeleton records encoded dimensions;
-    # the README notes that rotation normalization is a v1 limitation.
+    # Rotation metadata is not normalized: these are the encoded dimensions (see README).
     fps = _parse_fraction(video.get("avg_frame_rate")) or _parse_fraction(video.get("r_frame_rate"))
 
-    return VideoInfo(
-        path=path,
+    return MediaInfo(
         width=width,
         height=height,
         duration=duration,
@@ -227,11 +226,8 @@ def probe_media(path: Path) -> VideoInfo:
     )
 
 
-def ffmpeg_seconds(value: float | int | str) -> str:
-    """Format seconds for plain ffmpeg numeric duration arguments."""
-
-    if isinstance(value, str):
-        return value
+def ffmpeg_decimal(value: float) -> str:
+    """Six decimal places at most, for ffmpeg durations, seek times, and frame rates."""
     return f"{float(value):.6f}".rstrip("0").rstrip(".") or "0"
 
 

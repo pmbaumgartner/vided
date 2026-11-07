@@ -16,8 +16,9 @@ from helpers import (
 )
 from vided import cli
 from vided.errors import ValidationError
-from vided.overlays import Overlay, load_overlays, section_overlays
-from vided.project import Project, read_json, write_json
+from vided.overlays import Overlay, load_overlays, overlay_warnings, section_overlays
+from vided.project import Project
+from vided.documents import read_document, write_json
 import vided.render as render
 from vided.sections import Section, load_sections
 from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
@@ -29,7 +30,7 @@ TIMELINE = TrimTimeline((TrimSegment(0, 20),))
 def section_project(tmp_path):
     project = basic_project_at(
         tmp_path / "project",
-        video=video_info(Path("input/original.mp4"), width=1280, height=720),
+        video=video_info(width=1280, height=720),
         trim_timeline=TIMELINE,
     ).root
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
@@ -39,15 +40,15 @@ def section_project(tmp_path):
 
 def test_section_overlay_defaults_and_output_clipping():
     assert section_overlays([Section("Intro", 0, 18), Section("End", 18, 20)]) == [
-        Overlay("lower-third", "Intro", 0, 4, position="bottom-left"),
-        Overlay("lower-third", "End", 18, 20, position="bottom-left"),
+        Overlay("callout", "Intro", 0, 4, corner="bottom-left"),
+        Overlay("callout", "End", 18, 20, corner="bottom-left"),
     ]
 
 
 @pytest.mark.parametrize(
-    "kind,start,skip", [("title", 0, True), ("title", 1, False), ("lower-third", 0, False)]
+    "kind,start,skip", [("title", 0, True), ("title", 1, False), ("callout", 0, False)]
 )
-def test_skip_first_section_only_for_opening_title(section_project, kind, start, skip, capsys):
+def test_skip_first_section_only_for_opening_title(section_project, kind, start, skip):
     write_json(
         section_project / "overlays.json",
         {
@@ -62,8 +63,8 @@ def test_skip_first_section_only_for_opening_title(section_project, kind, start,
     assert [o.text for o in overlays] == (
         ["Existing", "End"] if skip else ["Existing", "Intro", "End"]
     )
-    if kind == "lower-third":
-        assert "overlays 1 and 2 overlap at the same position" in capsys.readouterr().err
+    if kind == "callout":
+        assert "overlays 1 and 2 overlap in the same corner" in overlay_warnings(project, overlays)
 
 
 @pytest.mark.parametrize("sample", [None, 5])
@@ -91,7 +92,7 @@ def test_cli_section_titles_without_sidecar(section_project, sample, source):
         timeout=30,
     )
     shutil.copyfile(original, section_project / "work/trimmed.mp4")
-    args = ["render", str(section_project), "--section-titles", "--render-source", source]
+    args = ["render", str(section_project), "--section-titles", "--source", source]
     if sample:
         args.extend(["--sample-duration", str(sample)])
     assert cli.main(args) == 0
@@ -140,13 +141,15 @@ def test_render_keeps_resolved_state_when_project_metadata_changes(
         write_project_config(
             project.root,
             original_path=replaced,
-            video=video_info(replaced, width=640, height=360),
+            video=video_info(width=640, height=360),
             trim_timeline=TrimTimeline((TrimSegment(0, 1),)),
         )
         return sections
 
     monkeypatch.setattr(render, "load_sections", edit_after_resolution)
-    result = render.render_project(section_project, section_titles=True, render_source="original")
+    result = render.render_project(
+        Project.load(section_project), section_titles=True, source="original"
+    )
 
     assert result.path.exists()
     assert result.command is not None
@@ -176,12 +179,10 @@ def test_section_title_preview_matches_render(
     assert cli.main(["overlays", str(section_project), "--section-titles", "--preview"]) == 0
     table = capsys.readouterr().out
     first = (
-        "1\ttitle\t0.000\t3.000\tOpening"
-        if opening_title
-        else ("1\tlower-third\t0.000\t4.000\tIntro")
+        "1\ttitle\t0.000\t3.000\tOpening" if opening_title else ("1\tcallout\t0.000\t4.000\tIntro")
     )
     assert first in table
-    assert "2\tlower-third\t18.000\t20.000\tEnd" in table
+    assert "2\tcallout\t18.000\t20.000\tEnd" in table
     timestamps = [float(cmd[cmd.index("-ss") + 1]) for cmd in media_commands]
     assert timestamps == [1.5 if opening_title else 2, 19]
     previews = sorted((section_project / "output/overlay-previews").glob("*.jpg"))
@@ -198,11 +199,13 @@ def test_section_title_preview_matches_render(
 @pytest.mark.parametrize("sample", [None, 5])
 def test_stale_sections_fail_before_render(section_project, media_commands, sample):
     path = section_project / "sections.json"
-    document = read_json(path)
+    document = read_document(path)
     document["trim_timeline"] = "stale"
     write_json(path, document)
     with pytest.raises(ValidationError):
-        render.render_project(section_project, section_titles=True, sample_duration=sample)
+        render.render_project(
+            Project.load(section_project), section_titles=True, sample_duration=sample
+        )
     assert not media_commands
     assert not (section_project / "output").exists()
     assert not (section_project / "work/overlays").exists()

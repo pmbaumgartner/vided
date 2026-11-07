@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import sys
-
-from .output_document import warn_stale_document
+from .documents import warn_stale_document
+from .errors import VidedError, warn
 from .overlays import STALE_OVERLAYS
 from .project import Project
 from .sections import STALE_SECTIONS
@@ -41,8 +40,5 @@ def refresh_after_trim(project: Project, previous: TrimTimeline | None) -> None:
         warn_stale_document(project.paths.sections_json, timeline, STALE_SECTIONS)
         warn_stale_document(project.paths.overlays_json, timeline, STALE_OVERLAYS)
         refresh_transcript_markdown(project)
-    except Exception as exc:
-        print(
-            f"warning: media published, but derived metadata refresh failed: {exc}",
-            file=sys.stderr,
-        )
+    except (VidedError, OSError) as exc:
+        warn(f"media published, but derived metadata refresh failed: {exc}")

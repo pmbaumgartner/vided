@@ -20,17 +20,17 @@ def test_real_fixture_transcript(tmp_path, realistic_short_fixture, require_tool
         plan_trim(create_project(realistic_short_fixture, project, copy_input=False)),
         overwrite=True,
     )
-    json_path, md_path, duration, _ = transcribe_project(project)
-    document = json.loads(json_path.read_text())
-    segments = document["segments"]
-    assert segments
-    starts = [w["start"] for s in segments for w in s["words"]]
+    result = transcribe_project(Project.load(project))
+    document = json.loads(result.json_path.read_text())
+    lines = document["lines"]
+    assert lines
+    starts = [w["start"] for line in lines for w in line["words"]]
     assert starts == sorted(starts)
-    assert all(0 <= start < duration for start in starts)
+    assert all(0 <= start < result.audio_duration for start in starts)
     # NASA narration describes instruments lifted above the atmosphere.
-    text = " ".join(s["text"] for s in segments).lower()
+    text = " ".join(line["text"] for line in lines).lower()
     assert {"electronic", "instruments", "rockets"} <= set(re.findall(r"\w+", text))
-    markdown = md_path.read_text()
+    markdown = result.markdown_path.read_text()
     output_duration = Project.load(project).require_timeline().output_duration
     times = []
     for hours, minutes, seconds in re.findall(r"^\[(\d+):(\d+):(\d+\.\d)\]", markdown, re.M):

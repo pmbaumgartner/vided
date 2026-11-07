@@ -16,7 +16,7 @@ def test_size_guard_preserves_rejected_output(tmp_path: Path) -> None:
     reference.write_bytes(b"x" * 10)
 
     with pytest.raises(ValidationError, match="would be larger"):
-        ensure_output_not_larger(output, reference, allow_larger=False)
+        ensure_output_not_larger(output, reference, allow_larger=False, priority="size")
 
     assert output.read_bytes() == b"x" * 20
 

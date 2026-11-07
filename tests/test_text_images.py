@@ -3,10 +3,10 @@ from __future__ import annotations
 import pytest
 
 from vided.errors import ValidationError
-from vided.image_badge import fit_overlay, render_lower_third, render_title_card
+from vided.text_images import fit_overlay, render_overlay
 from vided.overlays import Overlay
 
-from vided.image_badge import (
+from vided.text_images import (
     DARK_BADGE_STYLE,
     LIGHT_BADGE_STYLE,
     bundled_font,
@@ -39,9 +39,9 @@ def test_render_text_badge_applies_style_and_scales_with_font() -> None:
 
 
 @pytest.mark.parametrize("corner", ["top-left", "top-right", "bottom-left", "bottom-right"])
-def test_lower_third_corner_and_transparency(corner):
-    overlay = Overlay("lower-third", "Renée — café", 0, 4, subtitle="NASA", position=corner)
-    image = render_lower_third(overlay, 1280, 720)
+def test_callout_corner_and_transparency(corner):
+    overlay = Overlay("callout", "Renée — café", 0, 4, subtitle="NASA", corner=corner)
+    image = render_overlay(overlay, 1280, 720)
     assert image.mode == "RGBA"
     assert image.size == (1280, 720)
     alpha = image.getchannel("A")
@@ -56,13 +56,11 @@ def test_lower_third_corner_and_transparency(corner):
     assert alpha.getpixel((640, 360)) == 0
 
 
-@pytest.mark.parametrize(
-    "kind,renderer", [("title", render_title_card), ("lower-third", render_lower_third)]
-)
-def test_unfittable_text_identifies_overlay(kind, renderer):
+@pytest.mark.parametrize("kind", ["title", "callout"])
+def test_unfittable_text_identifies_overlay(kind):
     overlay = Overlay(kind, "Impossible" * 100, 0, 3)
     with pytest.raises(ValidationError, match="overlay.*Impossible.*does not fit"):
-        renderer(overlay, 640, 360)
+        render_overlay(overlay, 640, 360)
     with pytest.raises(ValidationError, match="overlay.*subtitle.*does not fit"):
         fit_overlay(
             Overlay(kind, "Short", 0, 3, subtitle="subtitle" * 100),
@@ -77,7 +75,7 @@ def test_unfittable_text_identifies_overlay(kind, renderer):
     [("dark", "solid"), ("dark", "dim"), ("light", "solid"), ("light", "dim")],
 )
 def test_title_background_and_frame(theme, background):
-    image = render_title_card(
+    image = render_overlay(
         Overlay("title", "NASA", 0, 3, subtitle="Universe", theme=theme, background=background),
         640,
         360,

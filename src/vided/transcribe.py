@@ -11,8 +11,9 @@ import time
 from typing import Any, Literal, Protocol
 
 from .config import VadSettings
-from .errors import ProjectError, already_exists
-from .project import Project, read_json, write_json
+from .documents import check_fields, read_document, validate_envelope, write_json
+from .errors import ExternalToolError, ValidationError, already_exists
+from .project import Project
 from .time_ranges import TimeRange
 from .trim_timeline import TrimTimeline, timeline_fingerprint
 from .vad import (
@@ -51,12 +52,30 @@ class Word:
 
 
 @dataclass
-class Segment:
+class TranscriptLine:
+    """One recognized sentence or phrase, in source time."""
+
     id: str
     chunk: str
     source_start: float
     text: str
     words: list[Word]
+
+
+@dataclass(frozen=True)
+class Transcript:
+    """A parsed transcript.json: authoritative source-time lines."""
+
+    lines: list[TranscriptLine]
+    source_duration: float
+
+
+@dataclass(frozen=True)
+class TranscriptResult:
+    json_path: Path
+    markdown_path: Path
+    audio_duration: float
+    elapsed: float
 
 
 def plan_chunks(
@@ -107,34 +126,33 @@ def tokens_to_words(tokens: list[str], timestamps: list[float], chunk_start: flo
     return [word for word in words if word.text]
 
 
-def words_to_segments(words: list[Word], chunk: str, *, offset: int = 0) -> list[Segment]:
-    segments: list[Segment] = []
+def words_to_lines(words: list[Word], chunk: str, *, offset: int = 0) -> list[TranscriptLine]:
+    lines: list[TranscriptLine] = []
     for word in words:
-        previous = segments[-1] if segments else None
+        previous = lines[-1] if lines else None
         if (
             previous is None
             or previous.text.endswith((".", "?", "!"))
             or word.start - previous.words[-1].start > 1.0
             or word.start - previous.source_start >= 30
         ):
-            segments.append(
-                Segment(f"s{offset + len(segments) + 1:04d}", chunk, word.start, word.text, [word])
-            )
+            line_id = f"s{offset + len(lines) + 1:04d}"
+            lines.append(TranscriptLine(line_id, chunk, word.start, word.text, [word]))
         else:
             previous.words.append(word)
             previous.text += " " + word.text
-    return segments
+    return lines
 
 
 def recognize_chunks(
     samples: Any, chunks: list[AsrChunk], *, model: AsrChunkModel | None = None
-) -> list[Segment]:
+) -> list[TranscriptLine]:
     """The only ASR model boundary, replaceable with a fake for unit tests."""
     if model is None:
         try:
             import onnx_asr
         except ImportError as exc:
-            raise ProjectError(
+            raise ExternalToolError(
                 "Transcription requires the optional extra. Install/run with "
                 "uvx --from 'vided[transcribe]' vided transcribe PROJECT"
             ) from exc
@@ -145,7 +163,7 @@ def recognize_chunks(
         model = onnx_asr.load_model(
             MODEL_NAME, quantization=QUANTIZATION, providers=["CPUExecutionProvider"]
         ).with_timestamps()
-    segments: list[Segment] = []
+    lines: list[TranscriptLine] = []
     for i, chunk in enumerate(chunks, 1):
         print(f"chunk {i}/{len(chunks)}", file=sys.stderr)
         waveform = samples[
@@ -153,8 +171,8 @@ def recognize_chunks(
         ]
         result = model.recognize(waveform, sample_rate=16000)
         words = tokens_to_words(result.tokens or [], result.timestamps or [], chunk.source_start)
-        segments.extend(words_to_segments(words, chunk.id, offset=len(segments)))
-    return segments
+        lines.extend(words_to_lines(words, chunk.id, offset=len(lines)))
+    return lines
 
 
 def _timestamp(seconds: float) -> str:
@@ -178,39 +196,80 @@ class ProjectedLine:
         return " ".join(word.text for word in self.words)
 
 
-def source_segments(data: dict[str, Any]) -> list[Segment]:
-    """Decode authoritative source words, never derived Markdown."""
-    return [
-        Segment(
-            id=line["id"],
-            chunk=line["chunk"],
-            source_start=line["source_start"],
-            text=line["text"],
-            words=[Word(**word) for word in line["words"]],
-        )
-        for line in data["segments"]
-    ]
+def parse_transcript(data: Any) -> Transcript:
+    """Validate transcript.json, the authoritative source words; never derived Markdown."""
+    document = validate_envelope(data, "transcript.json", "source", _TRANSCRIPT_FIELDS)
+    duration = _number(document.get("source_duration"), "transcript.json source_duration")
+    raw_lines = document.get("lines")
+    if not isinstance(raw_lines, list):
+        raise ValidationError("transcript.json lines must be a list")
+    return Transcript([_parse_line(raw, i) for i, raw in enumerate(raw_lines, 1)], duration)
+
+
+def load_transcript(project: Project) -> Transcript | None:
+    path = project.paths.transcript_json
+    return parse_transcript(read_document(path)) if path.exists() else None
+
+
+_TRANSCRIPT_FIELDS = {
+    "source_path",
+    "source_duration",
+    "model",
+    "onnx_asr_version",
+    "quantization",
+    "chunking",
+    "chunks",
+    "lines",
+}
+
+
+def _parse_line(raw: Any, index: int) -> TranscriptLine:
+    context = f"transcript.json line {index}"
+    check_fields(raw, {"id", "chunk", "source_start", "text", "words"}, context)
+    texts = [raw.get(name) for name in ("id", "chunk", "text")]
+    words = raw.get("words")
+    if not all(isinstance(text, str) for text in texts) or not isinstance(words, list):
+        raise ValidationError(f"{context} needs string id, chunk and text, and a words list")
+    line_id, chunk, text = texts
+    start = _number(raw.get("source_start"), f"{context} source_start")
+    return TranscriptLine(
+        line_id,
+        chunk,
+        start,
+        text,
+        [_parse_word(word, f"{context} word {i}") for i, word in enumerate(words, 1)],
+    )
+
+
+def _parse_word(raw: Any, context: str) -> Word:
+    check_fields(raw, {"text", "start"}, context)
+    if not isinstance(raw.get("text"), str):
+        raise ValidationError(f"{context} text must be a string")
+    return Word(raw["text"], _number(raw.get("start"), f"{context} start"))
+
+
+def _number(value: Any, context: str) -> float:
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        raise ValidationError(f"{context} must be a non-negative number")
+    return float(value)
 
 
 def project_transcript(
-    segments: list[Segment], timeline: TrimTimeline | None
-) -> tuple[list[ProjectedLine], int]:
+    lines: list[TranscriptLine], timeline: TrimTimeline | None
+) -> list[ProjectedLine]:
     """Project audible word starts without inferring speech ends.
 
     Preserve source sentence/chunk boundaries and split at omitted words or cut/muted
     source intervals, even if those intervals contain no word starts. Contiguous
-    audible speed changes do not split a line. The count is excluded words, not
-    excluded sentences or discontinuities; source words are never modified.
+    audible speed changes do not split a line. Source words are never modified.
     """
-    lines: list[ProjectedLine] = []
-    omitted = 0
-    for segment in segments:
+    projected: list[ProjectedLine] = []
+    for source_line in lines:
         line: ProjectedLine | None = None
         previous_span = None
-        for word in segment.words:
+        for word in source_line.words:
             span = timeline.containing_source_span(word.start) if timeline is not None else None
             if timeline is not None and (span is None or span.mute_audio):
-                omitted += 1
                 line = None
                 continue
             interrupted = False
@@ -232,17 +291,18 @@ def project_transcript(
             )
             if line is None or interrupted:
                 line = ProjectedLine([], [])
-                lines.append(line)
+                projected.append(line)
             line.words.append(Word(word.text, start))
             line.source_starts.append(word.start)
             previous_span = span
-    return lines, omitted
+    return projected
 
 
-def transcript_markdown(
-    segments: list[Segment], *, source_duration: float, timeline: TrimTimeline | None
-) -> str:
-    projected, omitted = project_transcript(segments, timeline)
+def transcript_markdown(transcript: Transcript, *, timeline: TrimTimeline | None) -> str:
+    projected = project_transcript(transcript.lines, timeline)
+    omitted = sum(len(line.words) for line in transcript.lines) - sum(
+        len(line.words) for line in projected
+    )
     lines: list[str] = []
     previous: ProjectedLine | None = None
     for line in projected:
@@ -252,7 +312,7 @@ def transcript_markdown(
                 lines.append(f"(source gap: {gap:g} s between word starts)")
         lines.append(f"[{_timestamp(line.start)}] {line.text}")
         previous = line
-    duration = timeline.output_duration if timeline else source_duration
+    duration = timeline.output_duration if timeline else transcript.source_duration
     fingerprint = timeline_fingerprint(timeline) if timeline is not None else "none"
     header = [
         "# Transcript",
@@ -269,25 +329,19 @@ def transcript_markdown(
 
 
 def refresh_transcript_markdown(project: Project) -> None:
-    """Re-project persisted source-time segments without loading or running ASR."""
-    p = project.paths
-    if not p.transcript_json.exists():
+    """Re-project persisted source-time lines without loading or running ASR."""
+    transcript = load_transcript(project)
+    if transcript is None:
         return
-    data = read_json(p.transcript_json)
-    markdown = transcript_markdown(
-        source_segments(data),
-        source_duration=data["source_duration"],
-        timeline=project.timeline,
-    )
-    p.transcript_md.write_text(markdown, encoding="utf-8")
+    markdown = transcript_markdown(transcript, timeline=project.timeline)
+    project.paths.transcript_md.write_text(markdown, encoding="utf-8")
 
 
 def transcribe_project(
-    project: Path, *, profile: TranscribeProfile = "fast", overwrite: bool = False
-) -> tuple[Path, Path, float, float]:
+    project: Project, *, profile: TranscribeProfile = "fast", overwrite: bool = False
+) -> TranscriptResult:
     started = time.monotonic()
-    loaded = Project.load(project)
-    p = loaded.paths
+    p = project.paths
     json_path, md_path = p.transcript_json, p.transcript_md
     if not overwrite:
         for destination in (json_path, md_path):
@@ -302,15 +356,15 @@ def transcribe_project(
     ranges = ranges_from_speech_probabilities(
         probabilities,
         sample_count=len(samples),
-        settings=VadSettings(threshold=0.5, min_silence_duration_ms=150, speech_pad_ms=100),
+        settings=VadSettings(threshold=0.5, min_silence_ms=150, speech_pad_ms=100),
     )
     chunks = plan_chunks(ranges, probabilities, max_chunk_seconds=cap)
-    segments = recognize_chunks(samples, chunks)
-    markdown = transcript_markdown(segments, source_duration=duration, timeline=loaded.timeline)
+    transcript = Transcript(recognize_chunks(samples, chunks), duration)
     write_json(
         json_path,
         {
             "schema_version": 1,
+            "timeline": "source",
             "source_path": str(p.original.relative_to(p.root)),
             "source_duration": duration,
             "model": MODEL_NAME,
@@ -318,8 +372,8 @@ def transcribe_project(
             "quantization": QUANTIZATION,
             "chunking": {"profile": profile, "max_chunk_seconds": cap},
             "chunks": [asdict(chunk) for chunk in chunks],
-            "segments": [asdict(segment) for segment in segments],
+            "lines": [asdict(line) for line in transcript.lines],
         },
     )
-    md_path.write_text(markdown, encoding="utf-8")
-    return json_path, md_path, duration, time.monotonic() - started
+    md_path.write_text(transcript_markdown(transcript, timeline=project.timeline), encoding="utf-8")
+    return TranscriptResult(json_path, md_path, duration, time.monotonic() - started)

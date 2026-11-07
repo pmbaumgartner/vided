@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Literal
 
 from .config import EncodeSettings
 from .errors import ValidationError
-from .ffmpeg import VideoInfo, ensure_tool, ffmpeg_seconds, run_command
+from .ffmpeg import MediaInfo, ensure_tool, ffmpeg_decimal, run_command
 
 CompressionMode = Literal["off", "smart"]
 CompressionPriority = Literal["compatibility", "size"]
@@ -58,27 +58,10 @@ def format_size(size_bytes: int | None) -> str:
 
 @dataclass(frozen=True)
 class CompressionCandidate:
-    name: str
-    video_codec: str
-    crf: int
-    preset: str
-    audio_bitrate: str
-    audio_codec: str = "aac"
-    pixel_format: str = "yuv420p"
-    video_tag: str | None = None
+    """A named, complete set of encode settings that smart compression may choose."""
 
-    def apply(self, settings: EncodeSettings) -> EncodeSettings:
-        """Replace every encode choice, including an inherited codec tag."""
-        return replace(
-            settings,
-            video_codec=self.video_codec,
-            crf=self.crf,
-            preset=self.preset,
-            pixel_format=self.pixel_format,
-            audio_codec=self.audio_codec,
-            audio_bitrate=self.audio_bitrate,
-            video_tag=self.video_tag,
-        )
+    name: str
+    encoding: EncodeSettings
 
 
 @dataclass(frozen=True)
@@ -95,9 +78,16 @@ class CompressionDecision:
 SampleCommandFactory = Callable[[CompressionCandidate, Path, SampleWindow], list[str]]
 
 
+def compression_hint(priority: CompressionPriority) -> str:
+    """What to try next when compression cannot beat its source."""
+    if priority == "size":
+        return "Try a lower --max-fps."
+    return "Try --compression-priority size or a lower --max-fps."
+
+
 def choose_smart_compression(
     reference: Path,
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     settings: EncodeSettings,
     *,
     sample_command: SampleCommandFactory,
@@ -178,56 +168,43 @@ def choose_smart_compression(
     raise ValidationError(
         "smart compression could not find a meaningfully smaller output from samples "
         f"(best estimate {format_size(estimated)} vs source {format_size(reference_size)}). "
-        "Try --compression-priority size or lower --max-fps."
+        + compression_hint(priority)
     )
 
 
 def smart_compression_candidates(
-    media_info: VideoInfo,
+    media_info: MediaInfo,
     settings: EncodeSettings,
     *,
     priority: CompressionPriority,
 ) -> list[CompressionCandidate]:
     audio_bitrate = smart_audio_bitrate(media_info, settings)
-    h264_balanced = CompressionCandidate(
-        name="smart-h264-balanced",
-        video_codec="libx264",
-        crf=23,
-        preset="slow",
-        audio_bitrate=audio_bitrate,
-    )
-    h264_small = CompressionCandidate(
-        name="smart-h264-small",
-        video_codec="libx264",
-        crf=26,
-        preset="slow",
-        audio_bitrate=audio_bitrate,
-    )
-    if priority == "compatibility":
-        return [h264_balanced, h264_small]
 
+    def candidate(name: str, codec: str, crf: int, preset: str) -> CompressionCandidate:
+        return CompressionCandidate(
+            f"smart-{name}",
+            EncodeSettings(
+                video_codec=codec,
+                crf=crf,
+                preset=preset,
+                pixel_format="yuv420p",
+                audio_codec="aac",
+                audio_bitrate=audio_bitrate,
+                video_tag="hvc1" if codec == "libx265" else None,
+            ),
+        )
+
+    h264_small = candidate("h264-small", "libx264", 26, "slow")
+    if priority == "compatibility":
+        return [candidate("h264-balanced", "libx264", 23, "slow"), h264_small]
     return [
         h264_small,
-        CompressionCandidate(
-            name="smart-hevc-balanced",
-            video_codec="libx265",
-            crf=28,
-            preset="medium",
-            audio_bitrate=audio_bitrate,
-            video_tag="hvc1",
-        ),
-        CompressionCandidate(
-            name="smart-hevc-small",
-            video_codec="libx265",
-            crf=30,
-            preset="medium",
-            audio_bitrate=audio_bitrate,
-            video_tag="hvc1",
-        ),
+        candidate("hevc-balanced", "libx265", 28, "medium"),
+        candidate("hevc-small", "libx265", 30, "medium"),
     ]
 
 
-def smart_fps_cap(media_info: VideoInfo, *, max_fps: float | None) -> float | None:
+def smart_fps_cap(media_info: MediaInfo, *, max_fps: float | None) -> float | None:
     try:
         cap = _DEFAULT_MAX_FPS if max_fps is None else float(max_fps)
     except (TypeError, ValueError) as exc:
@@ -239,7 +216,7 @@ def smart_fps_cap(media_info: VideoInfo, *, max_fps: float | None) -> float | No
     return cap
 
 
-def smart_audio_bitrate(media_info: VideoInfo, settings: EncodeSettings) -> str:
+def smart_audio_bitrate(media_info: MediaInfo, settings: EncodeSettings) -> str:
     if media_info.audio_bit_rate is not None and media_info.audio_bit_rate > 0:
         return _bitrate_arg(min(media_info.audio_bit_rate, _MAX_AUDIO_BIT_RATE))
     parsed = _parse_bitrate_arg(settings.audio_bitrate)
@@ -319,7 +296,7 @@ def format_compression_result(path: Path, decision: CompressionDecision) -> str 
     return f"Final size: {format_size(output_size)}, saved {saved:.0%}"
 
 
-def _reference_size(reference: Path, media_info: VideoInfo) -> int | None:
+def _reference_size(reference: Path, media_info: MediaInfo) -> int | None:
     if reference.exists():
         return reference.stat().st_size
     return media_info.file_size_bytes
@@ -353,22 +330,19 @@ def _parse_bitrate_arg(value: str) -> int | None:
 
 
 def _format_strategy(decision: CompressionDecision) -> str:
-    parts = [
-        decision.candidate.video_codec,
-        f"CRF {decision.candidate.crf}",
-    ]
+    encoding = decision.candidate.encoding
+    parts = [encoding.video_codec, f"CRF {encoding.crf}"]
     if decision.source_fps is not None and decision.output_fps is not None:
         parts.append(
-            f"{ffmpeg_seconds(decision.source_fps)}fps -> {ffmpeg_seconds(decision.output_fps)}fps"
+            f"{ffmpeg_decimal(decision.source_fps)}fps -> {ffmpeg_decimal(decision.output_fps)}fps"
         )
     elif decision.source_fps is not None:
-        parts.append(f"{ffmpeg_seconds(decision.source_fps)}fps")
+        parts.append(f"{ffmpeg_decimal(decision.source_fps)}fps")
 
     if decision.source_audio_bit_rate is not None:
         parts.append(
-            f"audio {_bitrate_arg(decision.source_audio_bit_rate)} -> "
-            f"{decision.candidate.audio_bitrate}"
+            f"audio {_bitrate_arg(decision.source_audio_bit_rate)} -> {encoding.audio_bitrate}"
         )
     else:
-        parts.append(f"audio {decision.candidate.audio_bitrate}")
+        parts.append(f"audio {encoding.audio_bitrate}")
     return ", ".join(parts)

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import sys
-from typing import Any, Literal, cast
+from typing import Literal
 
+from .documents import check_fields, read_document, validate_envelope, validate_fingerprint
 from .errors import ValidationError
-from .output_document import read_document, validate_envelope, validate_fingerprint
 from .project import Project
-from .time_ranges import parse_timestamp
-from .transcribe import project_transcript, source_segments
+from .time_ranges import parse_seconds
+from .transcribe import load_transcript, project_transcript
 
 SectionFormat = Literal["text", "youtube"]
 STALE_SECTIONS = (
@@ -31,23 +30,27 @@ class Section:
 
 
 def load_sections(project: Project) -> list[Section]:
-    """Validate sections, derive touching ends, and print advisory warnings to stderr."""
-    segments = project.require_timeline("Run vided trim before defining output sections")
-    p = project.paths
-    document = validate_envelope(read_document(p.sections_json), "sections.json")
+    """Validate sections.json; each section ends where the next begins."""
+    timeline = project.require_timeline("Run `vided trim` before defining output sections")
+    document = validate_envelope(
+        read_document(project.paths.sections_json), "sections.json", "output", {"sections"}
+    )
     raw = document.get("sections")
     if not isinstance(raw, list) or not raw:
         raise ValidationError("sections must be a non-empty list")
     titles: list[str] = []
-    for index, item in enumerate(raw, 1):
-        if not isinstance(item, dict) or set(item) != {"title", "start"}:
-            raise ValidationError(f"section {index} must have only title and start")
-        title = cast(dict[str, Any], item)["title"]
+    starts: list[float] = []
+    for index, raw_item in enumerate(raw, 1):
+        item = check_fields(raw_item, {"title", "start"}, f"section {index}")
+        title = item.get("title")
         if not isinstance(title, str) or not title.strip() or title.splitlines() != [title]:
             raise ValidationError(f"section {index} title must be non-empty with no line breaks")
         titles.append(title)
-    duration = segments.output_duration
-    starts = [parse_timestamp(item["start"]) for item in raw]
+        try:
+            starts.append(parse_seconds(item.get("start")))
+        except ValidationError as exc:
+            raise ValidationError(f"section {index} start: {exc}") from exc
+    duration = timeline.output_duration
     if starts[0] != 0:
         raise ValidationError("first section start must be 0")
     for index, start in enumerate(starts):
@@ -55,32 +58,31 @@ def load_sections(project: Project) -> list[Section]:
             raise ValidationError("section starts must strictly increase")
         if start >= duration:
             raise ValidationError("section starts must be less than the trimmed duration")
-    validate_fingerprint(document, segments, STALE_SECTIONS)
-    sections = [
+    validate_fingerprint(document, timeline, STALE_SECTIONS)
+    return [
         Section(title, start, end)
         for title, start, end in zip(titles, starts, [*starts[1:], duration], strict=True)
     ]
-    line_starts: list[float] | None = None
-    if p.transcript_json.exists():
-        transcript = read_document(p.transcript_json)
-        try:
-            projected, _ = project_transcript(source_segments(transcript), segments)
-            line_starts = [line.start for line in projected]
-        except (KeyError, TypeError) as exc:
-            raise ValidationError("transcript.json must contain source-time segments") from exc
-    for index, section in enumerate(sections, 1):
-        if section.duration < 10:
-            print(
-                f"Warning: section {index} ({section.title}) is shorter than 10 s", file=sys.stderr
-            )
-        if line_starts is not None and not any(
-            abs(section.start - start) <= 0.5 for start in line_starts
-        ):
-            print(
-                f"Warning: section {index} start is more than 0.5 s from any transcript line start",
-                file=sys.stderr,
-            )
-    return sections
+
+
+def section_warnings(project: Project, sections: list[Section]) -> list[str]:
+    """Advisory checks: short sections and starts far from any transcript line."""
+    warnings = [
+        f"section {index} ({section.title}) is shorter than 10 s"
+        for index, section in enumerate(sections, 1)
+        if section.duration < 10
+    ]
+    transcript = load_transcript(project)
+    if transcript is not None:
+        line_starts = [
+            line.start for line in project_transcript(transcript.lines, project.timeline)
+        ]
+        warnings.extend(
+            f"section {index} start is more than 0.5 s from any transcript line start"
+            for index, section in enumerate(sections, 1)
+            if not any(abs(section.start - start) <= 0.5 for start in line_starts)
+        )
+    return warnings
 
 
 def format_sections(sections: list[Section], *, format: SectionFormat = "text") -> str:

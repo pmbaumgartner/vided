@@ -59,7 +59,7 @@ export function renderActionBar() {
   clearDraftButton.classList.toggle("danger", !editing);
 
   if (editing) {
-    const frames = displayFrameRange(editing.selected_start_seconds, editing.selected_end_seconds);
+    const frames = displayFrameRange(editing.output_start, editing.output_end);
     draftStatus.textContent = `Editing ${redactionNumber(editing)} · Frames ${frames}`;
     draftStatus.classList.add("active");
     clearDraftButton.disabled = false;
@@ -76,7 +76,7 @@ export function renderActionBar() {
 
 function redactionDetails(redaction, rect) {
   return [
-    ["Frames", displayFrameRange(redaction.selected_start_seconds, redaction.selected_end_seconds)],
+    ["Frames", displayFrameRange(redaction.output_start, redaction.output_end)],
     ["Time", effectiveTimeRange(redaction, " to ")],
     ["Rect", rectLabel(rect)],
   ];

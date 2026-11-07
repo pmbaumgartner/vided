@@ -6,21 +6,23 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from math import isfinite
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
+from .documents import check_fields, read_document, validate_envelope, write_json
 from .errors import ValidationError
-from .ffmpeg import VideoInfo
-from .project import read_json, write_json
+from .ffmpeg import MediaInfo
+from .time_ranges import parse_seconds
 from .trim_timeline import TrimTimeline
 
 if TYPE_CHECKING:
     from .project import Project
 
 _SAFE_COLOR = re.compile(r"[A-Za-z0-9#@._-]+")
-_DOCUMENT_FIELDS = {"schema_version", "timeline", "defaults", "redactions"}
-_DEFAULTS_FIELDS = {"buffer_pre_seconds", "buffer_post_seconds", "style"}
+_DEFAULTS_FIELDS = {"buffer_pre", "buffer_post", "style"}
 _ITEM_FIELDS = {"id", "source_start", "source_end", "rect", *_DEFAULTS_FIELDS}
-_SELECTION_FIELDS = ("selected_start_seconds", "selected_end_seconds")
+_VIEW_FIELDS = {"schema_version", "timeline", "video", "defaults", "redactions"}
+_VIEW_TIMES = ("output_start", "output_end")
+_VIEW_RESPONSE_ONLY = ("effective_start", "effective_end")
 
 
 @dataclass(frozen=True)
@@ -52,14 +54,16 @@ class Rect:
 
 
 @dataclass(frozen=True)
-class SourceRedaction:
+class Redaction:
+    """One redactions.json entry, in source seconds and source pixels."""
+
     id: str
     source_start: float
     source_end: float
     rect: Rect
     style: RedactionStyle | None = None
-    buffer_pre_seconds: float | None = None
-    buffer_post_seconds: float | None = None
+    buffer_pre: float | None = None
+    buffer_post: float | None = None
 
     def as_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {
@@ -70,7 +74,7 @@ class SourceRedaction:
         }
         if self.style is not None:
             data["style"] = self.style.as_dict()
-        for name in ("buffer_pre_seconds", "buffer_post_seconds"):
+        for name in ("buffer_pre", "buffer_post"):
             if getattr(self, name) is not None:
                 data[name] = getattr(self, name)
         return data
@@ -78,35 +82,38 @@ class SourceRedaction:
 
 @dataclass(frozen=True)
 class RedactionDefaults:
-    buffer_pre_seconds: float = 0.0
-    buffer_post_seconds: float = 0.0
+    buffer_pre: float = 0.5
+    buffer_post: float = 0.5
     style: RedactionStyle = BlurStyle()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "buffer_pre": self.buffer_pre,
+            "buffer_post": self.buffer_post,
+            "style": self.style.as_dict(),
+        }
 
 
 @dataclass(frozen=True)
 class RedactionDocument:
     """A parsed redactions.json, bound to the project's source video."""
 
-    video: VideoInfo
+    video: MediaInfo
     defaults: RedactionDefaults = RedactionDefaults()
-    redactions: tuple[SourceRedaction, ...] = ()
+    redactions: tuple[Redaction, ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
         return {
             "schema_version": 1,
             "timeline": "source",
-            "defaults": {
-                "buffer_pre_seconds": self.defaults.buffer_pre_seconds,
-                "buffer_post_seconds": self.defaults.buffer_post_seconds,
-                "style": self.defaults.style.as_dict(),
-            },
+            "defaults": self.defaults.as_dict(),
             "redactions": [item.as_dict() for item in self.redactions],
         }
 
 
 @dataclass(frozen=True)
-class Redaction:
-    """Effective output-time coverage of one source redaction."""
+class ResolvedRedaction:
+    """Where one redaction applies on the output timeline, buffers included."""
 
     id: str
     start: float
@@ -115,33 +122,24 @@ class Redaction:
     style: RedactionStyle
 
 
-def new_project_redactions(video: VideoInfo) -> RedactionDocument:
-    """New projects buffer redactions by half a second on each side."""
-    return RedactionDocument(video, RedactionDefaults(0.5, 0.5))
-
-
 def load_redactions(project: Project) -> RedactionDocument:
     """Parse redactions.json against the project's source video; missing means none."""
     path = project.paths.redactions_json
     video = project.config.video
-    return parse_redactions(read_json(path), video) if path.exists() else RedactionDocument(video)
+    return (
+        parse_redactions(read_document(path), video) if path.exists() else RedactionDocument(video)
+    )
 
 
 def save_redactions(project: Project, document: RedactionDocument) -> None:
     write_json(project.paths.redactions_json, document.as_dict())
 
 
-def parse_redactions(data: Any, video: VideoInfo) -> RedactionDocument:
+def parse_redactions(data: Any, video: MediaInfo) -> RedactionDocument:
     """Validate a source-time redaction document; the only redaction validation."""
-    _check_object(data, _DOCUMENT_FIELDS, "redaction document")
-    if data.get("timeline") != "source":
-        raise ValidationError("redaction timeline must be source")
-    schema_version = data.get("schema_version", 1)
-    if type(schema_version) is not int or schema_version != 1:
-        raise ValidationError("redaction schema_version must be 1")
-    raw_defaults = data.get("defaults", {})
-    _check_object(raw_defaults, _DEFAULTS_FIELDS, "defaults")
-    raw_items = data.get("redactions", [])
+    document = validate_envelope(data, "redactions.json", "source", {"defaults", "redactions"})
+    raw_defaults = check_fields(document.get("defaults", {}), _DEFAULTS_FIELDS, "defaults")
+    raw_items = document.get("redactions", [])
     if not isinstance(raw_items, list):
         raise ValidationError("redactions must be a list")
 
@@ -158,33 +156,37 @@ def parse_redactions(data: Any, video: VideoInfo) -> RedactionDocument:
 
 def resolve_redactions(
     document: RedactionDocument, timeline: TrimTimeline | None
-) -> list[Redaction]:
+) -> list[ResolvedRedaction]:
     """Project source intervals through the trim, then buffer in output seconds."""
-    return [redaction for _, _, redaction in _project(document, timeline)]
+    return [resolved for _, _, resolved in _project(document, timeline)]
 
 
 def editor_view(document: RedactionDocument, timeline: TrimTimeline | None) -> dict[str, Any]:
-    """The output-time editor document and its parallel effective coverage.
+    """The output-time document the UI edits.
 
+    Each item carries its output selection and, response-only, its effective coverage.
     Redactions wholly removed by the current trim are omitted; saving keeps them.
     """
-    items, resolved = [], []
-    for item, (start, end), redaction in _project(document, timeline):
+    items = []
+    for item, (start, end), resolved in _project(document, timeline):
         view = {k: v for k, v in item.as_dict().items() if k not in ("source_start", "source_end")}
-        items.append({**view, "selected_start_seconds": start, "selected_end_seconds": end})
-        resolved.append(
-            {"effective_start_seconds": redaction.start, "effective_end_seconds": redaction.end}
+        items.append(
+            {
+                **view,
+                "output_start": start,
+                "output_end": end,
+                "effective_start": resolved.start,
+                "effective_end": resolved.end,
+            }
         )
     video = document.video
     duration = timeline.output_duration if timeline is not None else video.duration
     return {
-        "redactions": {
-            **document.as_dict(),
-            "timeline": "output",
-            "video": {"width": video.width, "height": video.height, "duration": duration},
-            "redactions": items,
-        },
-        "resolved_redactions": resolved,
+        "schema_version": 1,
+        "timeline": "output",
+        "video": {"width": video.width, "height": video.height, "duration": duration},
+        "defaults": document.defaults.as_dict(),
+        "redactions": items,
     }
 
 
@@ -194,21 +196,23 @@ def apply_editor_view(
     """Convert an edited output-time view back to a source-time document.
 
     Unmoved selections keep their exact source interval, and redactions hidden by
-    the current trim stay for future retrims.
+    the current trim stay for future retrims. Response-only fields are ignored.
     """
-    if not isinstance(view, dict) or view.get("timeline") != "output":
-        raise ValidationError("editor timeline must be output")
+    view = check_fields(view, _VIEW_FIELDS, "editor document")
+    if view.get("timeline") != "output":
+        raise ValidationError('editor document timeline must be "output"')
     raw_items = view.get("redactions", [])
     if not isinstance(raw_items, list):
         raise ValidationError("redactions must be a list")
     shown = {item.id: (item, interval) for item, interval, _ in _project(previous, timeline)}
     items = [item.as_dict() for item in previous.redactions if item.id not in shown]
-    for raw in raw_items:
-        if not isinstance(raw, dict):
-            raise ValidationError("redactions must contain objects")
-        start, end = (_number(raw.get(name), name) for name in _SELECTION_FIELDS)
-        if start < 0 or end <= start:
-            raise ValidationError("output selection must be non-negative and advancing")
+    for index, raw_item in enumerate(raw_items, 1):
+        if not isinstance(raw_item, dict):
+            raise ValidationError(f"redaction {index} must be an object")
+        raw = cast(dict[str, Any], raw_item)
+        start, end = (_seconds(raw.get(name), f"redaction {index} {name}") for name in _VIEW_TIMES)
+        if end <= start:
+            raise ValidationError(f"redaction {index} output_end must be after output_start")
         rid = raw.get("id")
         prior = shown.get(rid) if isinstance(rid, str) else None
         if prior is not None and prior[1] == (start, end):
@@ -221,18 +225,22 @@ def apply_editor_view(
                 timeline.inverse_point(end, boundary="end"),
             )
             if None in source:
-                raise ValidationError("selection is outside output timeline")
-        item = {k: v for k, v in raw.items() if k not in _SELECTION_FIELDS}
+                raise ValidationError(f"redaction {index} is outside the output timeline")
+        ignored = {*_VIEW_TIMES, *_VIEW_RESPONSE_ONLY}
+        item = {k: v for k, v in raw.items() if k not in ignored}
         items.append({**item, "source_start": source[0], "source_end": source[1]})
-    defaults = view.get("defaults", previous.as_dict()["defaults"])
-    return parse_redactions(
-        {"timeline": "source", "defaults": defaults, "redactions": items}, previous.video
-    )
+    document = {
+        "schema_version": 1,
+        "timeline": "source",
+        "defaults": view.get("defaults", previous.defaults.as_dict()),
+        "redactions": items,
+    }
+    return parse_redactions(document, previous.video)
 
 
 def _project(
     document: RedactionDocument, timeline: TrimTimeline | None
-) -> Iterator[tuple[SourceRedaction, tuple[float, float], Redaction]]:
+) -> Iterator[tuple[Redaction, tuple[float, float], ResolvedRedaction]]:
     defaults = document.defaults
     for item in document.redactions:
         interval = (
@@ -242,38 +250,38 @@ def _project(
         )
         if interval is None:
             continue
-        pre = item.buffer_pre_seconds
-        post = item.buffer_post_seconds
-        start = max(0.0, interval[0] - (defaults.buffer_pre_seconds if pre is None else pre))
-        end = interval[1] + (defaults.buffer_post_seconds if post is None else post)
+        pre = defaults.buffer_pre if item.buffer_pre is None else item.buffer_pre
+        post = defaults.buffer_post if item.buffer_post is None else item.buffer_post
+        start = max(0.0, interval[0] - pre)
+        end = interval[1] + post
         if timeline is not None:
             end = min(end, timeline.output_duration)
         style = item.style or defaults.style
-        yield item, interval, Redaction(item.id, start, end, item.rect, style)
+        yield item, interval, ResolvedRedaction(item.id, start, end, item.rect, style)
 
 
-def _parse_item(raw: Any, index: int, video: VideoInfo) -> SourceRedaction:
+def _parse_item(raw: Any, index: int, video: MediaInfo) -> Redaction:
     if not isinstance(raw, dict):
         raise ValidationError(f"redaction {index} must be an object")
     rid = raw.get("id")
     if not isinstance(rid, str) or not rid:
         raise ValidationError(f"redaction {index} needs a non-empty string id")
-    _check_object(raw, _ITEM_FIELDS, rid)
-    start = _number(raw.get("source_start"), f"{rid}: source_start")
-    end = _number(raw.get("source_end"), f"{rid}: source_end")
-    if start < 0 or end <= start:
-        raise ValidationError(f"{rid}: source_start must be non-negative and before source_end")
-    return SourceRedaction(
+    check_fields(raw, _ITEM_FIELDS, f"redaction {rid}")
+    start = _seconds(raw.get("source_start"), f"redaction {rid} source_start")
+    end = _seconds(raw.get("source_end"), f"redaction {rid} source_end")
+    if end <= start:
+        raise ValidationError(f"redaction {rid} source_end must be after source_start")
+    return Redaction(
         rid,
         start,
         end,
-        _parse_rect(raw.get("rect"), video, f"{rid}: rect"),
-        _parse_style(raw["style"], f"{rid}: style") if "style" in raw else None,
-        **_buffers(raw, rid),
+        _parse_rect(raw.get("rect"), video, f"redaction {rid} rect"),
+        _parse_style(raw["style"], f"redaction {rid} style") if "style" in raw else None,
+        **_buffers(raw, f"redaction {rid}"),
     )
 
 
-def _parse_rect(raw: Any, video: VideoInfo, context: str) -> Rect:
+def _parse_rect(raw: Any, video: MediaInfo, context: str) -> Rect:
     if not isinstance(raw, dict):
         raise ValidationError(f"{context} must be an object")
     x, y, w, h = (round(_number(raw.get(name, 0), f"{context}.{name}")) for name in "xywh")
@@ -291,14 +299,14 @@ def _parse_style(raw: Any, context: str) -> RedactionStyle:
         raise ValidationError(f"{context} must be an object")
     kind = raw.get("type", "blur")
     if kind == "solid":
-        _check_object(raw, {"type", "color"}, context)
+        check_fields(raw, {"type", "color"}, context)
         solid = SolidStyle(**{k: v for k, v in raw.items() if k != "type"})
         if not isinstance(solid.color, str) or not _SAFE_COLOR.fullmatch(solid.color):
             raise ValidationError(f"{context}.color must be a safe ffmpeg color string")
         return solid
     if kind != "blur":
         raise ValidationError(f"{context}.type must be blur or solid")
-    _check_object(raw, {"type", "filter", "luma_radius", "luma_power"}, context)
+    check_fields(raw, {"type", "filter", "luma_radius", "luma_power"}, context)
     if raw.get("filter", "boxblur") != "boxblur":
         raise ValidationError(f"{context}.filter must be boxblur")
     blur = BlurStyle(**{k: v for k, v in raw.items() if k not in ("type", "filter")})
@@ -310,23 +318,21 @@ def _parse_style(raw: Any, context: str) -> RedactionStyle:
 
 
 def _buffers(raw: dict[str, Any], context: str) -> dict[str, float]:
-    buffers = {}
-    for name in ("buffer_pre_seconds", "buffer_post_seconds"):
-        if name in raw:
-            buffers[name] = _number(raw[name], f"{context}: {name}")
-            if buffers[name] < 0:
-                raise ValidationError(f"{context}: {name} must be non-negative")
-    return buffers
+    return {
+        name: _seconds(raw[name], f"{context} {name}")
+        for name in ("buffer_pre", "buffer_post")
+        if name in raw
+    }
+
+
+def _seconds(value: Any, context: str) -> float:
+    try:
+        return parse_seconds(value)
+    except ValidationError as exc:
+        raise ValidationError(f"{context}: {exc}") from exc
 
 
 def _number(value: Any, context: str) -> float:
     if type(value) not in (int, float) or not isfinite(value):
         raise ValidationError(f"{context} must be a finite number")
     return float(value)
-
-
-def _check_object(raw: Any, fields: set[str], context: str) -> None:
-    if not isinstance(raw, dict):
-        raise ValidationError(f"{context} must be an object")
-    if unknown := raw.keys() - fields:
-        raise ValidationError(f"{context} has unknown fields: {', '.join(sorted(unknown))}")

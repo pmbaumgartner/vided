@@ -1,18 +1,17 @@
 from __future__ import annotations
 
-import json
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+import shlex
+import shutil
 
 from .config import FrameSettings, ProjectConfig, parse_project_config, project_config_dict
+from .documents import read_document, write_json
 from .errors import ValidationError
 from .ffmpeg import probe_media
 from .trim_timeline import TrimTimeline
 
 PROJECT_FILE = "project.json"
-_MISSING = object()
 
 
 @dataclass(frozen=True)
@@ -73,11 +72,7 @@ class Project:
         path = project_root.resolve() / PROJECT_FILE
         if not path.exists():
             raise FileNotFoundError(f"Project not found: {path}")
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise ValidationError(f"Cannot read {path}: {exc}") from exc
-        config = parse_project_config(raw)
+        config = parse_project_config(read_document(path))
         return cls(project_paths(path.parent, config.original_path), config)
 
     @property
@@ -88,10 +83,17 @@ class Project:
     def timeline(self) -> TrimTimeline | None:
         return self.config.trim_timeline
 
-    def require_timeline(self, message: str = "Run vided trim first") -> TrimTimeline:
+    def require_timeline(self, message: str = "Run `vided trim` first") -> TrimTimeline:
         if self.config.trim_timeline is None:
             raise ValidationError(message)
         return self.config.trim_timeline
+
+    def require_file(self, path: Path, label: str, command: str | None = None) -> Path:
+        """`path`, or an error naming it and the vided command that creates it."""
+        if not path.is_file():
+            hint = f" Run `vided {command} {shlex.quote(str(self.root))}` first." if command else ""
+            raise FileNotFoundError(f"{label} not found: {path}.{hint}")
+        return path
 
     def resolve(self, path: Path) -> Path:
         """User-supplied paths are project-relative unless absolute."""
@@ -106,40 +108,26 @@ def ensure_project_dirs(p: ProjectPaths) -> None:
         directory.mkdir(parents=True, exist_ok=True)
 
 
-def read_json(path: Path, default: Any = _MISSING) -> Any:
-    if not path.exists():
-        if default is not _MISSING:
-            return default
-        raise FileNotFoundError(path)
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def write_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=False) + "\n", encoding="utf-8")
-
-
 def create_project(
     source: Path,
     project_root: Path,
     *,
-    frame_interval: float = 1.0,
+    frames: FrameSettings = FrameSettings(),
     copy_input: bool = True,
     overwrite: bool = False,
 ) -> Project:
-    from .redactions import new_project_redactions, save_redactions
+    from .redactions import RedactionDocument, save_redactions
 
     source = source.expanduser().resolve()
     project_root = project_root.expanduser().resolve()
     if not source.exists():
-        raise FileNotFoundError(source)
+        raise FileNotFoundError(f"Input video not found: {source}")
     if project_root.exists() and any(project_root.iterdir()) and not overwrite:
         raise FileExistsError(
             f"Project folder already exists and is not empty: {project_root}. "
             "Use --overwrite to reuse it."
         )
 
-    frames = FrameSettings(interval_seconds=frame_interval)
     original_path = Path("input") / f"original{source.suffix.lower() or '.mp4'}"
     p = project_paths(project_root, original_path)
     ensure_project_dirs(p)
@@ -157,5 +145,5 @@ def create_project(
     )
     project = Project(p, config)
     project.save()
-    save_redactions(project, new_project_redactions(config.video))
+    save_redactions(project, RedactionDocument(config.video))
     return project

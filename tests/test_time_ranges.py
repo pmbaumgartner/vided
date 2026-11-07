@@ -6,7 +6,7 @@ from vided.errors import ValidationError
 from vided.time_ranges import (
     TimeRange,
     merge_close_ranges,
-    parse_timestamp,
+    parse_seconds,
     sort_and_clamp_ranges,
     union_ranges,
 )
@@ -14,19 +14,27 @@ from vided.time_ranges import (
 
 @pytest.mark.parametrize(
     "value,expected",
-    [(0, 0), (102.25, 102.25), ("00:01:42", 102), ("01:02:03.125", 3723.125)],
+    [
+        (0, 0),
+        (102.25, 102.25),
+        ("12.5", 12.5),
+        ("250ms", 0.25),
+        ("1.5s", 1.5),
+        ("00:01:42", 102),
+        ("01:02:03.125", 3723.125),
+    ],
 )
-def test_parse_timestamp(value, expected) -> None:
-    assert parse_timestamp(value) == expected
+def test_parse_seconds(value, expected) -> None:
+    assert parse_seconds(value) == expected
 
 
 @pytest.mark.parametrize(
     "value",
-    [-1, float("inf"), True, "12.5", "01:60:00", "1:02"],
+    [-1, float("inf"), True, "soon", "01:60:00", "1:02"],
 )
-def test_parse_timestamp_rejects_invalid_times(value) -> None:
+def test_parse_seconds_rejects_invalid_times(value) -> None:
     with pytest.raises(ValidationError):
-        parse_timestamp(value)
+        parse_seconds(value)
 
 
 def test_sort_and_clamp_ranges_drops_empty_and_out_of_bounds_ranges() -> None:

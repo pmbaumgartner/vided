@@ -6,18 +6,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import SpeedIndicatorSettings
-from .ffmpeg import VideoInfo, ffmpeg_number
-from .image_badge import DARK_BADGE_STYLE, LIGHT_BADGE_STYLE, bundled_font, render_text_badge
+from .ffmpeg import MediaInfo, ffmpeg_number
+from .text_images import BADGE_STYLES, bundled_font, render_text_badge
 from .trim_timeline import TrimSegment, TrimTimeline
 
 _ICON = "▶▶"
 
 
 def _shows_badge(segment: TrimSegment, settings: SpeedIndicatorSettings) -> bool:
-    return (
-        segment.speed > 1.0
-        and segment.source_duration / segment.speed >= settings.min_display_seconds
-    )
+    return segment.speed > 1.0 and segment.source_duration / segment.speed >= settings.min_seconds
 
 
 def _scaled(short_edge: int, ratio: float, minimum: int, maximum: int) -> int:
@@ -45,8 +42,9 @@ class SpeedBadge:
 
     def write(self) -> None:
         font = bundled_font(_scaled(self.short_edge, 0.04, 14, 52), bold=True)
-        style = DARK_BADGE_STYLE if self.settings.style == "dark" else LIGHT_BADGE_STYLE
-        image = render_text_badge(f"{_ICON} {self.label}", font, style=style)
+        image = render_text_badge(
+            f"{_ICON} {self.label}", font, style=BADGE_STYLES[self.settings.theme]
+        )
         self.path.parent.mkdir(parents=True, exist_ok=True)
         image.save(self.path, "PNG")
 
@@ -54,7 +52,7 @@ class SpeedBadge:
 def plan_speed_badge(
     settings: SpeedIndicatorSettings,
     timeline: TrimTimeline,
-    video: VideoInfo,
+    video: MediaInfo,
     work_dir: Path,
 ) -> SpeedBadge | None:
     """A badge for segments sped up long enough to show it, labelled with their top speed."""
@@ -66,7 +64,7 @@ def plan_speed_badge(
     label = f"{ffmpeg_number(max(speeds))}x"
     safe = "".join(char if char.isalnum() else "_" for char in label).strip("_") or "speed"
     return SpeedBadge(
-        work_dir / f"speed-indicator-{safe}-{settings.style}.png",
+        work_dir / f"speed-indicator-{safe}-{settings.theme}.png",
         label,
         settings,
         max(1, min(video.width, video.height)),

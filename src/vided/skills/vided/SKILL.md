@@ -57,7 +57,7 @@ ffmpeg.
    uvx vided contact-sheet project-dir --source final --overwrite
    ```
 
-   Open `output/contact-sheet.jpg` to check it.
+   Open `output/contact-sheet-final.jpg` to check it.
 
 ## Trim Settings
 
@@ -73,11 +73,14 @@ ffmpeg.
 - VAD only: `--vad-threshold`, `--vad-merge-gap-seconds` (seconds), `--vad-min-speech-ms`,
   `--vad-min-silence-ms`, `--vad-speech-pad-ms` (milliseconds).
 
-Trim flags apply to that run only; they are not saved. When re-trimming, repeat the flags used
-before, or ask whether to save them as project defaults in `project.json` `trim` (for example
-`"detector": "vad"`). Settings without a flag live there too: `audio_threshold` (`0.04`, `"4%"`,
-or `"-28dB"`), `long_silence_min_seconds` (`1.5`), and `vad.manual_keep_ranges` (source ranges
-like `{"start": 10, "end": 20}` that VAD keeps).
+A trim saves the flags it ran with to `project.json` `trim`; re-trims and `render --source
+original` reuse them, so pass only what changes. Dry runs and samples save nothing. Settings without
+a flag live there too: `audio_threshold` (`0.04`, `"4%"`, or `"-28dB"`), `long_silence_min_seconds`
+(`1.5`), and `vad.manual_keep_ranges` (source ranges like `{"start": 10, "end": 20}` that VAD
+keeps).
+
+Times, in flags and files, are seconds (`12.5`), a duration with a unit (`250ms`, `1.5s`), or
+`HH:MM:SS.sss`.
 
 ## Redactions
 
@@ -99,15 +102,16 @@ Check placement without a full render:
 uvx vided contact-sheet project-dir --overwrite
 ```
 
-Open `output/contact-sheet-preview.jpg`: each redaction appears as an outlined blur region. For
-denser thumbnails in the UI, use `--frame-interval 0.5 --regenerate-frames`.
+Open `output/contact-sheet-trimmed.jpg`: each redaction appears as an outlined blur region. For
+denser thumbnails in the UI, use `--frame-interval 0.5`; frame options are saved for later runs.
 
 Write `redactions.json` directly only when the user gives source-video times and pixel
 coordinates. Each entry needs a unique string `id`, `source_start` and `source_end` in source
 seconds, and `rect` `{x, y, w, h}` in source pixels (`project.json` `video.width`/`height`).
 Optional `style` is `{"type": "blur"}` (default) or `{"type": "solid", "color": "black"}`;
-optional `buffer_pre_seconds`/`buffer_post_seconds` override `defaults` (0.5 s in new projects).
-Unknown fields fail validation. Run `contact-sheet` afterward to verify.
+optional `buffer_pre`/`buffer_post` (seconds) override `defaults` (0.5 s in new projects).
+Unknown fields fail validation. Run `uvx vided validate project-dir` and `contact-sheet` afterward
+to verify.
 
 ## Transcript and Sections
 
@@ -144,7 +148,7 @@ in `work/transcript.md`:
 }
 ```
 
-Entries contain only `title` and `start` (output seconds or `HH:MM:SS.sss`), in increasing order.
+Entries contain only `title` and `start` (output time), in increasing order.
 Validate with `uvx vided sections project-dir` (or `--format youtube`), fix errors, and present the
 sections for approval. Then, as requested:
 
@@ -160,12 +164,12 @@ written with `--output`. Existing section files require `--overwrite`.
 ## Titles and Overlays
 
 Sections are the only outline. For topics on screen, propose `--section-titles` (recommended for
-videos of 10 minutes or more); do not add lower-thirds that repeat or subdivide section topics.
+videos of 10 minutes or more); do not add callouts that repeat or subdivide section topics.
 Otherwise propose:
 
 - One opening `title` at `0` naming the subject. Add a `subtitle` with speaker or date only when
   the transcript names them.
-- A few lower-thirds for what the outline lacks: names or roles, defined terms, numbers, keyboard
+- A few callouts for what the outline lacks: names or roles, defined terms, numbers, keyboard
   shortcuts, URLs. Use 2–6 words, not sentences. Avoid the corner of a section banner showing at
   the same time.
 - Transcript line starts locate passages, not exact phrases. For a quoted phrase, start the
@@ -181,15 +185,15 @@ Otherwise propose:
   "trim_timeline": "0123456789ab",
   "overlays": [
     {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
-    {"type": "lower-third", "text": "Light-years", "start": 12, "position": "bottom-left"}
+    {"type": "callout", "text": "Light-years", "start": 12, "corner": "bottom-left"}
   ]
 }
 ```
 
-Fields: `type` (`title` or `lower-third`), `text`, and `start` are required. Optional: `subtitle`;
-`duration` (default 3 s titles, 4 s lower-thirds); `theme` `dark` (default) or `light`; titles
-only, `background` `solid` (default) or `dim`; lower-thirds only, `position` in any corner (default
-`bottom-left`). Unknown keys fail validation. Overlays cover video; they do not add time.
+Fields: `type` (`title` or `callout`), `text`, and `start` are required. Optional: `subtitle`;
+`duration` (default 3 s titles, 4 s callouts); `theme` `dark` (default) or `light`; titles only,
+`background` `solid` (default) or `dim`; callouts only, `corner` (default `bottom-left`). Unknown
+fields fail validation. Overlays cover video; they do not add time.
 
 Preview before rendering, including `--section-titles` if proposed:
 
@@ -222,9 +226,8 @@ Render options:
   `--allow-larger` only if the user accepts that. `--compression-priority size` allows H.265 (less
   compatible). `--max-fps 24` (smart only) for smaller files with less smooth motion.
 - `--output PATH` writes somewhere other than `output/final.mp4`.
-- `--render-source original` renders from the original input when `work/trimmed.mp4` was made
-  small with `trim --compress smart`. It draws the speed indicator only if
-  `trim.speed_indicator.enabled` is set in `project.json`.
+- `--source original` replays the saved trim, including its speed indicator, on the original
+  input. Use it when `work/trimmed.mp4` was made small with `trim --compress smart`.
 - `--sample-duration 10` (also on `trim`) writes a short sample without touching the full output;
   `--sample-output PATH` names it.
 - `--dry-run` prints the ffmpeg command without writing files.
@@ -238,8 +241,8 @@ uvx vided render project-dir --audio-preset voice-safe --overwrite
 ```
 
 The preview picks up to 15 s of the longest normal-speed stretch; pass `--start` (trimmed-video
-seconds) and `--duration` to choose one. If it reports missing trim metadata, rerun `trim` with the
-same flags as before.
+seconds) and `--duration` to choose one. If it reports a missing `trim_timeline`, rerun `trim`; it
+reuses the saved settings.
 
 Shortcut: `trim --final` also copies the trimmed video to `output/final.mp4` when the user needs no
 redactions, overlays, or chapters.

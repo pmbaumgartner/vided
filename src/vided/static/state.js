@@ -2,7 +2,7 @@
 // bookkeeping, filmstrip dragging, blur strength) stays private to that module.
 export const state = {
   document: null, // The editable redactions document; autosave PUTs it verbatim.
-  resolved: new Map(), // Redaction id -> effective timing from the latest accepted response.
+  resolved: new Map(), // Redaction id -> its item in the latest accepted response.
   video: null, // Output video {width, height, duration} from the latest accepted response.
   frames: [],
   currentIndex: 0,
@@ -12,13 +12,11 @@ export const state = {
   gesture: null, // null | draw | move | resize; see gestures.js.
 };
 
-// Resolved timing and video metadata are response-only views; they are never
-// written into the editable document.
-export function acceptServerView(payload) {
-  state.video = payload.redactions.video;
-  state.resolved = new Map(
-    payload.redactions.redactions.map((redaction, index) => [redaction.id, payload.resolved_redactions[index]]),
-  );
+// Effective timing and video metadata are read from the latest server response,
+// not from the editable document, whose copies go stale as the user edits.
+export function acceptServerView(document) {
+  state.video = document.video;
+  state.resolved = new Map(document.redactions.map((redaction) => [redaction.id, redaction]));
 }
 
 export function fmtTime(seconds) {
@@ -45,13 +43,13 @@ export function redactionNumber(redaction) {
 export function effectiveTimeRange(redaction, separator = " → ") {
   const timing = state.resolved.get(redaction.id);
   return timing
-    ? `${fmtTime(timing.effective_start_seconds)}${separator}${fmtTime(timing.effective_end_seconds)}`
+    ? `${fmtTime(timing.effective_start)}${separator}${fmtTime(timing.effective_end)}`
     : "Resolving timing…";
 }
 
 export function isVisibleAt(redaction, time) {
   const timing = state.resolved.get(redaction.id);
-  return Boolean(timing) && time >= timing.effective_start_seconds && time <= timing.effective_end_seconds;
+  return Boolean(timing) && time >= timing.effective_start && time <= timing.effective_end;
 }
 
 export function visibleRedactionsAt(time) {
