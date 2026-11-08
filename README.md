@@ -442,12 +442,14 @@ uv version --bump patch
 git add pyproject.toml uv.lock
 ```
 
-After committing, add the matching tag:
+To publish, push the branch, then tag and push only that release's tag:
 
 ```bash
 version="$(uv version --short)"
+git push origin HEAD
 git tag -a "v$version" -m "v$version"
-git push origin HEAD --tags
+git push origin "v$version"
 ```
 
-Publishing runs from `.github/workflows/publish.yml` when a `v*` tag is pushed.
+Publishing runs from `.github/workflows/publish.yml` for each pushed `v*` tag, so
+never push all tags (`--tags`): every unpublished local tag would release.
