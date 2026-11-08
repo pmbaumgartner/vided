@@ -9,7 +9,7 @@ from helpers import BasicProject, build_trim_command_for_test, video_info
 from vided import vad
 from vided.config import TrimSettings, VadSettings
 from vided.errors import ValidationError
-from vided.time_ranges import TimeRange
+from vided.time_ranges import SourceRange
 
 
 def test_build_vad_report_merges_speech_and_manual_keep_ranges(tmp_path) -> None:
@@ -17,8 +17,8 @@ def test_build_vad_report_merges_speech_and_manual_keep_ranges(tmp_path) -> None
     source = project / "input" / "original.mp4"
     audio = project / "work" / "vad.wav"
     settings = VadSettings(
-        merge_gap_seconds=0.25,
-        manual_keep_ranges=(TimeRange(start=5.0, end=6.0),),
+        merge_gap=0.25,
+        manual_keep_ranges=(SourceRange(5.0, 6.0),),
     )
 
     report = vad.build_vad_report(
@@ -28,15 +28,15 @@ def test_build_vad_report_merges_speech_and_manual_keep_ranges(tmp_path) -> None
         media_info=video_info(duration=8.0, fps=30.0),
         settings=settings,
         speech_ranges=[
-            TimeRange(start=1.0, end=2.0),
-            TimeRange(start=2.1, end=3.0),
+            SourceRange(1.0, 2.0),
+            SourceRange(2.1, 3.0),
         ],
     )
 
-    assert report["speech_ranges"] == [{"start": 1.0, "end": 3.0}]
+    assert report["speech_ranges"] == [{"source_start": 1.0, "source_end": 3.0}]
     assert report["normal_speed_ranges"] == [
-        {"start": 1.0, "end": 3.0},
-        {"start": 5.0, "end": 6.0},
+        {"source_start": 1.0, "source_end": 3.0},
+        {"source_start": 5.0, "source_end": 6.0},
     ]
 
 
@@ -54,22 +54,22 @@ def test_build_vad_report_keeps_full_video_when_no_speech_is_detected(tmp_path) 
     )
 
     assert report["speech_ranges"] == []
-    assert report["normal_speed_ranges"] == [{"start": 0.0, "end": 8.0}]
+    assert report["normal_speed_ranges"] == [{"source_start": 0.0, "source_end": 8.0}]
 
 
 def test_activity_ranges_from_vad_report_keep_normal_speed_ranges() -> None:
     report = {
         "normal_speed_ranges": [
-            {"start": 5.0, "end": 6.0},
-            {"start": 1.0, "end": 3.0},
+            {"source_start": 5.0, "source_end": 6.0},
+            {"source_start": 1.0, "source_end": 3.0},
         ]
     }
 
     assert vad.activity_ranges_from_vad_report(report, duration=8.0) == [
-        TimeRange(1.0, 3.0),
-        TimeRange(5.0, 6.0),
+        SourceRange(1.0, 3.0),
+        SourceRange(5.0, 6.0),
     ]
-    assert vad.activity_ranges_from_vad_report({}, duration=8.0) == [TimeRange(0.0, 8.0)]
+    assert vad.activity_ranges_from_vad_report({}, duration=8.0) == [SourceRange(0.0, 8.0)]
 
 
 def test_read_wav_16k_mono_float32_reads_ffmpeg_wav(tmp_path) -> None:
@@ -104,13 +104,13 @@ def test_speech_ranges_from_probabilities_uses_thresholds() -> None:
         model=model,
         settings=VadSettings(
             threshold=0.5,
-            min_speech_ms=1,
-            min_silence_ms=0,
-            speech_pad_ms=0,
+            min_speech=0.001,
+            min_silence=0,
+            speech_pad=0,
         ),
     )
 
-    assert ranges == [TimeRange(start=0.0, end=1024 / 16000)]
+    assert ranges == [SourceRange(0.0, 1024 / 16000)]
     # Reusing a stateful decoder must not leak the previous input's tail.
     assert (
         vad.speech_ranges_from_probabilities(
@@ -118,9 +118,9 @@ def test_speech_ranges_from_probabilities_uses_thresholds() -> None:
             model=model,
             settings=VadSettings(
                 threshold=0.5,
-                min_speech_ms=1,
-                min_silence_ms=0,
-                speech_pad_ms=0,
+                min_speech=0.001,
+                min_silence=0,
+                speech_pad=0,
             ),
         )
         == ranges
@@ -141,7 +141,7 @@ def test_vad_trim_command_preview_does_not_create_vad_report(
 
 @pytest.mark.parametrize(
     "settings",
-    [{"threshold": 2}, {"speech_pad_ms": -1}, {"merge_gap_seconds": float("nan")}],
+    [{"threshold": 2}, {"speech_pad": -1}, {"merge_gap": float("nan")}],
 )
 def test_vad_settings_validate_at_construction(settings) -> None:
     with pytest.raises(vad.ValidationError):

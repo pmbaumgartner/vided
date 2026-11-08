@@ -3,13 +3,13 @@ from __future__ import annotations
 import pytest
 
 from vided.errors import ValidationError
-from vided.text_images import fit_overlay, render_overlay
 from vided.overlays import Overlay
-
 from vided.text_images import (
     DARK_BADGE_STYLE,
     LIGHT_BADGE_STYLE,
     bundled_font,
+    fit_overlay,
+    render_overlay,
     render_text_badge,
 )
 

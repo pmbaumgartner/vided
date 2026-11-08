@@ -3,23 +3,32 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
 
-from .documents import check_fields, read_document, validate_envelope, validate_fingerprint
+from .documents import (
+    check_fields,
+    read_document,
+    seconds_field,
+    validate_envelope,
+    validate_trim_id,
+)
 from .errors import ValidationError
 from .project import Project
-from .time_ranges import parse_seconds
-from .transcribe import load_transcript, project_transcript
+from .transcribe import lines_to_output, load_transcript
+from .trim_timeline import TrimTimeline
 
+FILE = "sections.json"
 SectionFormat = Literal["text", "youtube"]
 STALE_SECTIONS = (
-    "sections.json trim_timeline does not match the current trim. "
-    'Review the sections against work/transcript.md, then set trim_timeline to "{fingerprint}".'
+    f"{FILE} trim_id does not match the current trim. "
+    'Review the sections against work/transcript.md, then set trim_id to "{trim_id}".'
 )
 
 
 @dataclass(frozen=True)
 class Section:
+    """One outline entry; start and end are output times."""
+
     title: str
     start: float
     end: float
@@ -29,40 +38,50 @@ class Section:
         return self.end - self.start
 
 
-def load_sections(project: Project) -> list[Section]:
-    """Validate sections.json; each section ends where the next begins."""
-    timeline = project.require_timeline("Run `vided trim` before defining output sections")
-    document = validate_envelope(
-        read_document(project.paths.sections_json), "sections.json", "output", {"sections"}
-    )
+def parse_sections(data: Any, timeline: TrimTimeline) -> list[Section]:
+    """Validate a sections document for `timeline`; each section ends where the next begins."""
+    document = validate_envelope(data, FILE, "output", {"sections"})
     raw = document.get("sections")
     if not isinstance(raw, list) or not raw:
-        raise ValidationError("sections must be a non-empty list")
+        raise ValidationError(f"{FILE} sections must be a non-empty list")
     titles: list[str] = []
     starts: list[float] = []
     for index, raw_item in enumerate(raw, 1):
-        item = check_fields(raw_item, {"title", "start"}, f"section {index}")
+        context = f"{FILE} section {index}"
+        item = check_fields(raw_item, {"title", "start"}, context)
         title = item.get("title")
         if not isinstance(title, str) or not title.strip() or title.splitlines() != [title]:
-            raise ValidationError(f"section {index} title must be non-empty with no line breaks")
+            raise ValidationError(f"{context} title must be non-empty with no line breaks")
         titles.append(title)
-        try:
-            starts.append(parse_seconds(item.get("start")))
-        except ValidationError as exc:
-            raise ValidationError(f"section {index} start: {exc}") from exc
+        starts.append(seconds_field(item.get("start"), f"{context} start"))
     duration = timeline.output_duration
     if starts[0] != 0:
-        raise ValidationError("first section start must be 0")
+        raise ValidationError(f"{FILE} first section start must be 0")
     for index, start in enumerate(starts):
         if index and start <= starts[index - 1]:
-            raise ValidationError("section starts must strictly increase")
+            raise ValidationError(f"{FILE} section starts must strictly increase")
         if start >= duration:
-            raise ValidationError("section starts must be less than the trimmed duration")
-    validate_fingerprint(document, timeline, STALE_SECTIONS)
+            raise ValidationError(f"{FILE} section starts must be less than the trimmed duration")
+    validate_trim_id(document, timeline, STALE_SECTIONS)
     return [
         Section(title, start, end)
         for title, start, end in zip(titles, starts, [*starts[1:], duration], strict=True)
     ]
+
+
+def load_sections(project: Project) -> list[Section]:
+    """The project's sections; none when sections.json does not exist."""
+    path = project.paths.sections_json
+    if not path.exists():
+        return []
+    timeline = project.require_timeline(f"Run {project.hint('trim')} before defining sections")
+    return parse_sections(read_document(path), timeline)
+
+
+def require_sections(project: Project) -> list[Section]:
+    """The project's sections, for commands that cannot run without them."""
+    project.require_file(project.paths.sections_json, FILE)
+    return load_sections(project)
 
 
 def section_warnings(project: Project, sections: list[Section]) -> list[str]:
@@ -72,10 +91,11 @@ def section_warnings(project: Project, sections: list[Section]) -> list[str]:
         for index, section in enumerate(sections, 1)
         if section.duration < 10
     ]
-    transcript = load_transcript(project)
-    if transcript is not None:
+    # Without a transcript there is nothing to compare; an empty one matches no start.
+    if project.paths.transcript_json.exists():
+        transcript = load_transcript(project)
         line_starts = [
-            line.start for line in project_transcript(transcript.lines, project.timeline)
+            line.output_start for line in lines_to_output(transcript.lines, project.timeline)
         ]
         warnings.extend(
             f"section {index} start is more than 0.5 s from any transcript line start"

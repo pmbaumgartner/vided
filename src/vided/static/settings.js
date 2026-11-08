@@ -1,25 +1,14 @@
 import { redactionById, state } from "./state.js";
 
-const BLUR_PRESETS = {
-  low: 10,
-  medium: 18,
-  high: 30,
-};
-
 const bufferInputs = {
   buffer_pre: document.getElementById("bufferPreInput"),
   buffer_post: document.getElementById("bufferPostInput"),
 };
 const blurOptions = Array.from(document.querySelectorAll(".blur-option"));
 
-// Strength for new redactions only; existing redactions keep their style.
+// Strength (low, medium or high) for new redactions only; existing redactions keep
+// their style. The server owns what each strength means.
 let blurLevel = "medium";
-
-function blurLevelForRadius(radius = BLUR_PRESETS.medium) {
-  if (radius <= (BLUR_PRESETS.low + BLUR_PRESETS.medium) / 2) return "low";
-  if (radius >= (BLUR_PRESETS.medium + BLUR_PRESETS.high) / 2) return "high";
-  return "medium";
-}
 
 function setBlurLevel(level) {
   blurLevel = level;
@@ -44,7 +33,7 @@ export function bufferValues() {
 }
 
 export function blurStyle() {
-  return { type: "blur", filter: "boxblur", luma_radius: BLUR_PRESETS[blurLevel], luma_power: 3 };
+  return { type: "blur", strength: blurLevel };
 }
 
 // Buffer edits apply to the selected redaction; `onChange` persists them.
@@ -61,6 +50,6 @@ export function installSettings(onChange) {
   for (const button of blurOptions) {
     button.addEventListener("click", () => setBlurLevel(button.dataset.blurLevel));
   }
-  setBlurLevel(blurLevelForRadius(state.document.defaults?.style?.luma_radius));
+  setBlurLevel(state.document.defaults?.style?.strength ?? "medium");
   showBuffers(null);
 }

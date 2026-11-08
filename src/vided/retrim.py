@@ -35,7 +35,10 @@ def refresh_after_trim(project: Project, previous: TrimTimeline | None) -> None:
     timeline = project.require_timeline()
     restored = 0.0 if previous is None else restored_seconds(previous, timeline)
     if restored > 1e-6:
-        print(f"Restored {restored:.2f}s of footage; review with `vided ui {project.root}`")
+        warn(
+            f"Restored {restored:.2f}s of previously removed footage; it may need "
+            f"redactions. Review it with {project.hint('ui')}"
+        )
     try:
         warn_stale_document(project.paths.sections_json, timeline, STALE_SECTIONS)
         warn_stale_document(project.paths.overlays_json, timeline, STALE_OVERLAYS)

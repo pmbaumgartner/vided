@@ -29,7 +29,10 @@ const autosave = createAutosave({
     });
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      throw new Error(payload.error || `Save failed: ${response.status}`);
+      const message = payload.error || `Save failed: ${response.status}`;
+      // 409: the project was re-trimmed, so this page's output times are stale.
+      if (response.status === 409) alert(message);
+      throw new Error(message);
     }
     return response.json();
   },

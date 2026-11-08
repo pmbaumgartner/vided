@@ -4,17 +4,18 @@ import re
 from pathlib import Path
 
 import pytest
-import vided.encoding as encoding
 
+import vided.encoding as encoding
 import vided.render as render
 from helpers import basic_project_at, filtergraph_from, write_sections, write_trim_timeline
 from vided.compression import CompressionCandidate, CompressionDecision
 from vided.config import EncodeSettings
-from vided.errors import ExternalToolError, ValidationError
-from vided.project import Project
 from vided.documents import read_document, write_json
-from vided.render import copy_trimmed_to_final, render_project
-from vided.trim_timeline import TrimSegment, timeline_fingerprint
+from vided.encoding import OutputOptions
+from vided.errors import AlreadyExistsError, ExternalToolError, ValidationError
+from vided.project import Project
+from vided.render import render_project
+from vided.trim_timeline import TrimSegment
 
 
 @pytest.fixture
@@ -25,18 +26,15 @@ def media(media_commands):
     return media_commands
 
 
-def test_copy_trimmed_to_final_refuses_existing_output_without_overwrite(trimmed_project) -> None:
+def test_render_refuses_existing_output_without_overwrite(trimmed_project) -> None:
     project = trimmed_project.root
     output = project / "output" / "final.mp4"
     output.parent.mkdir()
     output.write_bytes(b"existing")
 
-    try:
-        copy_trimmed_to_final(Project.load(project))
-    except FileExistsError as exc:
-        assert "Use --overwrite" in str(exc)
-    else:
-        raise AssertionError("existing final output should fail without overwrite")
+    with pytest.raises(AlreadyExistsError, match="Use --overwrite"):
+        render_project(Project.load(project))
+    assert output.read_bytes() == b"existing"
 
 
 @pytest.mark.parametrize("failure", ["copy", "probe"])
@@ -60,16 +58,16 @@ def test_copy_final_failure_preserves_accepted_output(
     # The copied candidate shares the final's name and probes as empty media.
     media_commands.probe("final.mp4", duration=0)
     with pytest.raises((OSError, ValidationError)):
-        copy_trimmed_to_final(Project.load(project), overwrite=True)
+        render_project(Project.load(project), overwrite=True)
     assert output.read_bytes() == b"accepted"
     assert trimmed_project.paths.project_json.read_bytes() == metadata
     assert candidates and all(not path.exists() for path in candidates)
 
 
-def test_copy_trimmed_to_final_dry_run_does_not_require_trimmed_video(tmp_path) -> None:
+def test_unprocessed_render_dry_run_does_not_require_trimmed_video(tmp_path) -> None:
     project = basic_project_at(tmp_path / "project").root
 
-    output = copy_trimmed_to_final(Project.load(project), dry_run=True)
+    output = render_project(Project.load(project), dry_run=True).path
 
     assert output == project / "output" / "final.mp4"
     assert not output.exists()
@@ -213,7 +211,7 @@ def test_render_original_source_fails_without_trim_timeline(tmp_path) -> None:
         project / "redactions.json",
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "r1",
@@ -225,12 +223,8 @@ def test_render_original_source_fails_without_trim_timeline(tmp_path) -> None:
         },
     )
 
-    try:
+    with pytest.raises(ValidationError, match="replays the saved trim"):
         render_project(Project.load(project), source="original", dry_run=True)
-    except ValidationError as exc:
-        assert "trim_timeline" in str(exc)
-    else:
-        raise AssertionError("original-source render should require trim_timeline")
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
@@ -241,9 +235,11 @@ def test_render_smart_compression_caps_high_fps(tmp_path, media, source) -> None
         else basic_project_at(tmp_path / "project").root
     )
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
-    media.probe(fps=60.0, audio_bit_rate=128_000)
+    media.probe(fps=60.0, audio_bitrate=128_000)
 
-    result = render_project(Project.load(project), source=source, compress="smart", dry_run=True)
+    result = render_project(
+        Project.load(project), source=source, dry_run=True, options=OutputOptions(compress="smart")
+    )
 
     cmd = result.command
     assert cmd == media[0]
@@ -261,7 +257,9 @@ def test_render_smart_compression_leaves_30fps_source_alone(tmp_path, media) -> 
     (project / "work" / "trimmed.mp4").write_bytes(b"trimmed")
     media.probe(fps=30.0)
 
-    result = render_project(Project.load(project), compress="smart", dry_run=True)
+    result = render_project(
+        Project.load(project), dry_run=True, options=OutputOptions(compress="smart")
+    )
 
     assert result.command == media[0]
     assert result.command is not None
@@ -283,9 +281,8 @@ def test_render_sample_writes_sample_path_and_estimate(
     result = render_project(
         Project.load(project),
         source=source,
-        compress=compress,
-        sample_duration=12.5,
         dry_run=True,
+        options=OutputOptions(compress=compress, sample_duration=12.5),
     )
 
     cmd = result.command
@@ -296,7 +293,8 @@ def test_render_sample_writes_sample_path_and_estimate(
     input_path = project / ("input/original.mp4" if source == "original" else "work/trimmed.mp4")
     assert str(input_path) in cmd
     assert result.sample is not None
-    assert result.sample.sample_duration == 12.5
+    # A sample longer than the output covers the whole output.
+    assert result.sample.sample_duration == full_duration
     assert result.sample.full_duration == full_duration
     if result.compression is not None:
         assert result.compression.reference_size_bytes == input_path.stat().st_size
@@ -304,8 +302,40 @@ def test_render_sample_writes_sample_path_and_estimate(
     assert not (project / "work" / "filtergraph.txt").exists()
     assert not (project / "work" / "compression-samples").exists()
     assert result.sample.sample_size_bytes is None
-    assert cmd[cmd.index("-t") + 1] == "12.5"
+    assert cmd[cmd.index("-t") + 1] == f"{full_duration:g}"
     assert str(result.path) in cmd
+
+
+def test_render_sample_start_seeks_output_and_ends_with_it(trimmed_project, media) -> None:
+    write_trim_timeline(trimmed_project.root, [TrimSegment(0, 10)])
+    write_json(
+        trimmed_project.paths.redactions_json,
+        {
+            "schema_version": 1,
+            "times": "source",
+            "redactions": [
+                {
+                    "id": "r1",
+                    "source_start": 1,
+                    "source_end": 2,
+                    "rect": {"x": 0, "y": 0, "w": 9, "h": 9},
+                }
+            ],
+        },
+    )
+    project = Project.load(trimmed_project.root)
+    options = OutputOptions(sample_start=8, sample_duration=5)
+
+    result = render_project(project, dry_run=True, options=options)
+
+    cmd = result.command
+    assert cmd is not None
+    assert (cmd[cmd.index("-ss") + 1], cmd[cmd.index("-t") + 1]) == ("8", "2")
+    assert result.sample is not None and result.sample.sample_duration == 2
+    with pytest.raises(ValidationError, match="sample start must be before the end"):
+        render_project(
+            project, dry_run=True, options=OutputOptions(sample_start=10, sample_duration=1)
+        )
 
 
 @pytest.mark.parametrize("source", ["trimmed", "original"])
@@ -325,17 +355,19 @@ def test_render_smart_compression_refuses_larger_output(
             priority="compatibility",
             candidate=CompressionCandidate(
                 "smart-h264-balanced",
-                EncodeSettings(crf=23, preset="slow", audio_codec="aac", audio_bitrate="96k"),
+                EncodeSettings(crf=23, preset="slow", audio_encoder="aac", audio_bitrate="96k"),
             ),
             reference_size_bytes=10,
             source_fps=60.0,
             output_fps=30.0,
-            source_audio_bit_rate=128_000,
+            source_audio_bitrate=128_000,
         ),
     )
 
     try:
-        render_project(Project.load(project), source=source, compress="smart")
+        render_project(
+            Project.load(project), source=source, options=OutputOptions(compress="smart")
+        )
     except ValidationError as exc:
         assert "would be larger" in str(exc)
     else:
@@ -352,7 +384,9 @@ def test_render_sample_output_requires_duration_without_modifying_project(trimme
     before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
     with pytest.raises(ValidationError, match="--sample-output requires --sample-duration"):
         render_project(
-            Project.load(project), sample_output=Path("output/probe.mp4"), overwrite=True
+            Project.load(project),
+            overwrite=True,
+            options=OutputOptions(sample_output=project / "output/probe.mp4"),
         )
     assert {p: p.read_bytes() for p in project.rglob("*") if p.is_file()} == before
 
@@ -376,9 +410,8 @@ def test_render_custom_sample_preserves_full_artifacts(tmp_path, media, source) 
     result = render_project(
         Project.load(project),
         source=source,
-        sample_duration=2.0,
-        sample_output=Path("output/probe.mp4"),
         overwrite=True,
+        options=OutputOptions(sample_duration=2.0, sample_output=project / "output/probe.mp4"),
     )
 
     assert result.path == project / "output" / "probe.mp4"
@@ -398,7 +431,7 @@ def _project_with_redaction_and_timeline(tmp_path: Path) -> Path:
         project / "redactions.json",
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "r1",
@@ -459,7 +492,10 @@ def test_render_overlay_samples_keep_compositing_before_compression(
     _write_render_overlays(project)
 
     result = render_project(
-        Project.load(project), source=source, sample_duration=2, compress="smart", dry_run=True
+        Project.load(project),
+        source=source,
+        dry_run=True,
+        options=OutputOptions(sample_duration=2, compress="smart"),
     )
     assert result.command is not None
     graph = filtergraph_from(result.command)
@@ -475,8 +511,8 @@ def _write_render_overlays(project: Path) -> None:
         project / "overlays.json",
         {
             "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(Project.load(project).require_timeline()),
+            "times": "output",
+            "trim_id": Project.load(project).require_timeline().id,
             "overlays": [
                 {"type": "title", "text": "Title", "start": 0, "duration": 2},
                 {"type": "callout", "text": "Name", "start": 2, "duration": 2},
@@ -515,7 +551,7 @@ def test_completed_render_publishes_only_after_validation(
     before = trimmed_project.paths.project_json.read_bytes()
     # Consistent samples would reject the small source already, so only the final guard is left.
     candidate = CompressionCandidate(
-        "test", EncodeSettings(crf=26, preset="fast", audio_codec="aac", audio_bitrate="64k")
+        "test", EncodeSettings(crf=26, preset="fast", audio_encoder="aac", audio_bitrate="64k")
     )
     monkeypatch.setattr(
         encoding,
@@ -534,10 +570,20 @@ def test_completed_render_publishes_only_after_validation(
         media.probe("final.mp4", duration=0)
     if failure:
         with pytest.raises((ExternalToolError, ValidationError), match=error):
-            render_project(Project.load(project), chapters=True, compress="smart", overwrite=True)
+            render_project(
+                Project.load(project),
+                chapters=True,
+                overwrite=True,
+                options=OutputOptions(compress="smart"),
+            )
         assert output.read_bytes() == b"accepted"
     else:
-        render_project(Project.load(project), chapters=True, compress="smart", overwrite=True)
+        render_project(
+            Project.load(project),
+            chapters=True,
+            overwrite=True,
+            options=OutputOptions(compress="smart"),
+        )
         assert output.read_bytes() == b"e" * 128
     command = media[-1]
     assert "title=One" in Path(command[command.index("ffmetadata") + 2]).read_text()
@@ -561,12 +607,15 @@ def test_smart_samples_share_resolved_effects_and_candidate_config(
     (project / "work/trimmed.mp4").write_bytes(b"t" * 100_000)
     _write_render_overlays(project)
     cfg = read_document(project / "project.json")
-    cfg["render"].update(video_tag="hvc1")
+    cfg["encoding"].update(video_tag="hvc1")
     write_json(project / "project.json", cfg)
 
     # Sampling fails like ffmpeg if overlay images were not prepared first.
     result = render_project(
-        Project.load(project), source=source, compress="smart", audio_preset="voice-safe"
+        Project.load(project),
+        source=source,
+        audio_preset="voice-safe",
+        options=OutputOptions(compress="smart"),
     )
 
     assert result.command is not None and result.command == media[-1]
@@ -629,10 +678,9 @@ def test_render_rejects_reserved_sample_before_preparation(tmp_path, monkeypatch
     with pytest.raises(ValidationError):
         render_project(
             Project.load(project),
-            output=Path("selected.mp4"),
-            sample_duration=1,
-            sample_output=destination,
+            output=project / "selected.mp4",
             overwrite=True,
+            options=OutputOptions(sample_duration=1, sample_output=destination),
         )
     assert {p: p.read_bytes() for p in before} == before
 
@@ -643,7 +691,7 @@ def test_original_render_retains_colored_intervals_and_mutes_acceleration(tmp_pa
     import subprocess
 
     from vided.ffmpeg import probe_media
-    from vided.project import create_project
+    from vided.project import Project
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         pytest.skip("ffmpeg/ffprobe required")
@@ -679,7 +727,7 @@ def test_original_render_retains_colored_intervals_and_mutes_acceleration(tmp_pa
         capture_output=True,
     )
     project = tmp_path / "project"
-    create_project(source, project, copy_input=False)
+    Project.create(source, project, copy_input=False)
     # The saved trimmed file is deliberately unusable: original-source rendering
     # must derive retained media from the original, not silently consume this.
     (project / "work").mkdir(exist_ok=True)
@@ -689,7 +737,7 @@ def test_original_render_retains_colored_intervals_and_mutes_acceleration(tmp_pa
         project / "redactions.json",
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "r1",

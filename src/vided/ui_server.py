@@ -1,11 +1,11 @@
 """The local redaction UI and its JSON API.
 
 GET /api/project    {"frames": [...], "frame_interval": seconds, "document": <editor document>}
-GET /api/redactions <editor document>
 PUT /api/redactions <editor document> -> the saved <editor document>
 
 The editor document is redactions.editor_view(); its `video` and per-item
-`effective_start`/`effective_end` are response-only and ignored on PUT.
+`effective_start`/`effective_end` are response-only and ignored on PUT. A PUT whose
+`trim_id` names an earlier trim is refused with 409, since its output times have moved.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlparse
 
 from .config import FrameSettings
 from .documents import read_document
+from .errors import StaleDocumentError
 from .frames import frames_are_current, generate_frames
 from .project import Project
 from .redactions import apply_editor_view, editor_view, load_redactions, save_redactions
@@ -77,11 +78,6 @@ def make_handler(project: Project):
                         self._send_file(file)
                 elif route == "/api/project":
                     self._send_project()
-                elif route == "/api/redactions":
-                    current = Project.load(p.root)
-                    _json_response(self, editor_view(load_redactions(current), current.timeline))
-                elif route == "/api/health":
-                    _json_response(self, {"ok": True})
                 else:
                     _error(self, 404, f"Not found: {route}")
             except Exception as exc:  # A local server reports any failure to its own page.
@@ -121,6 +117,9 @@ def make_handler(project: Project):
                 length = int(self.headers.get("Content-Length", "0"))
                 payload = json.loads(self.rfile.read(length).decode("utf-8"))
                 document = apply_editor_view(payload, previous, current.timeline)
+            except StaleDocumentError as exc:
+                _error(self, 409, str(exc))
+                return
             except ValueError as exc:  # Includes malformed JSON and invalid documents.
                 _error(self, 400, str(exc))
                 return
@@ -141,7 +140,7 @@ def make_handler(project: Project):
                 self,
                 {
                     "frames": frames.get("frames", []),
-                    "frame_interval": frames.get("interval_seconds"),
+                    "frame_interval": frames.get("interval"),
                     "document": editor_view(load_redactions(current), current.timeline),
                 },
             )
@@ -169,7 +168,7 @@ def create_server(
 
 
 def ensure_ui_frames(project: Project, frames: FrameSettings, *, regenerate: bool = False) -> None:
-    """Generate thumbnails unless current ones match `frames`, which are then saved."""
+    """Generate thumbnails unless current ones match `frames`."""
     if not regenerate and frames_are_current(project, frames):
         return
     if project.paths.frames_json.exists():
@@ -188,6 +187,13 @@ def run_ui(
     open_browser: bool = True,
     regenerate_frames: bool = False,
 ) -> None:
+    """Serve the UI until Ctrl+C; `frames` are saved as the project's frame settings.
+
+    Contact sheets then sample at the same interval as the UI's thumbnails.
+    """
+    if frames != project.config.frames:
+        project = project.with_config(frames=frames)
+        project.save()
     ensure_ui_frames(project, frames, regenerate=regenerate_frames)
     server = create_server(project, host=host, port=port)
     url = f"http://{host}:{port}/"

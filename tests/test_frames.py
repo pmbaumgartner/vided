@@ -14,8 +14,8 @@ from PIL import Image
 from helpers import write_basic_project
 from vided import contact_sheet, frames, trimmer
 from vided.config import FrameSettings, TrimSettings
-from vided.project import Project
 from vided.documents import read_document
+from vided.project import Project
 from vided.trim_timeline import TrimSegment, TrimTimeline
 from vided.ui_server import ensure_ui_frames
 
@@ -54,13 +54,11 @@ def write_frame_coded_video(video: Path) -> None:
 @pytest.mark.e2e
 @pytest.mark.parametrize("interval", [1.0, 0.35, 0.37, 0.03])
 def test_thumbnail_labels_match_pixels_and_contact_sheet(tmp_path, interval) -> None:
-    project = write_basic_project(tmp_path / "project")
-    write_frame_coded_video(project / "work" / "trimmed.mp4")
-    metadata = read_document(
-        frames.generate_frames(
-            Project.load(project), frames=FrameSettings(interval, thumbnail_width=32)
-        )
+    project = write_basic_project(
+        tmp_path / "project", frames=FrameSettings(interval, thumbnail_width=32)
     )
+    write_frame_coded_video(project / "work" / "trimmed.mp4")
+    metadata = read_document(frames.generate_frames(Project.load(project)))
     contact_sheet.render_contact_sheet(Project.load(project))
     assert [frame["time"] for frame in metadata["frames"]] == [
         round(index * interval, 6) for index in range(math.floor(2.9 / interval) + 1)
@@ -78,13 +76,15 @@ def test_thumbnail_labels_match_pixels_and_contact_sheet(tmp_path, interval) -> 
 
 @pytest.mark.e2e
 def test_retrim_ui_and_contact_sheet_pixels_agree_around_cut(tmp_path, served_ui) -> None:
-    project = write_basic_project(tmp_path / "project")
+    project = write_basic_project(
+        tmp_path / "project", frames=FrameSettings(0.35, thumbnail_width=64)
+    )
     original = project / "input" / "original.mp4"
     original.unlink()
     write_frame_coded_video(original)
     plan = trimmer.plan_trim(Project.load(project), settings=TrimSettings(mode="keep"))
     trimmer.run_trim_plan(plan)
-    frames.generate_frames(Project.load(project), frames=FrameSettings(0.35, thumbnail_width=64))
+    frames.generate_frames(Project.load(project))
 
     def ui_pixels():
         # Read the actual images served for annotation, not just cached metadata.

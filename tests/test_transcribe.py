@@ -10,7 +10,7 @@ import pytest
 from vided import transcribe as t
 from vided.errors import ExternalToolError
 from vided.project import Project
-from vided.time_ranges import TimeRange
+from vided.time_ranges import SourceRange
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
@@ -27,20 +27,23 @@ class FakeModel:
 
 
 def test_chunks_merge_pause_and_hard_split() -> None:
-    merged = t.plan_chunks([TimeRange(0, 2), TimeRange(2.4, 4)], [], max_chunk_seconds=20)
+    merged = t.plan_chunks([SourceRange(0, 2), SourceRange(2.4, 4)], [], max_chunk_seconds=20)
     assert [(c.source_start, c.source_end) for c in merged] == [(0, 4)]
     assert (
-        len(t.plan_chunks([TimeRange(0, 15), TimeRange(15.2, 22)], [], max_chunk_seconds=20)) == 2
+        len(t.plan_chunks([SourceRange(0, 15), SourceRange(15.2, 22)], [], max_chunk_seconds=20))
+        == 2
     )
     probabilities = [0.9] * 2000
     probabilities[500] = 0.1  # 16 seconds: second half of a 20-second window
-    chunks = t.plan_chunks([TimeRange(0, 45)], probabilities, max_chunk_seconds=20)
+    chunks = t.plan_chunks([SourceRange(0, 45)], probabilities, max_chunk_seconds=20)
     assert (chunks[0].source_start, chunks[0].source_end) == (0, 16)
     assert all(a.source_end == b.source_start for a, b in zip(chunks, chunks[1:]))
     assert chunks[-1].source_end == 45
     assert all(c.source_end - c.source_start <= 20 for c in chunks)
     # Speech padding can overlap adjacent ranges: do not transcribe audio twice.
-    overlapping = t.plan_chunks([TimeRange(0, 15), TimeRange(14.95, 40)], [], max_chunk_seconds=20)
+    overlapping = t.plan_chunks(
+        [SourceRange(0, 15), SourceRange(14.95, 40)], [], max_chunk_seconds=20
+    )
     assert [(c.source_start, c.source_end) for c in overlapping] == [(0, 20), (20, 40)]
 
 
@@ -65,7 +68,7 @@ def test_tokens_words_and_segment_boundaries() -> None:
     continuous = [t.Word("word", i * 0.5) for i in range(62)]
     segments = t.words_to_lines(continuous, "c0001")
     assert [w for s in segments for w in s.words] == continuous
-    assert all(s.chunk == "c0001" and s.source_start == s.words[0].start for s in segments)
+    assert all(s.chunk == "c0001" and s.source_start == s.words[0].source_start for s in segments)
 
 
 def test_fake_model_offsets_chunks_and_progress(capsys) -> None:
@@ -116,23 +119,24 @@ def test_missing_extra_has_install_command(monkeypatch) -> None:
 def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
     words = [t.Word("Hello.", 1), t.Word("Cut.", 3), t.Word("Muted.", 5), t.Word("Again!", 8)]
     segments = [
-        t.TranscriptLine(f"s{i:04d}", "c0001", w.start, w.text, [w]) for i, w in enumerate(words, 1)
+        t.TranscriptLine(f"s{i:04d}", "c0001", w.source_start, w.text, [w])
+        for i, w in enumerate(words, 1)
     ]
     timeline = TrimTimeline(
         (TrimSegment(0, 2), TrimSegment(4, 6, speed=2, mute_audio=True), TrimSegment(7, 10))
     )
     markdown = t.transcript_markdown(t.Transcript(segments, 10), timeline=timeline)
-    assert "Timeline: trimmed output" in markdown
+    assert "Times: output" in markdown
     assert "Duration: 6.0 s" in markdown
-    assert f"Trim timeline: {t.timeline_fingerprint(timeline)}" in markdown
+    assert f"Trim ID: {timeline.id}" in markdown
     assert "Left-out words: 2" in markdown
     assert "[00:00:01.0] Hello." in markdown
     assert "[00:00:04.0] Again!" in markdown
     assert "Cut." not in markdown and "Muted." not in markdown
     assert "source gap: 7 s between word starts" in markdown
     identity = t.transcript_markdown(t.Transcript(segments, 10), timeline=None)
-    assert "Timeline: source (no trim)" in identity
-    assert "Trim timeline: none" in identity
+    assert "Times: source" in identity
+    assert "Trim ID: none" in identity
     assert "Left-out words: 0" in identity
 
 
@@ -162,9 +166,12 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
         ]
     ]
     segments = [t.TranscriptLine("s1", "c1", 1, "stale full sentence", words)]
-    lines = t.project_transcript(segments, _timeline(timeline["segments"]))
-    assert [(line.start, line.text) for line in lines] == [(0, "Keep this"), (2, "Resume now.")]
-    assert [word.start for line in lines for word in line.words] == [0, 0.5, 2, 3]
+    lines = t.lines_to_output(segments, _timeline(timeline["segments"]))
+    assert [(line.output_start, line.text) for line in lines] == [
+        (0, "Keep this"),
+        (2, "Resume now."),
+    ]
+    assert [word.output_start for line in lines for word in line.words] == [0, 0.5, 2, 3]
     markdown = t.transcript_markdown(
         t.Transcript(segments, 11), timeline=_timeline(timeline["segments"])
     )
@@ -172,7 +179,7 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
     assert "[00:00:02.0] Resume now." in markdown
     assert "Left-out words: 4" in markdown
     assert "stale full sentence" not in markdown
-    assert [word.start for word in words] == [1, 2, 3, 4, 5, 6, 7, 10]
+    assert [word.source_start for word in words] == [1, 2, 3, 4, 5, 6, 7, 10]
 
 
 @pytest.mark.parametrize("middle", [[], [{"source_start": 3, "source_end": 5, "mute_audio": True}]])
@@ -187,7 +194,7 @@ def test_wordless_removed_or_muted_span_splits_line(middle):
     segment = t.TranscriptLine(
         "s1", "c1", 1, "Before after", [t.Word("Before", 1), t.Word("after", 6)]
     )
-    lines = t.project_transcript([segment], timeline)
+    lines = t.lines_to_output([segment], timeline)
     assert [line.text for line in lines] == ["Before", "after"]
 
 
@@ -197,8 +204,11 @@ def test_identity_projection_preserves_multiword_lines(identity):
         [t.Word("Hello", 1), t.Word("world.", 2), t.Word("Again!", 3)], "c1"
     )
     timeline = _timeline(identity) if identity is not None else None
-    lines = t.project_transcript(segments, timeline)
-    assert [(line.start, line.text) for line in lines] == [(1, "Hello world."), (3, "Again!")]
+    lines = t.lines_to_output(segments, timeline)
+    assert [(line.output_start, line.text) for line in lines] == [
+        (1, "Hello world."),
+        (3, "Again!"),
+    ]
 
 
 def test_contiguous_speed_change_keeps_sentence_and_projects_each_word():
@@ -209,10 +219,10 @@ def test_contiguous_speed_change_keeps_sentence_and_projects_each_word():
         ]
     )
     segments = t.words_to_lines([t.Word("One", 1), t.Word("two", 2), t.Word("three.", 3)], "c1")
-    lines = t.project_transcript(segments, timeline)
+    lines = t.lines_to_output(segments, timeline)
     assert [line.text for line in lines] == ["One two three."]
-    assert [word.start for word in lines[0].words] == [1, 2, 2.5]
-    assert lines[0].source_starts == [1, 2, 3]
+    assert [word.output_start for word in lines[0].words] == [1, 2, 2.5]
+    assert [word.source_start for word in lines[0].words] == [1, 2, 3]
 
 
 def test_cut_middle_word_splits_sentence_without_claiming_output_pause():

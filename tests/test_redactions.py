@@ -1,10 +1,8 @@
 from __future__ import annotations
 
-
 import pytest
 
 from helpers import video_info
-
 from vided.errors import ValidationError
 from vided.redactions import (
     BlurStyle,
@@ -22,7 +20,7 @@ RECT = {"x": 0, "y": 0, "w": 10, "h": 10}
 
 def test_document_keeps_selected_times_and_applies_buffers() -> None:
     payload = {
-        "timeline": "source",
+        "times": "source",
         "schema_version": 1,
         "defaults": {"buffer_pre": 0.25, "buffer_post": 0.5},
         "redactions": [
@@ -49,14 +47,9 @@ INVALID_STYLES = [
     ([], "style"),
     ({"type": "pixelate"}, "style.type"),
     ({"type": None}, "style.type"),
-    ({"filter": "gblur"}, "style.filter"),
-    ({"filter": None}, "style.filter"),
-    ({"luma_radius": "3"}, "style.luma_radius"),
-    ({"luma_radius": 1.5}, "style.luma_radius"),
-    ({"luma_power": True}, "style.luma_power"),
-    ({"luma_power": -1}, "style.luma_power"),
-    ({"luma_power": float("nan")}, "style.luma_power"),
-    ({"luma_radius": 0}, "style.luma_radius"),
+    ({"strength": "extreme"}, "style.strength"),
+    ({"strength": None}, "style.strength"),
+    ({"luma_radius": 18}, "luma_radius"),
     *[
         ({"type": "solid", "color": value}, "style.color")
         for value in (None, 3, "", "red;null", "red\n")
@@ -68,20 +61,20 @@ INVALID_STYLES = [
 def test_document_rejects_invalid_style(style, field) -> None:
     item = {"id": "face", "source_start": 0, "source_end": 1, "rect": RECT, "style": style}
     with pytest.raises(ValidationError) as exc:
-        parse_redactions({"schema_version": 1, "timeline": "source", "redactions": [item]}, VIDEO)
+        parse_redactions({"schema_version": 1, "times": "source", "redactions": [item]}, VIDEO)
     assert "face" in str(exc.value)
     assert field in str(exc.value)
 
 
 @pytest.mark.parametrize(
-    ("style", "field"), [("blur", "style"), ({"luma_radius": "3"}, "style.luma_radius")]
+    ("style", "field"), [("blur", "style"), ({"strength": "extreme"}, "style.strength")]
 )
 def test_empty_document_rejects_invalid_default_style(style, field) -> None:
     with pytest.raises(ValidationError) as exc:
         parse_redactions(
             {
                 "schema_version": 1,
-                "timeline": "source",
+                "times": "source",
                 "defaults": {"style": style},
                 "redactions": [],
             },
@@ -95,7 +88,7 @@ def test_items_without_style_follow_default_style() -> None:
     document = parse_redactions(
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "defaults": {"style": {"type": "solid", "color": "red"}},
             "redactions": [{**item, "id": "a"}, {**item, "id": "b", "style": {"type": "blur"}}],
         },
@@ -110,7 +103,7 @@ def test_source_projection_buffers_and_retrim() -> None:
     document = parse_redactions(
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "defaults": {"buffer_pre": 0.5, "buffer_post": 0.5},
             "redactions": [{"id": "r", "source_start": 9, "source_end": 15, "rect": RECT}],
         },
@@ -130,13 +123,13 @@ def test_source_projection_buffers_and_retrim() -> None:
     "data",
     [
         {"redactions": []},
-        {"timeline": "output"},
+        {"times": "output"},
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [{"id": "r", "start": 0, "end": 1, "rect": RECT}],
         },
-        {"schema_version": 1, "timeline": "source", "redaction": []},
+        {"schema_version": 1, "times": "source", "redaction": []},
     ],
 )
 def test_rejects_documents_that_are_not_source_time_redactions(data) -> None:
@@ -151,7 +144,7 @@ def test_redaction_ids_are_required_and_unique(ids) -> None:
         for rid in ids
     ]
     with pytest.raises(ValidationError, match="id"):
-        parse_redactions({"schema_version": 1, "timeline": "source", "redactions": items}, VIDEO)
+        parse_redactions({"schema_version": 1, "times": "source", "redactions": items}, VIDEO)
 
 
 def test_editor_roundtrip_keeps_redactions_hidden_by_the_trim() -> None:
@@ -159,7 +152,7 @@ def test_editor_roundtrip_keeps_redactions_hidden_by_the_trim() -> None:
     document = parse_redactions(
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {"id": "shown", "source_start": 1.0, "source_end": 2.0, "rect": RECT},
                 {"id": "cut", "source_start": 12.0, "source_end": 15.0, "rect": RECT},
@@ -186,7 +179,7 @@ def test_editor_inverse_boundaries_and_geometry_roundtrip() -> None:
     source = parse_redactions(
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {"id": "r", "source_start": 1, "source_end": 10, "rect": {"w": 2, "h": 2}}
             ],

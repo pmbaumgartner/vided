@@ -1,16 +1,16 @@
 from __future__ import annotations
 
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
-import tomllib
 
 import pytest
 from PIL import Image
 
 from helpers import filtergraph_from
 from vided import cli, transcribe
-from vided.project import Project
 from vided.documents import read_document, write_json
+from vided.project import Project
 from vided.skill_installer import load_packaged_skill
 
 
@@ -28,23 +28,21 @@ def test_init_uses_derived_project_dir_when_only_source_is_given(
     assert not original.is_symlink()
 
 
-def test_init_accepts_explicit_output_dir_option(tmp_path, monkeypatch, media_commands, capsys):
+def test_init_accepts_project_folder_argument(tmp_path, monkeypatch, media_commands, capsys):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "input.mp4").write_bytes(b"recording")
-    assert cli.main(["init", "input.mp4", "--output-dir", "custom-project"]) == 0
+    assert cli.main(["init", "input.mp4", "custom-project"]) == 0
     project = tmp_path / "custom-project"
     assert Project.load(project).config.original_path == Path("input/original.mp4")
     assert (project / "input/original.mp4").read_bytes() == b"recording"
-    assert f"Next: uvx vided trim {project.resolve()}" in capsys.readouterr().out
+    assert f"Next: `vided trim {project.resolve()}`" in capsys.readouterr().out
 
 
-def test_init_accepts_short_output_option_and_symlink(
-    tmp_path, monkeypatch, media_commands, capsys
-):
+def test_init_symlinks_source(tmp_path, monkeypatch, media_commands, capsys):
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "input.mp4"
     source.write_bytes(b"recording")
-    assert cli.main(["init", source.name, "-o", "custom-project", "--symlink"]) == 0
+    assert cli.main(["init", source.name, "custom-project", "--symlink"]) == 0
     project = tmp_path / "custom-project"
     assert Project.load(project).config.original_path == Path("input/original.mp4")
     original = project / "input/original.mp4"
@@ -86,6 +84,7 @@ def test_transcribe_command_profiles_and_summary(
     media_project, media_commands, monkeypatch, capsys
 ) -> None:
     import sys
+
     import numpy as np
 
     media_commands.probe("original.mp4", duration=65)
@@ -181,7 +180,7 @@ def test_ui_passes_frame_generation_options(media_project, monkeypatch, capsys) 
         == 0
     )
     document = read_document(media_project.paths.frames_json)
-    assert document["interval_seconds"] == 0.5
+    assert document["interval"] == 0.5
     assert document["thumbnail_width"] == 960
     assert [f["time"] for f in document["frames"]] == [i * 0.5 for i in range(40)]
     with Image.open(frame) as image:
@@ -264,6 +263,7 @@ def test_trim_passes_detector_and_vad_options(
     media_project, monkeypatch, media_commands, minimum_display
 ) -> None:
     import numpy as np
+
     from vided import vad
 
     class Model:
@@ -287,20 +287,20 @@ def test_trim_passes_detector_and_vad_options(
                 "vad",
                 "--vad-threshold",
                 "0.4",
-                "--vad-min-speech-ms",
-                "200",
-                "--vad-min-silence-ms",
-                "350",
-                "--vad-speech-pad-ms",
-                "125",
-                "--vad-merge-gap-seconds",
+                "--vad-min-speech",
+                "200ms",
+                "--vad-min-silence",
+                "350ms",
+                "--vad-speech-pad",
+                "125ms",
+                "--vad-merge-gap",
                 "0.3",
                 "--speed-indicator",
                 "--speed-indicator-corner",
                 "bottom-right",
                 "--speed-indicator-theme",
                 "light",
-                "--speed-indicator-min-seconds",
+                "--speed-indicator-min-duration",
                 str(minimum_display),
             ]
         )
@@ -309,10 +309,11 @@ def test_trim_passes_detector_and_vad_options(
     report = read_document(media_project.root / "work/vad_ranges.json")
     assert report["settings"] == {
         "threshold": 0.4,
-        "min_speech_ms": 200,
-        "min_silence_ms": 350,
-        "speech_pad_ms": 125,
-        "merge_gap_seconds": 0.3,
+        "min_speech": 0.2,
+        "min_silence": 0.35,
+        "speech_pad": 0.125,
+        "merge_gap": 0.3,
+        "manual_keep_ranges": [],
     }
     timeline = Project.load(media_project.root).require_timeline()
     assert timeline.segments[0].speed == 1
@@ -335,14 +336,14 @@ def test_trim_passes_detector_and_vad_options(
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_trim_publishes_final_video_and_saves_its_settings(media_project, capsys, dry_run) -> None:
+def test_trim_renders_final_video_and_saves_its_settings(media_project, capsys, dry_run) -> None:
     project = media_project.root
     final = media_project.paths.final
     final.parent.mkdir()
     final.write_bytes(b"accepted final")
     trimmed_before = media_project.paths.trimmed.read_bytes()
     metadata_before = media_project.paths.project_json.read_bytes()
-    args = ["trim", str(project), "--margin", "0.1s", "--final", "--overwrite"]
+    args = ["trim", str(project), "--loudness-margin", "0.1s", "--final", "--overwrite"]
     if dry_run:
         args.append("--dry-run")
     assert cli.main(args) == 0
@@ -351,15 +352,42 @@ def test_trim_publishes_final_video_and_saves_its_settings(media_project, capsys
         assert final.read_bytes() == b"accepted final"
         assert media_project.paths.trimmed.read_bytes() == trimmed_before
         assert media_project.paths.project_json.read_bytes() == metadata_before
-        assert f"Would write final video: {final}" in output
+        assert f"Would write rendered video: {final}" in output
     else:
         assert final.read_bytes() == media_project.paths.trimmed.read_bytes() == b"e" * 128
-        assert Project.load(project).config.trim.margin == "0.1s"
-        assert f"Final video: {final}" in output
+        assert Project.load(project).config.trim.loudness.margin == (0.1, 0.1)
+        assert f"Rendered video: {final}" in output
 
 
-def test_trim_passes_sample_options(media_project, media_commands, capsys) -> None:
+def test_trim_final_applies_redactions(media_project, media_commands) -> None:
+    write_json(
+        media_project.paths.redactions_json,
+        {
+            "schema_version": 1,
+            "times": "source",
+            "redactions": [
+                {
+                    "id": "r1",
+                    "source_start": 0,
+                    "source_end": 1,
+                    "rect": {"x": 0, "y": 0, "w": 9, "h": 9},
+                }
+            ],
+        },
+    )
+
+    assert cli.main(["trim", str(media_project.root), "--final", "--overwrite"]) == 0
+
+    render = media_commands[-1]
+    assert render[render.index("-i") + 1] == str(media_project.paths.trimmed)
+    assert "boxblur" in filtergraph_from(render)
+    assert media_project.paths.final.read_bytes() == b"e" * 128
+
+
+def test_trim_passes_sample_options(media_project, media_commands, capsys, monkeypatch) -> None:
     project = media_project.root
+    # Relative paths are from the current directory.
+    monkeypatch.chdir(project)
     destination = project / "output/trim-test.mp4"
     destination.parent.mkdir()
     destination.write_bytes(b"old sample")
@@ -471,7 +499,10 @@ def test_trim_passes_smart_compression_options(media_project, media_commands) ->
     assert Project.load(media_project.root).require_timeline().output_duration == 20
 
 
-def test_render_sample_prints_sample_estimate(media_project, media_commands, capsys) -> None:
+def test_render_sample_prints_sample_estimate(
+    media_project, media_commands, capsys, monkeypatch
+) -> None:
+    monkeypatch.chdir(media_project.root)
     protected = [
         media_project.paths.original,
         media_project.paths.trimmed,
@@ -510,8 +541,11 @@ def test_contact_sheet_defaults_to_trimmed_source(media_project, media_commands)
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_contact_sheet_passes_final_source_options(media_project, media_commands, dry_run) -> None:
+def test_contact_sheet_passes_final_source_options(
+    media_project, media_commands, monkeypatch, dry_run
+) -> None:
     project = media_project.root
+    monkeypatch.chdir(project)
     final = project / "output/custom-final.mp4"
     final.parent.mkdir()
     final.write_bytes(b"custom final")
@@ -548,8 +582,11 @@ def test_audio_presets_lists_available_presets(capsys) -> None:
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-def test_audio_preview_passes_options(media_project, media_commands, capsys, dry_run) -> None:
+def test_audio_preview_passes_options(
+    media_project, media_commands, capsys, monkeypatch, dry_run
+) -> None:
     project = media_project.root
+    monkeypatch.chdir(project)
     destination = project / "output/level.mp4"
     destination.parent.mkdir()
     destination.write_bytes(b"accepted preview")
@@ -558,9 +595,9 @@ def test_audio_preview_passes_options(media_project, media_commands, capsys, dry
         str(project),
         "--audio-preset",
         "level",
-        "--start",
+        "--sample-start",
         "2.5",
-        "--duration",
+        "--sample-duration",
         "15",
         "--output",
         "output/level.mp4",
@@ -601,13 +638,13 @@ def test_ui_reports_invalid_frame_settings_before_media_work(
     basic_project, media_commands, capsys
 ) -> None:
     cfg = read_document(basic_project.paths.project_json)
-    cfg["frames"] = {"interval_seconds": "invalid"}
+    cfg["frames"] = {"interval": "invalid"}
     write_json(basic_project.paths.project_json, cfg)
     basic_project.paths.trimmed.write_bytes(b"unchanged video")
 
     assert cli.main(["ui", str(basic_project.root), "--no-open"]) == 1
     error = capsys.readouterr().err
-    assert "project.json frames.interval_seconds" in error
+    assert "project.json frames.interval" in error
     assert "Traceback" not in error
     assert not media_commands
     assert basic_project.paths.trimmed.read_bytes() == b"unchanged video"

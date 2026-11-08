@@ -10,14 +10,13 @@ from helpers import (
     write_transcript,
 )
 from vided import cli, trimmer
+from vided.documents import read_document, write_json
 from vided.errors import ValidationError
 from vided.project import Project
-from vided.documents import read_document, write_json
 from vided.sections import Section, format_sections, load_sections, section_warnings
 from vided.trim_timeline import (
     TrimSegment,
     TrimTimeline,
-    timeline_fingerprint,
 )
 
 
@@ -47,7 +46,7 @@ def test_load_sections_derives_touching_ends(section_project):
     [
         ("schema_version", 2, "schema_version"),
         ("schema_version", True, "schema_version"),
-        ("timeline", "source", "timeline"),
+        ("times", "source", "times must be"),
         ("sections", [], "non-empty"),
         ("sections", [{"title": "", "start": 0}], "title"),
         ("sections", [{"title": "  ", "start": 0}], "title"),
@@ -75,7 +74,7 @@ def test_load_sections_derives_touching_ends(section_project):
         ),
         ("sections", [{"title": "Intro", "start": -1}], "non-negative"),
         ("sections", [{"title": "Intro", "start": 0, "end": 10}], "unknown fields: end"),
-        ("trim_timeline", "old", "against work/transcript.md"),
+        ("trim_id", "old", "against work/transcript.md"),
     ],
 )
 def test_validation(section_project, field, value, match):
@@ -93,7 +92,7 @@ def test_warnings_use_audible_projected_line_starts(section_project):
     write_project_config(section_project, trim_timeline=timeline)
     path = section_project / "sections.json"
     document = read_document(path)
-    document["trim_timeline"] = timeline_fingerprint(timeline)
+    document["trim_id"] = timeline.id
     document["sections"] = [
         {"title": "Intro", "start": 0},
         {"title": "Aligned", "start": 10.5},
@@ -121,7 +120,7 @@ def test_section_warnings_follow_split_multiword_markdown(section_project):
     )
     write_project_config(section_project, trim_timeline=timeline)
     document = read_document(section_project / "sections.json")
-    document["trim_timeline"] = timeline_fingerprint(timeline)
+    document["trim_id"] = timeline.id
     document["sections"] = [
         {"title": "Retained after removed first word", "start": 0},
         {"title": "After cut and mute", "start": 4},
@@ -185,7 +184,7 @@ def test_cli_formats_and_validation(section_project, capsys):
     assert cli.main(["sections", str(section_project), "--format", "youtube"]) == 0
     assert capsys.readouterr().out == "00:00 Introduction\n01:42 Token setup\n"
     document = read_document(section_project / "sections.json")
-    document["trim_timeline"] = "stale"
+    document["trim_id"] = "stale"
     write_json(section_project / "sections.json", document)
     assert cli.main(["sections", str(section_project)]) == 1
     assert "Review the sections" in capsys.readouterr().err
@@ -195,11 +194,11 @@ def test_trim_warns_until_sections_match_new_timeline(basic_project, media_comma
     media_commands.probe(duration=120)
     plan = plan_with_timeline(basic_project.root, TrimSegment(0, 120))
     path = basic_project.paths.sections_json
-    write_json(path, {"trim_timeline": "old"})
+    write_json(path, {"trim_id": "old"})
     trimmer.run_trim_plan(plan)
     warning = capsys.readouterr().err
-    current = timeline_fingerprint(plan.timeline)
-    assert f'set trim_timeline to "{current}"' in warning
-    write_json(path, {"trim_timeline": current})
+    current = plan.timeline.id
+    assert f'set trim_id to "{current}"' in warning
+    write_json(path, {"trim_id": current})
     trimmer.run_trim_plan(plan, overwrite=True)
     assert "warning" not in capsys.readouterr().err

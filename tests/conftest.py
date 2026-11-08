@@ -1,33 +1,32 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
-from http.server import ThreadingHTTPServer
 import importlib
 import json
-from pathlib import Path
 import pkgutil
 import shutil
 import subprocess
 import threading
-from typing import Any
 import wave
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
 
-from helpers import BasicProject, basic_project_at, video_info, write_trim_timeline
 import vided
-from vided.errors import ExternalToolError
-from vided.trim_timeline import TrimSegment
-from vided.ffmpeg import MediaInfo, probe_media
+from helpers import BasicProject, basic_project_at, video_info, write_trim_timeline
 from vided.config import FrameSettings
+from vided.errors import ExternalToolError
+from vided.ffmpeg import MediaInfo, probe_media
 from vided.frames import generate_frames
-from vided.project import Project, create_project
+from vided.project import Project
+from vided.trim_timeline import TrimSegment
 from vided.trimmer import plan_trim, run_trim_plan
 from vided.ui_server import make_handler
-
 
 REALISTIC_SHORT_FIXTURE = (
     Path(__file__).parent / "fixtures" / "media" / "realistic-speech-gaps-short.mp4"
@@ -42,6 +41,12 @@ class PreparedE2EProject:
     trimmed_info: MediaInfo
     frames_json: Path
     frames: list[dict[str, object]]
+
+
+@pytest.fixture(autouse=True)
+def _isolated_working_directory(tmp_path_factory, monkeypatch) -> None:
+    """vided resolves relative paths from the current directory: keep them out of the repo."""
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -247,12 +252,12 @@ def _prepare_e2e_project(
     require_tools("ffmpeg", "ffprobe")
 
     project = tmp_path / "e2e-project"
-    created = create_project(fixture, project, copy_input=False)
+    created = Project.create(fixture, project, copy_input=False)
     trimmed = run_trim_plan(plan_trim(created), overwrite=True).path
     trimmed_info = probe_media(trimmed)
     frames_json = generate_frames(
         Project.load(project),
-        frames=FrameSettings(interval_seconds=5.0, thumbnail_width=160),
+        frames=FrameSettings(interval=5.0, thumbnail_width=160),
         overwrite=True,
     )
     frames = json.loads(frames_json.read_text(encoding="utf-8"))["frames"]

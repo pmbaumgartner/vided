@@ -4,7 +4,7 @@ Inputs are numbered in order: source, speed badge, overlay images, chapter metad
 Video runs trim → redactions → overlays → smart compression's fps cap; audio runs
 trim → audio preset.
 Untouched video is stream-copied unless encoding is forced. Audio uses the configured
-codec ("copy" by default); audio that must be re-encoded uses AAC when that codec is "copy".
+encoder ("copy" by default); audio that must be re-encoded uses AAC when that encoder is "copy".
 """
 
 from __future__ import annotations
@@ -24,8 +24,8 @@ from .trim_timeline import TrimTimeline
 
 
 def video_encode_args(settings: EncodeSettings) -> list[str]:
-    args = ["-c:v", settings.video_codec]
-    if settings.video_codec in {"libx264", "libx265", "libsvtav1"}:
+    args = ["-c:v", settings.video_encoder]
+    if settings.video_encoder in {"libx264", "libx265", "libsvtav1"}:
         args.extend(["-crf", str(settings.crf), "-preset", settings.preset])
     if settings.pixel_format:
         args.extend(["-pix_fmt", settings.pixel_format])
@@ -35,11 +35,11 @@ def video_encode_args(settings: EncodeSettings) -> list[str]:
 
 
 def audio_encode_args(settings: EncodeSettings, *, reencode: bool) -> list[str]:
-    """The configured audio codec; re-encoded audio cannot be copied, so it falls back to AAC."""
-    codec = "aac" if reencode and settings.audio_codec == "copy" else settings.audio_codec
-    if codec == "copy":
+    """The configured audio encoder; re-encoded audio cannot be copied, so it falls back to AAC."""
+    encoder = "aac" if reencode and settings.audio_encoder == "copy" else settings.audio_encoder
+    if encoder == "copy":
         return ["-c:a", "copy"]
-    return ["-c:a", codec, "-b:a", settings.audio_bitrate]
+    return ["-c:a", encoder, "-b:a", settings.audio_bitrate]
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ class MediaSpec:
     """What one encode reads and changes, before encode settings are chosen."""
 
     source: Path
-    info: MediaInfo
+    media_info: MediaInfo
     timeline: TrimTimeline | None = None
     speed_badge: SpeedBadge | None = None
     redactions: tuple[ResolvedRedaction, ...] = ()
@@ -57,7 +57,7 @@ class MediaSpec:
 
     @property
     def output_duration(self) -> float:
-        return self.info.duration if self.timeline is None else self.timeline.output_duration
+        return self.media_info.duration if self.timeline is None else self.timeline.output_duration
 
 
 @dataclass(frozen=True)
@@ -104,9 +104,9 @@ def build_media_graph(
     inputs: list[tuple[str, ...]] = [("-i", str(spec.source))]
     chains: list[str] = []
     video = "0:v"
-    audio = "0:a" if spec.info.has_audio else None
+    audio = "0:a" if spec.media_info.has_audio else None
     if spec.timeline is not None:
-        if any(segment.source_end > spec.info.duration for segment in spec.timeline.segments):
+        if any(segment.source_end > spec.media_info.duration for segment in spec.timeline.segments):
             raise ValidationError("trim segment exceeds source duration")
         badge_input = len(inputs)
         if spec.speed_badge is not None:

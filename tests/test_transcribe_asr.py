@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from vided.project import Project, create_project
+from vided.project import Project
 from vided.transcribe import transcribe_project
 from vided.trimmer import plan_trim, run_trim_plan
 
@@ -17,7 +17,7 @@ def test_real_fixture_transcript(tmp_path, realistic_short_fixture, require_tool
     require_tools("ffmpeg", "ffprobe")
     project = tmp_path / "project"
     run_trim_plan(
-        plan_trim(create_project(realistic_short_fixture, project, copy_input=False)),
+        plan_trim(Project.create(realistic_short_fixture, project, copy_input=False)),
         overwrite=True,
     )
     result = transcribe_project(Project.load(project))

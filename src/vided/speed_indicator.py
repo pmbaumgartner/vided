@@ -14,7 +14,7 @@ _ICON = "▶▶"
 
 
 def _shows_badge(segment: TrimSegment, settings: SpeedIndicatorSettings) -> bool:
-    return segment.speed > 1.0 and segment.source_duration / segment.speed >= settings.min_seconds
+    return segment.speed > 1.0 and segment.source_duration / segment.speed >= settings.min_duration
 
 
 def _scaled(short_edge: int, ratio: float, minimum: int, maximum: int) -> int:
@@ -52,7 +52,7 @@ class SpeedBadge:
 def plan_speed_badge(
     settings: SpeedIndicatorSettings,
     timeline: TrimTimeline,
-    video: MediaInfo,
+    media_info: MediaInfo,
     work_dir: Path,
 ) -> SpeedBadge | None:
     """A badge for segments sped up long enough to show it, labelled with their top speed."""
@@ -67,5 +67,5 @@ def plan_speed_badge(
         work_dir / f"speed-indicator-{safe}-{settings.theme}.png",
         label,
         settings,
-        max(1, min(video.width, video.height)),
+        max(1, min(media_info.width, media_info.height)),
     )

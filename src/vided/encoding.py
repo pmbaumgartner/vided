@@ -5,9 +5,8 @@ from __future__ import annotations
 import math
 import os
 import shutil
-import sys
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,11 +24,49 @@ from .compression import (
     smart_fps_cap,
 )
 from .config import EncodeSettings
-from .errors import ValidationError, already_exists
-from .ffmpeg import MediaInfo, ensure_tool, probe_media, run_command
+from .errors import PublicationError, ValidationError, already_exists, warn
+from .ffmpeg import MediaInfo, ffmpeg_decimal, probe_media, run_command
 from .filtergraph import write_filtergraph
 from .media_command import MediaSpec, build_media_graph
 from .project import Project, ProjectPaths
+
+
+@dataclass(frozen=True)
+class OutputOptions:
+    """How one trim or render writes its output, or a disposable sample of it.
+
+    These are per-run choices, never project settings, so nothing saves them.
+    """
+
+    compress: CompressionMode = "off"
+    compression_priority: CompressionPriority = "compatibility"
+    max_fps: float | None = None
+    sample_start: float | None = None
+    sample_duration: float | None = None
+    sample_output: Path | None = None
+    allow_larger: bool = False
+
+    def __post_init__(self) -> None:
+        if self.max_fps is not None and self.compress != "smart":
+            raise ValidationError("--max-fps requires --compress smart")
+        if self.sample_duration is None:
+            for name in ("sample_start", "sample_output"):
+                if getattr(self, name) is not None:
+                    flag = "--" + name.replace("_", "-")
+                    raise ValidationError(f"{flag} requires --sample-duration")
+            return
+        if not math.isfinite(self.sample_duration) or self.sample_duration <= 0:
+            raise ValidationError("sample duration must be finite and greater than 0 seconds")
+        start = self.sample_start
+        if start is not None and (not math.isfinite(start) or start < 0):
+            raise ValidationError("sample start must be finite and non-negative")
+
+    @property
+    def window(self) -> SampleWindow | None:
+        """The output-time span a sample covers, or None for a full output."""
+        if self.sample_duration is None:
+            return None
+        return SampleWindow(self.sample_start or 0.0, self.sample_duration)
 
 
 @dataclass(frozen=True)
@@ -38,20 +75,6 @@ class MediaResult:
     command: list[str] | None
     sample: SizeEstimate | None = None
     compression: CompressionDecision | None = None
-
-
-def sample_duration_seconds(value: float | int | None) -> float | None:
-    if value is None:
-        return None
-    duration = float(value)
-    if not math.isfinite(duration) or duration <= 0:
-        raise ValidationError("sample duration must be finite and greater than 0 seconds")
-    return duration
-
-
-def validate_sample_options(sample_duration: float | None, sample_output: Path | None) -> None:
-    if sample_output is not None and sample_duration is None:
-        raise ValidationError("--sample-output requires --sample-duration (in seconds)")
 
 
 def format_sample_estimate(estimate: SizeEstimate) -> str:
@@ -95,17 +118,14 @@ def validate_completed_media(info: MediaInfo) -> None:
         raise ValidationError("completed media must contain video and a positive finite duration")
 
 
-def publish_media(
-    candidate: Path,
-    output: Path,
-    *,
-    metadata: Path | None = None,
-    write_metadata: Callable[[], None] | None = None,
-) -> None:
-    """Publish with local rollback; retain sibling backups if recovery fails.
+def publish_media(candidate: Path, output: Path, *, save_project: Project | None = None) -> None:
+    """Replace `output` with `candidate`, saving `save_project` with it as one change.
 
-    This protects caught I/O failures, not process termination or concurrent writers.
+    Local rollback restores project.json if publishing fails, and sibling backups are
+    kept if recovery fails. This protects caught I/O failures, not process termination
+    or concurrent writers.
     """
+    metadata = None if save_project is None else save_project.paths.project_json
     backups: list[tuple[Path, Path | None]] = []
     recovery_failed = False
     metadata_started = False
@@ -120,9 +140,9 @@ def publish_media(
             if backup is not None:
                 shutil.copy2(path, backup)
         try:
-            if write_metadata is not None:
+            if save_project is not None:
                 metadata_started = True
-                write_metadata()
+                save_project.save()
             candidate.replace(output)
         except Exception:
             for path, backup in reversed(backups):
@@ -136,7 +156,7 @@ def publish_media(
                         shutil.copy2(backup, path)
                 except Exception as recovery_error:
                     recovery_failed = True
-                    raise RuntimeError(
+                    raise PublicationError(
                         f"Publication rollback failed; recovery backups retained: {backups}"
                     ) from recovery_error
             raise
@@ -159,23 +179,7 @@ def _cleanup_backup(backup: Path) -> None:
     try:
         backup.unlink(missing_ok=True)
     except OSError as exc:
-        print(f"warning: recovery backup retained at {backup}: {exc}", file=sys.stderr)
-
-
-def protected_project_paths(p: ProjectPaths) -> tuple[Path, ...]:
-    """Authoritative project artifacts that a disposable sample must not replace."""
-    return (
-        p.original,
-        p.trimmed,
-        p.final,
-        p.project_json,
-        p.redactions_json,
-        p.sections_json,
-        p.overlays_json,
-        p.transcript_json,
-        p.transcript_md,
-        p.frames_json,
-    )
+        warn(f"recovery backup retained at {backup}: {exc}")
 
 
 @dataclass(frozen=True)
@@ -184,8 +188,8 @@ class MediaTarget:
 
     destination: Path
     full_output: Path
-    sample_duration: float | None
-    work_dir: Path
+    options: OutputOptions
+    compression_samples_dir: Path
 
 
 def media_target(
@@ -193,9 +197,7 @@ def media_target(
     output: Path,
     *,
     sample_prefix: Path,
-    sample_duration: float | None,
-    sample_output: Path | None,
-    smart: bool,
+    options: OutputOptions,
     overwrite: bool,
     dry_run: bool,
     exists_label: str,
@@ -203,23 +205,19 @@ def media_target(
     """Check the destination before any media is prepared.
 
     Samples default to SAMPLE_PREFIX-sample-{current,smart}.mp4 and never replace
-    the full output or another protected project artifact.
+    the full output or another project file.
     """
-    validate_sample_options(sample_duration, sample_output)
-    duration = sample_duration_seconds(sample_duration)
-    path = output
-    if duration is not None:
-        suffix = "smart" if smart else "current"
+    path = output.resolve()
+    if options.window is not None:
+        suffix = "smart" if options.compress == "smart" else "current"
         default = sample_prefix.with_name(f"{sample_prefix.name}-sample-{suffix}.mp4")
-        path = paths.root / (sample_output or default)
-        protected = {item.resolve() for item in (output, *protected_project_paths(paths))}
-        if path.resolve() in protected:
-            raise ValidationError(
-                "sample output cannot replace project artifacts or the full output"
-            )
+        path = (options.sample_output or default).resolve()
+        protected = {item.resolve() for item in (output, *paths.files())}
+        if path in protected:
+            raise ValidationError("sample output cannot replace a project file or the full output")
     if path.exists() and not overwrite and not dry_run:
         raise already_exists(exists_label, path)
-    return MediaTarget(path, output, duration, paths.work_dir)
+    return MediaTarget(path, output.resolve(), options, paths.compression_samples_dir)
 
 
 @dataclass(frozen=True)
@@ -236,39 +234,43 @@ def encode_media(
     target: MediaTarget,
     job: EncodeJob,
     *,
-    compress: CompressionMode = "off",
-    compression_priority: CompressionPriority = "compatibility",
-    max_fps: float | None = None,
-    allow_larger: bool = False,
     dry_run: bool = False,
-    project_to_save: Project | None = None,
+    save_project: Project | None = None,
 ) -> MediaResult:
-    """Encode a sibling candidate, validate it, then publish it with `project_to_save`.
+    """Encode a sibling candidate, validate it, then publish it with `save_project`.
 
     A smart-compressed full output larger than its source is refused unless
-    `allow_larger`. Samples never save project metadata.
+    `allow_larger`. Samples never save the project.
     """
-    ensure_tool("ffmpeg")
+    options = target.options
     spec, encoding = job.spec, job.encoding
+    window = options.window
+    if window is not None:
+        remaining = spec.output_duration - window.start
+        if remaining <= 0:
+            raise ValidationError(
+                "sample start must be before the end of the output "
+                f"({ffmpeg_decimal(spec.output_duration)}s)"
+            )
+        window = SampleWindow(window.start, min(window.duration, remaining))
     decision = fps_cap = None
-    if compress == "smart":
-        fps_cap = smart_fps_cap(spec.info, max_fps=max_fps)
+    if options.compress == "smart":
+        fps_cap = smart_fps_cap(spec.media_info, max_fps=options.max_fps)
         decision = choose_smart_compression(
             spec.source,
-            spec.info,
+            spec.media_info,
             encoding,
-            sample_command=lambda candidate, destination, window: build_media_graph(
+            sample_command=lambda candidate, destination, sample: build_media_graph(
                 spec, candidate.encoding, fps_cap=fps_cap
-            ).command(destination, window=window),
-            priority=compression_priority,
+            ).command(destination, window=sample),
+            priority=options.compression_priority,
             output_fps=fps_cap,
             full_duration=spec.output_duration,
-            sample_dir=target.work_dir / "compression-samples",
+            sample_dir=target.compression_samples_dir,
             sample_label=target.full_output.stem,
             dry_run=dry_run,
         )
         encoding = decision.candidate.encoding
-    window = None if target.sample_duration is None else SampleWindow(0.0, target.sample_duration)
     graph = build_media_graph(spec, encoding, fps_cap=fps_cap, chapters=job.chapters)
     if dry_run:
         command = graph.command(target.destination, window=window)
@@ -284,15 +286,13 @@ def encode_media(
                 ensure_output_not_larger(
                     candidate,
                     spec.source,
-                    allow_larger=allow_larger,
-                    priority=compression_priority,
+                    allow_larger=options.allow_larger,
+                    priority=options.compression_priority,
                 )
-            metadata = project_to_save if window is None else None
             publish_media(
                 candidate,
                 target.destination,
-                metadata=None if metadata is None else metadata.paths.project_json,
-                write_metadata=None if metadata is None else metadata.save,
+                save_project=save_project if window is None else None,
             )
     sample = None
     if window is not None:

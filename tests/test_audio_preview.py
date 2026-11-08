@@ -3,8 +3,8 @@ from __future__ import annotations
 import pytest
 
 import vided.audio_preview as audio_preview
-from vided.audio_presets import get_audio_preset
 from helpers import write_trim_timeline
+from vided.audio_presets import get_audio_preset
 from vided.errors import ValidationError
 from vided.project import Project
 from vided.trim_timeline import TrimSegment
@@ -52,10 +52,7 @@ def test_audio_preview_caps_auto_duration_to_selected_segment(
     write_trim_timeline(project, [TrimSegment(source_start=0.0, source_end=6.0)])
 
     result = audio_preview.render_audio_preview(
-        Project.load(project),
-        audio_preset="level",
-        duration=20.0,
-        dry_run=True,
+        Project.load(project), audio_preset="level", sample_duration=20.0, dry_run=True
     )
 
     cmd = result.command
@@ -71,10 +68,7 @@ def test_audio_preview_manual_start_bypasses_timeline_without_source(
     media_commands.probe(duration=10.0)
 
     result = audio_preview.render_audio_preview(
-        Project.load(project),
-        audio_preset="level",
-        start=2.5,
-        dry_run=True,
+        Project.load(project), audio_preset="level", sample_start=2.5, dry_run=True
     )
 
     cmd = result.command
@@ -111,12 +105,12 @@ def test_audio_preview_requires_saved_metadata_without_source_analysis(
 ) -> None:
     project = trimmed_project.root
 
-    with pytest.raises(ValidationError, match="needs the project's trim_timeline") as exc:
+    with pytest.raises(ValidationError, match="needs the saved trim") as exc:
         audio_preview.render_audio_preview(
             Project.load(project), audio_preset="level", dry_run=dry_run
         )
 
-    assert "--start in trimmed-video seconds" in str(exc.value)
+    assert "--sample-start in trimmed-video time" in str(exc.value)
     assert not media_commands
 
 
@@ -131,11 +125,13 @@ def test_audio_preview_refuses_existing_output_before_encoding(
     loaded = Project.load(project)
 
     with pytest.raises(FileExistsError, match="Use --overwrite"):
-        audio_preview.render_audio_preview(loaded, audio_preset="level", start=0.0, output=output)
+        audio_preview.render_audio_preview(
+            loaded, audio_preset="level", sample_start=0.0, output=output
+        )
     assert not media_commands
 
     audio_preview.render_audio_preview(
-        loaded, audio_preset="level", start=0.0, output=output, overwrite=True
+        loaded, audio_preset="level", sample_start=0.0, output=output, overwrite=True
     )
     assert output.read_bytes() != b"previous"
 
@@ -146,14 +142,13 @@ def test_audio_preview_rejects_invalid_manual_start(trimmed_project, media_comma
 
     with pytest.raises(ValueError, match="start must be before"):
         audio_preview.render_audio_preview(
-            Project.load(project),
-            audio_preset="level",
-            start=10.0,
-            dry_run=True,
+            Project.load(project), audio_preset="level", sample_start=10.0, dry_run=True
         )
 
 
-@pytest.mark.parametrize("window", [{"start": float("nan")}, {"duration": float("nan")}])
+@pytest.mark.parametrize(
+    "window", [{"sample_start": float("nan")}, {"sample_duration": float("nan")}]
+)
 def test_preview_rejects_nonfinite_window(trimmed_project, media_commands, window):
     media_commands.probe(duration=10.0)
     with pytest.raises(ValueError, match="finite"):

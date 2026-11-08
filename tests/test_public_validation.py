@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-
 import pytest
 
 from helpers import video_info
@@ -43,8 +42,8 @@ def test_redaction_parser_normalizes_invalid_domain_inputs(override) -> None:
 
 def test_redaction_document_normalizes_invalid_schema_version() -> None:
     with pytest.raises(ValidationError, match="schema_version"):
-        parse_redactions({"timeline": "source", "schema_version": "invalid"}, VIDEO)
+        parse_redactions({"times": "source", "schema_version": "invalid"}, VIDEO)
 
 
 def _parse(item: dict) -> None:
-    parse_redactions({"schema_version": 1, "timeline": "source", "redactions": [item]}, VIDEO)
+    parse_redactions({"schema_version": 1, "times": "source", "redactions": [item]}, VIDEO)

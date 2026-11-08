@@ -26,7 +26,7 @@ def test_untrusted_mutation_preserves_saved_redactions(
         path,
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "private",
@@ -38,7 +38,7 @@ def test_untrusted_mutation_preserves_saved_redactions(
         },
     )
     saved = path.read_bytes()
-    body = json.dumps({"timeline": "output", "redactions": []}).encode()
+    body = json.dumps({"times": "output", "redactions": []}).encode()
     headers = {"Content-Type": content_type}
     if origin is not None:
         headers["Origin"] = origin

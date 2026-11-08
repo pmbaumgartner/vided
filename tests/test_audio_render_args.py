@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import vided.render as render
 from helpers import filtergraph_from, write_trim_timeline
+from vided.documents import write_json
+from vided.encoding import OutputOptions
 from vided.project import Project
 from vided.trim_timeline import TrimSegment
-from vided.documents import write_json
-import vided.render as render
 
 
 def test_render_audio_preset_filters_audio_and_copies_video_without_redactions(
@@ -33,7 +34,7 @@ def test_render_audio_preset_combines_audio_and_redaction_filtergraphs(
         project / "redactions.json",
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "r1",
@@ -87,20 +88,20 @@ def test_render_honors_explicit_audio_settings_and_default_copy(
     from vided.documents import read_document
 
     cfg = read_document(project / "project.json")
-    cfg["render"].update(audio_codec="aac", audio_bitrate="96k")
+    cfg["encoding"].update(audio_encoder="aac", audio_bitrate="96k")
     write_json(project / "project.json", cfg)
     cmd = render.render_project(Project.load(project), source="original", dry_run=True).command
     assert cmd is not None
     assert cmd[cmd.index("-c:a") + 1] == "aac"
     assert cmd[cmd.index("-b:a") + 1] == "96k"
-    cfg["render"].pop("audio_codec")
-    cfg["render"].pop("audio_bitrate")
+    cfg["encoding"].pop("audio_encoder")
+    cfg["encoding"].pop("audio_bitrate")
     write_json(project / "project.json", cfg)
     write_json(
         project / "redactions.json",
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "r1",
@@ -122,7 +123,10 @@ def test_render_sample_has_bounded_media_output_options(trimmed_project, media_c
     project = trimmed_project.root
     write_trim_timeline(project, [TrimSegment(0, 10)])
     result = render.render_project(
-        Project.load(project), source="original", sample_duration=2.5, dry_run=True
+        Project.load(project),
+        source="original",
+        dry_run=True,
+        options=OutputOptions(sample_duration=2.5),
     )
     cmd = result.command
     assert cmd is not None

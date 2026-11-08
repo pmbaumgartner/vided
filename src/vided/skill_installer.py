@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from ._version import get_version
-from .errors import already_exists
+from .errors import ValidationError, already_exists
 
 AgentName = Literal["codex", "claude"]
 
@@ -19,7 +19,7 @@ def skill_destination(agent: AgentName) -> Path:
         case "claude":
             base = Path.home() / ".claude"
         case _:
-            raise ValueError("agent must be one of: codex, claude")
+            raise ValidationError("agent must be one of: codex, claude")
     return base / "skills" / "vided" / "SKILL.md"
 
 
@@ -47,11 +47,12 @@ def install_skill(
     overwrite: bool = False,
     dry_run: bool = False,
 ) -> Path:
+    """Write the packaged skill; like every dry run, a dry run skips the overwrite check."""
     destination = skill_destination(agent)
+    if dry_run:
+        return destination
     if destination.exists() and not overwrite:
         raise already_exists("Skill", destination)
-
-    if not dry_run:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(load_packaged_skill(), encoding="utf-8")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(load_packaged_skill(), encoding="utf-8")
     return destination

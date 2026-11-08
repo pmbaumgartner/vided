@@ -3,20 +3,18 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
-from pathlib import Path
+from dataclasses import dataclass
 
 from .audio_activity import audio_activity_ranges
-from .compression import CompressionMode, CompressionPriority
 from .config import EncodeSettings, TrimSettings
-from .encoding import EncodeJob, MediaResult, encode_media, media_target
+from .encoding import EncodeJob, MediaResult, OutputOptions, encode_media, media_target
 from .errors import ValidationError
 from .ffmpeg import MediaInfo, probe_media
 from .media_command import MediaSpec
 from .project import Project
 from .retrim import refresh_after_trim
 from .speed_indicator import SpeedBadge, plan_speed_badge
-from .time_ranges import TimeRange
+from .time_ranges import SourceRange
 from .trim_timeline import TrimSegment, TrimTimeline
 from .vad import activity_ranges_from_vad_report, load_or_create_vad_report
 
@@ -28,9 +26,6 @@ class TrimPlan:
     media_info: MediaInfo
     timeline: TrimTimeline
     encoding: EncodeSettings
-    compress: CompressionMode
-    compression_priority: CompressionPriority
-    max_fps: float | None
     speed_badge: SpeedBadge | None = None
 
     @property
@@ -48,9 +43,6 @@ def plan_trim(
     *,
     settings: TrimSettings | None = None,
     allow_vad_detection: bool = False,
-    compress: CompressionMode = "off",
-    compression_priority: CompressionPriority = "compatibility",
-    max_fps: float | None = None,
 ) -> TrimPlan:
     """Plan with the project's trim settings, or command-line overrides of them.
 
@@ -68,10 +60,7 @@ def plan_trim(
         settings=settings,
         media_info=media_info,
         timeline=timeline,
-        encoding=project.config.render,
-        compress=compress,
-        compression_priority=compression_priority,
-        max_fps=max_fps,
+        encoding=project.config.encoding,
         speed_badge=plan_speed_badge(
             settings.speed_indicator, timeline, media_info, project.paths.work_dir
         ),
@@ -88,8 +77,8 @@ def _trim_segments(
     duration = media_info.duration
     if settings.mode == "keep":
         return [TrimSegment(source_start=0.0, source_end=duration)]
-    if settings.detector == "audio":
-        active = audio_activity_ranges(original, media_info, settings)
+    if settings.detector == "loudness":
+        active = audio_activity_ranges(original, media_info, settings.loudness)
     else:
         report = load_or_create_vad_report(
             project.paths,
@@ -103,67 +92,60 @@ def _trim_segments(
 
 
 def _segments_from_activity(
-    active: list[TimeRange], duration: float, settings: TrimSettings
+    active: list[SourceRange], duration: float, settings: TrimSettings
 ) -> list[TrimSegment]:
     """Keep active ranges at normal speed; speed up or cut the gaps between them."""
     segments: list[TrimSegment] = []
     cursor = 0.0
-    for item in [*active, TimeRange(duration, duration)]:
-        gap = item.start - cursor
+    for item in [*active, SourceRange(duration, duration)]:
+        gap = item.source_start - cursor
         if gap > 0 and (
-            settings.mode == "speed"
-            or (settings.mode == "hybrid" and gap >= settings.long_silence_min_seconds)
+            settings.mode == "speed" or (settings.mode == "hybrid" and gap >= settings.long_gap)
         ):
             segments.append(
                 TrimSegment(
                     source_start=cursor,
-                    source_end=item.start,
-                    speed=settings.silent_speed,
-                    mute_audio=settings.mute_silent_audio,
+                    source_end=item.source_start,
+                    speed=settings.gap_speed,
+                    mute_audio=settings.mute_gaps,
                 )
             )
-        if item.end > item.start:
-            segments.append(TrimSegment(source_start=item.start, source_end=item.end))
-        cursor = item.end
+        if item.source_end > item.source_start:
+            segments.append(TrimSegment(item.source_start, item.source_end))
+        cursor = item.source_end
     return segments or [TrimSegment(source_start=0.0, source_end=duration)]
 
 
 def run_trim_plan(
     plan: TrimPlan,
     *,
+    options: OutputOptions = OutputOptions(),
     overwrite: bool = False,
     dry_run: bool = False,
-    allow_larger: bool = False,
-    sample_duration: float | None = None,
-    sample_output: Path | None = None,
 ) -> MediaResult:
+    """Encode work/trimmed.mp4, or a sample of it, and publish the plan with it.
+
+    A full trim saves its timeline and the settings that produced it together, so a
+    re-trim and an original-source render reproduce it.
+    """
     p = plan.project.paths
     target = media_target(
         p,
         p.trimmed,
         sample_prefix=p.output_dir / "trim",
-        sample_duration=sample_duration,
-        sample_output=sample_output,
-        smart=plan.compress == "smart",
+        options=options,
         overwrite=overwrite,
         dry_run=dry_run,
-        exists_label="Trimmed file",
+        exists_label="Trimmed video",
     )
     if plan.speed_badge is not None and not dry_run:
         plan.speed_badge.write()
-    # The timeline and the settings that produced it are saved together, so a re-trim
-    # and an original-source render reproduce this trim.
-    config = replace(plan.project.config, trim=plan.settings, trim_timeline=plan.timeline)
-    published = replace(plan.project, config=config)
+    published = plan.project.with_config(trim=plan.settings, trim_timeline=plan.timeline)
     result = encode_media(
         target,
         EncodeJob(plan.media_spec, plan.encoding),
-        compress=plan.compress,
-        compression_priority=plan.compression_priority,
-        max_fps=plan.max_fps,
-        allow_larger=allow_larger,
         dry_run=dry_run,
-        project_to_save=published,
+        save_project=published,
     )
     if not dry_run and result.sample is None:
         refresh_after_trim(published, plan.project.timeline)

@@ -7,13 +7,13 @@ from typing import Callable, Literal
 
 from .config import EncodeSettings
 from .errors import ValidationError
-from .ffmpeg import MediaInfo, ensure_tool, ffmpeg_decimal, run_command
+from .ffmpeg import MediaInfo, ffmpeg_decimal, run_command
 
 CompressionMode = Literal["off", "smart"]
 CompressionPriority = Literal["compatibility", "size"]
 
 _DEFAULT_MAX_FPS = 30.0
-_MAX_AUDIO_BIT_RATE = 96_000
+_MAX_AUDIO_BITRATE = 96_000
 _MIN_SAVINGS_RATIO = 0.95
 
 
@@ -71,7 +71,7 @@ class CompressionDecision:
     reference_size_bytes: int | None
     source_fps: float | None
     output_fps: float | None
-    source_audio_bit_rate: int | None
+    source_audio_bitrate: int | None
     estimate: SizeEstimate | None = None
 
 
@@ -108,14 +108,13 @@ def choose_smart_compression(
             reference_size_bytes=reference_size,
             source_fps=media_info.fps,
             output_fps=output_fps,
-            source_audio_bit_rate=media_info.audio_bit_rate,
+            source_audio_bitrate=media_info.audio_bitrate,
             estimate=None,
         )
 
     if sample_dir is None:
         sample_dir = reference.parent
     sample_dir.mkdir(parents=True, exist_ok=True)
-    ensure_tool("ffmpeg")
 
     duration = full_duration if full_duration is not None else media_info.duration
     windows = sample_windows(duration)
@@ -137,7 +136,7 @@ def choose_smart_compression(
                 reference_size_bytes=reference_size,
                 source_fps=media_info.fps,
                 output_fps=output_fps,
-                source_audio_bit_rate=media_info.audio_bit_rate,
+                source_audio_bitrate=media_info.audio_bitrate,
                 estimate=estimate,
             )
         )
@@ -184,11 +183,11 @@ def smart_compression_candidates(
         return CompressionCandidate(
             f"smart-{name}",
             EncodeSettings(
-                video_codec=codec,
+                video_encoder=codec,
                 crf=crf,
                 preset=preset,
                 pixel_format="yuv420p",
-                audio_codec="aac",
+                audio_encoder="aac",
                 audio_bitrate=audio_bitrate,
                 video_tag="hvc1" if codec == "libx265" else None,
             ),
@@ -217,12 +216,12 @@ def smart_fps_cap(media_info: MediaInfo, *, max_fps: float | None) -> float | No
 
 
 def smart_audio_bitrate(media_info: MediaInfo, settings: EncodeSettings) -> str:
-    if media_info.audio_bit_rate is not None and media_info.audio_bit_rate > 0:
-        return _bitrate_arg(min(media_info.audio_bit_rate, _MAX_AUDIO_BIT_RATE))
+    if media_info.audio_bitrate is not None and media_info.audio_bitrate > 0:
+        return _bitrate_arg(min(media_info.audio_bitrate, _MAX_AUDIO_BITRATE))
     parsed = _parse_bitrate_arg(settings.audio_bitrate)
     if parsed is not None:
-        return _bitrate_arg(min(parsed, _MAX_AUDIO_BIT_RATE))
-    return _bitrate_arg(_MAX_AUDIO_BIT_RATE)
+        return _bitrate_arg(min(parsed, _MAX_AUDIO_BITRATE))
+    return _bitrate_arg(_MAX_AUDIO_BITRATE)
 
 
 def sample_windows(duration: float) -> list[SampleWindow]:
@@ -331,7 +330,7 @@ def _parse_bitrate_arg(value: str) -> int | None:
 
 def _format_strategy(decision: CompressionDecision) -> str:
     encoding = decision.candidate.encoding
-    parts = [encoding.video_codec, f"CRF {encoding.crf}"]
+    parts = [encoding.video_encoder, f"CRF {encoding.crf}"]
     if decision.source_fps is not None and decision.output_fps is not None:
         parts.append(
             f"{ffmpeg_decimal(decision.source_fps)}fps -> {ffmpeg_decimal(decision.output_fps)}fps"
@@ -339,9 +338,9 @@ def _format_strategy(decision: CompressionDecision) -> str:
     elif decision.source_fps is not None:
         parts.append(f"{ffmpeg_decimal(decision.source_fps)}fps")
 
-    if decision.source_audio_bit_rate is not None:
+    if decision.source_audio_bitrate is not None:
         parts.append(
-            f"audio {_bitrate_arg(decision.source_audio_bit_rate)} -> {encoding.audio_bitrate}"
+            f"audio {_bitrate_arg(decision.source_audio_bitrate)} -> {encoding.audio_bitrate}"
         )
     else:
         parts.append(f"audio {encoding.audio_bitrate}")

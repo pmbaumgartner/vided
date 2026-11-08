@@ -1,22 +1,23 @@
 from __future__ import annotations
 
+import subprocess
 from collections.abc import Callable
 from dataclasses import replace
 from io import BytesIO
 from pathlib import Path
-import subprocess
 
-from PIL import Image, ImageChops, ImageStat
 import pytest
+from PIL import Image, ImageChops, ImageStat
 
 from helpers import write_sections
-from vided.ffmpeg import probe_media, run_command
-from vided.overlays import load_overlays, preview_overlays
-from vided.project import Project, create_project
 from vided.audio_presets import AudioPresetName
 from vided.documents import write_json
+from vided.encoding import OutputOptions
+from vided.ffmpeg import probe_media, run_command
+from vided.overlays import load_overlays, preview_overlays
+from vided.project import Project
 from vided.render import RenderSource, render_project
-from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.trim_timeline import TrimSegment, TrimTimeline
 from vided.trimmer import plan_trim, run_trim_plan
 
 
@@ -91,7 +92,7 @@ def test_overlay_pixels_and_duration(
             ]
         )
     project = tmp_path / "project"
-    created = create_project(media, project, copy_input=False)
+    created = Project.create(media, project, copy_input=False)
     # Two non-contiguous source ranges ensure overlay times refer to output,
     # not the original media. Keep real rendering fast and deterministic.
     plan = replace(
@@ -105,7 +106,7 @@ def test_overlay_pixels_and_duration(
             project / "redactions.json",
             {
                 "schema_version": 1,
-                "timeline": "source",
+                "times": "source",
                 "redactions": [
                     {
                         "id": "private",
@@ -119,7 +120,7 @@ def test_overlay_pixels_and_duration(
         )
     baseline = render_project(
         Project.load(project),
-        output=Path("output/baseline.mp4"),
+        output=project / "output/baseline.mp4",
         audio_preset=preset,
         source=source,
         overwrite=True,
@@ -128,14 +129,14 @@ def test_overlay_pixels_and_duration(
         project / "overlays.json",
         {
             "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(plan.timeline),
+            "times": "output",
+            "trim_id": plan.timeline.id,
             "overlays": [{"type": kind, "text": "NASA", "start": 1, "duration": 2}],
         },
     )
     rendered = render_project(
         Project.load(project),
-        output=Path("output/overlay.mp4"),
+        output=project / "output/overlay.mp4",
         audio_preset=preset,
         source=source,
         overwrite=True,
@@ -175,19 +176,19 @@ def test_section_titles_pixels_and_duration(
 ) -> None:
     require_tools("ffmpeg", "ffprobe")
     project = tmp_path / "project"
-    created = create_project(realistic_short_fixture, project, copy_input=False)
+    created = Project.create(realistic_short_fixture, project, copy_input=False)
     plan = replace(plan_trim(created), timeline=TrimTimeline((TrimSegment(2, 8),)))
     run_trim_plan(plan, overwrite=True)
     baseline = render_project(
-        Project.load(project), output=Path("output/baseline.mp4"), source=source
+        Project.load(project), output=project / "output/baseline.mp4", source=source
     ).path
     write_sections(project, [{"title": "NASA", "start": 0}, {"title": "Universe", "start": 5}])
     rendered = render_project(
         Project.load(project),
-        output=Path("output/sections.mp4"),
+        output=project / "output/sections.mp4",
         source=source,
         section_titles=True,
-        sample_duration=sample,
+        options=OutputOptions(sample_duration=sample),
     ).path
     assert probe_media(rendered).duration == pytest.approx(6, abs=0.2)
     assert _difference(_frame(baseline, 4.5), _frame(rendered, 4.5)) < 3

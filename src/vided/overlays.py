@@ -11,18 +11,25 @@ from typing import Any, Literal, cast, get_args
 from PIL import Image
 
 from .config import Corner, Theme
-from .documents import read_document, validate_envelope, validate_fingerprint, check_fields
+from .documents import (
+    check_fields,
+    read_document,
+    seconds_field,
+    validate_envelope,
+    validate_trim_id,
+)
 from .errors import ValidationError, already_exists
-from .ffmpeg import ensure_tool, ffmpeg_base_args, run_command
+from .ffmpeg import ffmpeg_base_args, ffmpeg_decimal, run_command
 from .project import Project
 from .sections import Section
 from .text_images import fit_overlay, render_overlay
-from .time_ranges import parse_seconds
-from .transcribe import load_transcript, project_transcript
+from .transcribe import lines_to_output, load_transcript
+from .trim_timeline import TrimTimeline
 
+FILE = "overlays.json"
 STALE_OVERLAYS = (
-    "overlays.json trim_timeline does not match the current trim. "
-    'Review the overlays against work/transcript.md, then set trim_timeline to "{fingerprint}".'
+    f"{FILE} trim_id does not match the current trim. "
+    'Review the overlays against work/transcript.md, then set trim_id to "{trim_id}".'
 )
 
 OverlayType = Literal["title", "callout"]
@@ -33,6 +40,8 @@ FADE_SECONDS = 0.25
 
 @dataclass(frozen=True)
 class Overlay:
+    """One title or callout; start and end are output times."""
+
     type: OverlayType
     text: str
     start: float
@@ -59,7 +68,7 @@ def _choice(item: dict[str, Any], name: str, choices: Any, default: str, prefix:
 
 
 def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
-    prefix = f"overlay {index}"
+    prefix = f"{FILE} overlay {index}"
     if not isinstance(item, dict):
         raise ValidationError(f"{prefix} must be an object")
     kind = item.get("type")
@@ -75,7 +84,7 @@ def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
     if "subtitle" in item and not isinstance(subtitle, str):
         raise ValidationError(f"{prefix} subtitle must be text")
     start, length = (
-        _seconds(item.get(name, DEFAULT_DURATION[kind]), f"{prefix} {name}")
+        seconds_field(item.get(name, DEFAULT_DURATION[kind]), f"{prefix} {name}")
         for name in ("start", "duration")
     )
     if start >= duration:
@@ -98,13 +107,6 @@ def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
     )
 
 
-def _seconds(value: Any, context: str) -> float:
-    try:
-        return parse_seconds(value)
-    except ValidationError as exc:
-        raise ValidationError(f"{context}: {exc}") from exc
-
-
 def section_overlays(sections: Sequence[Section]) -> list[Overlay]:
     """Section titles as default four-second callouts on the output timeline."""
     return [
@@ -119,6 +121,18 @@ def section_overlays(sections: Sequence[Section]) -> list[Overlay]:
     ]
 
 
+def parse_overlays(data: Any, timeline: TrimTimeline) -> list[Overlay]:
+    """Validate an overlays document for `timeline`; overlays end by the trimmed duration."""
+    document = validate_envelope(data, FILE, "output", {"overlays"})
+    raw = document.get("overlays")
+    if not isinstance(raw, list):
+        raise ValidationError(f"{FILE} overlays must be a list")
+    validate_trim_id(document, timeline, STALE_OVERLAYS)
+    return [
+        _parse_overlay(item, index, timeline.output_duration) for index, item in enumerate(raw, 1)
+    ]
+
+
 def load_overlays(project: Project, *, sections: Sequence[Section] = ()) -> list[Overlay]:
     """overlays.json, if present, followed by a callout for each of `sections`.
 
@@ -127,25 +141,20 @@ def load_overlays(project: Project, *, sections: Sequence[Section] = ()) -> list
     path = project.paths.overlays_json
     if not path.exists() and not sections:
         return []
-    timeline = project.require_timeline("Run `vided trim` before defining output overlays")
-    overlays: list[Overlay] = []
-    if path.exists():
-        document = validate_envelope(read_document(path), "overlays.json", "output", {"overlays"})
-        raw = document.get("overlays")
-        if not isinstance(raw, list):
-            raise ValidationError("overlays must be a list")
-        validate_fingerprint(document, timeline, STALE_OVERLAYS)
-        overlays = [
-            _parse_overlay(item, index, timeline.output_duration)
-            for index, item in enumerate(raw, 1)
-        ]
+    timeline = project.require_timeline(f"Run {project.hint('trim')} before defining overlays")
+    overlays = parse_overlays(read_document(path), timeline) if path.exists() else []
     generated = section_overlays(sections)
     if any(overlay.type == "title" and overlay.start == 0 for overlay in overlays):
         generated = generated[1:]
     overlays.extend(generated)
-    video = project.config.video
+    media_info = project.config.media_info
     for index, overlay in enumerate(overlays, 1):
-        fit_overlay(overlay, video.width, video.height, name=f"overlay {index} ({overlay.text!r})")
+        fit_overlay(
+            overlay,
+            media_info.width,
+            media_info.height,
+            name=f"overlay {index} ({overlay.text!r})",
+        )
     return overlays
 
 
@@ -154,10 +163,9 @@ def overlay_warnings(project: Project, overlays: list[Overlay]) -> list[str]:
     warnings: list[str] = []
     indicator = project.config.trim.speed_indicator
     speech: list[float] = []
-    transcript = load_transcript(project) if any(o.type == "title" for o in overlays) else None
-    if transcript is not None:
-        lines = project_transcript(transcript.lines, project.timeline)
-        speech = [word.start for line in lines for word in line.words]
+    if any(overlay.type == "title" for overlay in overlays):
+        lines = lines_to_output(load_transcript(project).lines, project.timeline)
+        speech = [word.output_start for line in lines for word in line.words]
     for index, overlay in enumerate(overlays, 1):
         words = len((overlay.text + " " + (overlay.subtitle or "")).split())
         if overlay.duration < 1 + words / 3:
@@ -185,15 +193,15 @@ def render_overlays(
 
     A dry run names the images without writing them.
     """
-    video = project.config.video
-    directory = project.paths.work_dir / "overlays"
+    media_info = project.config.media_info
+    directory = project.paths.overlays_dir
     images = [
         (overlay, directory / f"{index:02d}.png") for index, overlay in enumerate(overlays, 1)
     ]
     if not dry_run and images:
         directory.mkdir(parents=True, exist_ok=True)
         for overlay, path in images:
-            render_overlay(overlay, video.width, video.height).save(path, "PNG")
+            render_overlay(overlay, media_info.width, media_info.height).save(path, "PNG")
     return images
 
 
@@ -230,20 +238,43 @@ def composite_overlays(
     return result
 
 
+def _still_command(trimmed: Path, timestamp: float, output: Path) -> list[str]:
+    return [
+        *ffmpeg_base_args(overwrite=True),
+        "-ss",
+        ffmpeg_decimal(timestamp),
+        "-i",
+        str(trimmed),
+        "-frames:v",
+        "1",
+        "-update",
+        "1",
+        str(output),
+    ]
+
+
 def preview_overlays(
-    project: Project, overlays: list[Overlay], *, overwrite: bool = False
+    project: Project, overlays: list[Overlay], *, overwrite: bool = False, dry_run: bool = False
 ) -> list[Path]:
-    """Extract midpoint stills from trimmed video and composite the render PNGs."""
+    """Extract midpoint stills from trimmed video and composite the render PNGs.
+
+    A dry run prints each still's ffmpeg command and writes nothing.
+    """
     if not overlays:
         return []
     p = project.paths
     trimmed = project.require_file(p.trimmed, "Trimmed video", "trim")
-    directory = p.output_dir / "overlay-previews"
+    directory = p.overlay_previews_dir
     outputs = [directory / f"{index:02d}.jpg" for index in range(1, len(overlays) + 1)]
+    if dry_run:
+        for overlay, output in zip(overlays, outputs, strict=True):
+            run_command(
+                _still_command(trimmed, (overlay.start + overlay.end) / 2, output), dry_run=True
+            )
+        return outputs
     for output in outputs:
         if output.exists() and not overwrite:
             raise already_exists("Overlay preview", output)
-    ensure_tool("ffmpeg")
     images = render_overlays(project, overlays)
     directory.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="overlay-previews-", dir=p.work_dir) as temporary:
@@ -251,20 +282,7 @@ def preview_overlays(
         for overlay, output in zip(overlays, outputs, strict=True):
             timestamp = (overlay.start + overlay.end) / 2
             frame.unlink(missing_ok=True)
-            run_command(
-                [
-                    *ffmpeg_base_args(overwrite=True),
-                    "-ss",
-                    f"{timestamp:.6f}",
-                    "-i",
-                    str(trimmed),
-                    "-frames:v",
-                    "1",
-                    "-update",
-                    "1",
-                    str(frame),
-                ]
-            )
+            run_command(_still_command(trimmed, timestamp, frame))
             with Image.open(frame) as image:
                 composite_overlays(image, timestamp, images).convert("RGB").save(
                     output, "JPEG", quality=92

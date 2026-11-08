@@ -1,6 +1,11 @@
 import pytest
 
-from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.trim_timeline import TrimSegment, TrimTimeline
+
+
+def to_output(timeline: TrimTimeline, source_time: float) -> float | None:
+    span = timeline.containing_source_span(source_time)
+    return None if span is None else span.to_output(source_time)
 
 
 @pytest.fixture
@@ -19,19 +24,19 @@ def segments() -> TrimTimeline:
     [(2.0, 0.0), (5.0, 3.0), (8.0, 4.0), (16.0, 5.0), (24.0, 6.0), (27.0, 9.0)],
 )
 def test_projects_retained_times(segments, source, output) -> None:
-    assert segments.project_point(source) == pytest.approx(output)
+    assert to_output(segments, source) == pytest.approx(output)
 
 
 @pytest.mark.parametrize("t", [0.0, 6.0, 7.0, 28.0, 30.0])
 def test_removed_times_have_no_projection(segments, t) -> None:
-    assert segments.project_point(t) is None
+    assert to_output(segments, t) is None
     assert segments.containing_source_span(t) is None
 
 
 def test_muted_times_are_projected_but_identifiable(segments) -> None:
     muted = segments.containing_source_span(16.0)
     assert muted is not None and muted.mute_audio
-    assert segments.project_point(16.0) == 5.0
+    assert to_output(segments, 16.0) == 5.0
     # At a shared boundary, the following segment owns the time.
     audible = segments.containing_source_span(24.0)
     assert audible is not None and not audible.mute_audio
@@ -48,4 +53,4 @@ def test_muted_times_are_projected_but_identifiable(segments) -> None:
 )
 def test_fingerprint_changes_with_timeline(changed) -> None:
     original = TrimTimeline((TrimSegment(source_start=2.0, source_end=6.0),))
-    assert timeline_fingerprint(TrimTimeline((changed,))) != timeline_fingerprint(original)
+    assert (TrimTimeline((changed,))).id != original.id

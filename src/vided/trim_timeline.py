@@ -68,6 +68,9 @@ class TimelineSpan:
     def output_duration(self) -> float:
         return self.output_end - self.output_start
 
+    def to_output(self, source_time: float) -> float:
+        return self.output_start + (source_time - self.source_start) / self.speed
+
 
 @dataclass(frozen=True)
 class TrimTimeline:
@@ -93,62 +96,62 @@ class TrimTimeline:
         object.__setattr__(self, "spans", tuple(spans))
 
     @property
+    def id(self) -> str:
+        """The `trim_id` that output-time documents name to say which trim they match."""
+        normalized = [asdict(segment) for segment in self.segments]
+        canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode()).hexdigest()[:12]
+
+    @property
     def output_duration(self) -> float:
         return self.spans[-1].output_end
 
-    def containing_source_span(self, t: float) -> TimelineSpan | None:
-        _validate_point(t)
-        index = bisect_right(self.spans, t, key=lambda s: s.source_start) - 1
-        if index >= 0 and t < self.spans[index].source_end:
+    def containing_source_span(self, source_time: float) -> TimelineSpan | None:
+        _validate_point(source_time)
+        index = bisect_right(self.spans, source_time, key=lambda s: s.source_start) - 1
+        if index >= 0 and source_time < self.spans[index].source_end:
             return self.spans[index]
         return None
 
-    def project_point(self, t: float) -> float | None:
-        span = self.containing_source_span(t)
-        if span is None:
-            return None
-        return span.output_start + (t - span.source_start) / span.speed
-
-    def project_interval(self, start: float, end: float) -> tuple[float, float] | None:
-        if not math.isfinite(start) or not math.isfinite(end) or end <= start:
+    def interval_to_output(
+        self, source_start: float, source_end: float
+    ) -> tuple[float, float] | None:
+        """The output interval covering what the trim keeps of a source interval."""
+        if not math.isfinite(source_start) or not math.isfinite(source_end):
+            raise ValidationError("interval must be finite and advancing")
+        if source_end <= source_start:
             raise ValidationError("interval must be finite and advancing")
         overlaps = [
             (
-                s.output_start + (max(start, s.source_start) - s.source_start) / s.speed,
-                s.output_start + (min(end, s.source_end) - s.source_start) / s.speed,
+                s.to_output(max(source_start, s.source_start)),
+                s.to_output(min(source_end, s.source_end)),
             )
             for s in self.spans
-            if start < s.source_end and end > s.source_start
+            if source_start < s.source_end and source_end > s.source_start
         ]
         return (overlaps[0][0], overlaps[-1][1]) if overlaps else None
 
-    def inverse_point(
-        self, t: float, *, boundary: Literal["start", "end"] = "start"
+    def to_source(
+        self, output_time: float, *, boundary: Literal["start", "end"] = "start"
     ) -> float | None:
-        _validate_point(t)
+        """The source time shown at an output time; interval ends select the preceding span."""
+        _validate_point(output_time)
         if boundary not in ("start", "end"):
             raise ValidationError("boundary must be start or end")
         if boundary == "end":
-            # Interval ends select the preceding span, including the final endpoint.
             for span in self.spans:
-                if span.output_start < t <= span.output_end:
-                    if t == span.output_end:
+                if span.output_start < output_time <= span.output_end:
+                    if output_time == span.output_end:
                         return span.source_end
-                    return span.source_start + (t - span.output_start) * span.speed
+                    return span.source_start + (output_time - span.output_start) * span.speed
             return None
-        index = bisect_right(self.spans, t, key=lambda s: s.output_end)
-        if index < len(self.spans) and t >= 0:
+        index = bisect_right(self.spans, output_time, key=lambda s: s.output_end)
+        if index < len(self.spans) and output_time >= 0:
             span = self.spans[index]
-            return span.source_start + (t - span.output_start) * span.speed
+            return span.source_start + (output_time - span.output_start) * span.speed
         return None
 
 
 def _validate_point(t: float) -> None:
     if not math.isfinite(t):
         raise ValidationError("timeline point must be finite")
-
-
-def timeline_fingerprint(timeline: TrimTimeline) -> str:
-    normalized = [asdict(segment) for segment in timeline.segments]
-    canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()[:12]

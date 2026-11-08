@@ -3,11 +3,9 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-
 from PIL import Image
 
 from helpers import BasicProject, video_info, write_project_config
-from vided.project import Project
 from vided import contact_sheet
 from vided.config import FrameSettings
 from vided.contact_sheet import (
@@ -19,8 +17,9 @@ from vided.contact_sheet import (
 )
 from vided.documents import write_json
 from vided.errors import ValidationError
-from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.project import Project
 from vided.redactions import BlurStyle, Rect, ResolvedRedaction
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 
 def test_active_redactions_use_half_open_ranges() -> None:
@@ -170,7 +169,7 @@ def test_render_contact_sheet_extracts_from_selected_video(
         p.redactions_json,
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "redactions": [
                 {
                     "id": "r1",
@@ -195,7 +194,7 @@ def test_render_contact_sheet_extracts_from_selected_video(
 
 @pytest.mark.parametrize("source", ["trimmed", "final"])
 def test_contact_sheet_composites_active_overlays_only_on_trimmed_source(
-    basic_project, media_commands, source
+    basic_project, media_commands, monkeypatch, tmp_path, source
 ):
     p = basic_project.paths
     p.output_dir.mkdir(exist_ok=True)
@@ -204,7 +203,7 @@ def test_contact_sheet_composites_active_overlays_only_on_trimmed_source(
     timeline = TrimTimeline((TrimSegment(0, 3),))
     write_project_config(
         p.root,
-        video=video_info(width=640, height=360),
+        media_info=video_info(width=640, height=360),
         trim_timeline=timeline,
         frames=FrameSettings(thumbnail_width=100),
     )
@@ -212,8 +211,8 @@ def test_contact_sheet_composites_active_overlays_only_on_trimmed_source(
         p.root / "overlays.json",
         {
             "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(timeline),
+            "times": "output",
+            "trim_id": timeline.id,
             "overlays": [
                 {
                     "type": "title",
@@ -229,7 +228,10 @@ def test_contact_sheet_composites_active_overlays_only_on_trimmed_source(
     # Extracted 100x50 tiles: 100 px thumbnails of a 2:1 trimmed video.
     media_commands.probe(duration=3, width=200, height=100)
     media_commands.frame_color = (10, 20, 30)
+    # Relative output paths are from the current directory, not the project.
+    monkeypatch.chdir(tmp_path)
     output = render_contact_sheet(Project.load(p.root), source=source, output=Path("sheet.png"))
+    assert output == tmp_path / "sheet.png"
     with Image.open(output) as sheet:
         rgb = sheet.convert("RGB")
         # Sample the top-right of each tile, away from timestamp chips/borders.

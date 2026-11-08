@@ -7,14 +7,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .config import VadSettings
-from .errors import ValidationError
-from .ffmpeg import MediaInfo, ensure_tool, ffmpeg_base_args, run_command
+from .errors import ValidationError, command_hint
+from .ffmpeg import MediaInfo, ffmpeg_base_args, run_command
 from .documents import read_document, write_json
 from .project import ProjectPaths
-from .time_ranges import TimeRange, merge_close_ranges, sort_and_clamp_ranges, union_ranges
+from .time_ranges import SourceRange, merge_close_ranges, sort_and_clamp_ranges, union_ranges
 
-VAD_AUDIO_FILE = "vad.wav"
-VAD_RANGES_FILE = "vad_ranges.json"
 VAD_MODEL_RESOURCE = "silero_vad_16k_op15.onnx"
 VAD_SAMPLE_RATE = 16000
 VAD_CHUNK_SAMPLES = 512
@@ -41,14 +39,14 @@ def build_vad_audio_command(source: Path, output: Path) -> list[str]:
     ]
 
 
-def extract_vad_audio(source: Path, output: Path) -> Path:
-    ensure_tool("ffmpeg")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    run_command(build_vad_audio_command(source, output))
+def extract_vad_audio(source: Path, output: Path, *, dry_run: bool = False) -> Path:
+    if not dry_run:
+        output.parent.mkdir(parents=True, exist_ok=True)
+    run_command(build_vad_audio_command(source, output), dry_run=dry_run)
     return output
 
 
-def detect_speech_ranges(audio_path: Path, settings: VadSettings) -> list[TimeRange]:
+def detect_speech_ranges(audio_path: Path, settings: VadSettings) -> list[SourceRange]:
     samples = read_wav_16k_mono_float32(audio_path)
     model = SileroOnnxVadModel()
     return speech_ranges_from_probabilities(samples, model=model, settings=settings)
@@ -143,7 +141,7 @@ def speech_probabilities(samples, model: VadProbabilityModel) -> list[float]:
 
 def speech_ranges_from_probabilities(
     samples, *, model: VadProbabilityModel, settings: VadSettings
-) -> list[TimeRange]:
+) -> list[SourceRange]:
     return ranges_from_speech_probabilities(
         speech_probabilities(samples, model), sample_count=len(samples), settings=settings
     )
@@ -151,10 +149,10 @@ def speech_ranges_from_probabilities(
 
 def ranges_from_speech_probabilities(
     speech_probs: list[float], *, sample_count: int, settings: VadSettings
-) -> list[TimeRange]:
-    min_speech_samples = VAD_SAMPLE_RATE * settings.min_speech_ms / 1000.0
-    min_silence_samples = VAD_SAMPLE_RATE * settings.min_silence_ms / 1000.0
-    speech_pad_samples = int(VAD_SAMPLE_RATE * settings.speech_pad_ms / 1000.0)
+) -> list[SourceRange]:
+    min_speech_samples = VAD_SAMPLE_RATE * settings.min_speech
+    min_silence_samples = VAD_SAMPLE_RATE * settings.min_silence
+    speech_pad_samples = round(VAD_SAMPLE_RATE * settings.speech_pad)
     negative_threshold = max(settings.threshold - 0.15, 0.01)
 
     ranges: list[tuple[int, int]] = []
@@ -185,9 +183,9 @@ def ranges_from_speech_probabilities(
         ranges.append((speech_start, sample_count))
 
     return [
-        TimeRange(
-            start=max(0.0, (start - speech_pad_samples) / VAD_SAMPLE_RATE),
-            end=min(sample_count / VAD_SAMPLE_RATE, (end + speech_pad_samples) / VAD_SAMPLE_RATE),
+        SourceRange(
+            max(0.0, (start - speech_pad_samples) / VAD_SAMPLE_RATE),
+            min(sample_count / VAD_SAMPLE_RATE, (end + speech_pad_samples) / VAD_SAMPLE_RATE),
         )
         for start, end in ranges
         if end > start
@@ -211,23 +209,23 @@ def build_vad_report(
     audio_source: Path | None,
     media_info: MediaInfo,
     settings: VadSettings,
-    speech_ranges: list[TimeRange] | tuple[TimeRange, ...],
+    speech_ranges: list[SourceRange] | tuple[SourceRange, ...],
 ) -> dict[str, Any]:
     duration = max(0.0, float(media_info.duration))
     raw_speech = sort_and_clamp_ranges(speech_ranges, duration)
-    speech = merge_close_ranges(raw_speech, settings.merge_gap_seconds)
+    speech = merge_close_ranges(raw_speech, settings.merge_gap)
     manual_keep = sort_and_clamp_ranges(settings.manual_keep_ranges, duration)
     normal_speed = sort_and_clamp_ranges(union_ranges(speech, manual_keep), duration)
     if duration > 0 and not normal_speed:
-        normal_speed = [TimeRange(start=0.0, end=duration)]
+        normal_speed = [SourceRange(0.0, duration)]
 
     return {
         "schema_version": 1,
         "detector": "vad",
         "source_video": _project_relative(source_video, project_root),
         "audio_source": _project_relative(audio_source, project_root) if audio_source else None,
-        "video_duration_seconds": round(duration, 6),
-        "settings": settings.detector_settings_dict(),
+        "source_duration": round(duration, 6),
+        "settings": settings.as_dict(),
         "speech_ranges": _ranges_to_dicts(speech),
         "manual_keep_ranges": _ranges_to_dicts(manual_keep),
         "normal_speed_ranges": _ranges_to_dicts(normal_speed),
@@ -235,48 +233,47 @@ def build_vad_report(
 
 
 def load_or_create_vad_report(
-    p: ProjectPaths,
+    paths: ProjectPaths,
     *,
     source: Path,
     media_info: MediaInfo,
     settings: VadSettings,
     allow_detection: bool = True,
 ) -> dict[str, Any]:
-    report_path = p.work_dir / VAD_RANGES_FILE
+    """The cached VAD report for these settings, detecting speech again when it is stale."""
+    report_path = paths.vad_ranges_json
     if report_path.exists():
         report = read_document(report_path)
         if _report_matches(
-            report, root=p.root, source=source, media_info=media_info, settings=settings
+            report, root=paths.root, source=source, media_info=media_info, settings=settings
         ):
             return report
 
     if not allow_detection:
-        raise ValidationError(
-            "VAD ranges not found or stale. Run "
-            f"`vided trim {p.root} --detector vad` without --dry-run first."
-        )
+        hint = command_hint("trim", paths.root, "--detector", "vad")
+        raise ValidationError(f"VAD ranges not found or stale. Run {hint} without --dry-run first.")
 
-    report = create_vad_report(p, source=source, media_info=media_info, settings=settings)
+    report = create_vad_report(paths, source=source, media_info=media_info, settings=settings)
     write_json(report_path, report)
     return report
 
 
 def create_vad_report(
-    p: ProjectPaths,
+    paths: ProjectPaths,
     *,
     source: Path,
     media_info: MediaInfo,
     settings: VadSettings,
 ) -> dict[str, Any]:
     audio_source: Path | None = None
-    speech: list[TimeRange] = []
+    speech: list[SourceRange] = []
     if media_info.has_audio:
-        audio_source = p.work_dir / VAD_AUDIO_FILE
+        audio_source = paths.vad_wav
         extract_vad_audio(source, audio_source)
         speech = detect_speech_ranges(audio_source, settings)
 
     return build_vad_report(
-        project_root=p.root,
+        project_root=paths.root,
         source_video=source,
         audio_source=audio_source,
         media_info=media_info,
@@ -289,29 +286,31 @@ def activity_ranges_from_vad_report(
     report: dict[str, Any],
     *,
     duration: float,
-) -> list[TimeRange]:
+) -> list[SourceRange]:
     """Normal-speed ranges to keep; a report without speech keeps the whole source."""
     normal_speed = sort_and_clamp_ranges(
         _ranges_from_dicts(report.get("normal_speed_ranges", [])), duration
     )
     if not normal_speed and not report.get("speech_ranges"):
-        return [TimeRange(start=0.0, end=duration)]
+        return [SourceRange(0.0, duration)]
     return normal_speed
 
 
-def _ranges_to_dicts(ranges: list[TimeRange] | tuple[TimeRange, ...]) -> list[dict[str, float]]:
+def _ranges_to_dicts(
+    ranges: list[SourceRange] | tuple[SourceRange, ...],
+) -> list[dict[str, float]]:
     return [item.as_dict() for item in ranges]
 
 
-def _ranges_from_dicts(raw: Any) -> list[TimeRange]:
+def _ranges_from_dicts(raw: Any) -> list[SourceRange]:
     if not isinstance(raw, list):
         return []
-    ranges: list[TimeRange] = []
+    ranges: list[SourceRange] = []
     for item in raw:
         if not isinstance(item, dict):
             continue
         try:
-            ranges.append(TimeRange(start=float(item["start"]), end=float(item["end"])))
+            ranges.append(SourceRange(float(item["source_start"]), float(item["source_end"])))
         except (KeyError, TypeError, ValueError):
             continue
     return ranges
@@ -325,19 +324,17 @@ def _project_relative(path: Path, root: Path) -> str:
 
 
 def _report_matches(
-    report: dict[str, Any],
+    report: Any,
     *,
     root: Path,
     source: Path,
     media_info: MediaInfo,
     settings: VadSettings,
 ) -> bool:
-    if report.get("detector") != "vad":
+    if not isinstance(report, dict) or report.get("detector") != "vad":
         return False
     if report.get("source_video") != _project_relative(source, root):
         return False
-    if abs(float(report.get("video_duration_seconds", -1.0)) - float(media_info.duration)) > 0.001:
+    if abs(float(report.get("source_duration", -1.0)) - float(media_info.duration)) > 0.001:
         return False
-    if report.get("settings") != settings.detector_settings_dict():
-        return False
-    return report.get("manual_keep_ranges", []) == _ranges_to_dicts(settings.manual_keep_ranges)
+    return report.get("settings") == settings.as_dict()

@@ -11,7 +11,7 @@ from PIL import Image
 from vided.config import TrimSettings
 from vided.contact_sheet import render_contact_sheet
 from vided.ffmpeg import probe_media
-from vided.project import Project, create_project
+from vided.project import Project
 from vided.render import render_project
 from vided.trimmer import plan_trim, run_trim_plan
 
@@ -31,9 +31,9 @@ def test_realistic_fixture_compares_default_and_vad_trim(
     pytest.importorskip("onnxruntime")
 
     durations: dict[str, float] = {}
-    for detector in ("audio", "vad"):
+    for detector in ("loudness", "vad"):
         project = tmp_path / detector
-        created = create_project(realistic_short_fixture, project, copy_input=False)
+        created = Project.create(realistic_short_fixture, project, copy_input=False)
         plan = plan_trim(
             created, settings=TrimSettings(detector=detector), allow_vad_detection=True
         )
@@ -46,9 +46,9 @@ def test_realistic_fixture_compares_default_and_vad_trim(
     report = json.loads(report_path.read_text(encoding="utf-8"))
 
     assert len(report["speech_ranges"]) >= 5
-    assert 15.0 < durations["audio"] < 18.5
+    assert 15.0 < durations["loudness"] < 18.5
     assert 11.0 < durations["vad"] < 14.0
-    assert durations["vad"] < durations["audio"] - 2.0
+    assert durations["vad"] < durations["loudness"] - 2.0
 
 
 @pytest.mark.e2e
@@ -85,7 +85,6 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
     marked.replace(prepared_full_e2e_project.trimmed)
 
     with served_ui(project) as base_url:
-        assert _read_json(f"{base_url}/api/health") == {"ok": True}
         project_payload = _read_json(f"{base_url}/api/project")
         assert len(project_payload["frames"]) == len(frames)
 
@@ -93,7 +92,7 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
             assert response.status == 200
             assert response.headers["Content-Type"] == "image/jpeg"
 
-        payload = _read_json(f"{base_url}/api/redactions")
+        payload = project_payload["document"]
         payload["redactions"] = [
             {
                 "id": "e2e-redaction-early",
@@ -107,14 +106,14 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
                 "output_start": 25.0,
                 "output_end": 31.0,
                 "rect": {"x": 150, "y": 80, "w": 180, "h": 150},
-                "style": {"type": "blur", "filter": "boxblur", "luma_radius": 18},
+                "style": {"type": "blur", "strength": "medium"},
             },
             {
                 "id": "e2e-redaction-late",
                 "output_start": 55.0,
                 "output_end": 61.0,
                 "rect": {"x": 230, "y": 120, "w": 160, "h": 150},
-                "style": {"type": "blur", "filter": "boxblur", "luma_radius": 18},
+                "style": {"type": "blur", "strength": "medium"},
             },
         ]
         request = Request(
@@ -132,7 +131,7 @@ def test_full_fixture_generates_contact_sheets_with_multiple_redactions(
                 assert actual["output_end"] == pytest.approx(expected["output_end"])
                 assert actual["rect"] == expected["rect"]
 
-        redactions = _read_json(f"{base_url}/api/redactions")
+        redactions = _read_json(f"{base_url}/api/project")["document"]
         assert [redaction["id"] for redaction in redactions["redactions"]] == [
             "e2e-redaction-early",
             "e2e-redaction-middle",

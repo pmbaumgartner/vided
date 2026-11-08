@@ -29,11 +29,11 @@ vad_project="$output_dir/projects/vad-trim"
 
 cp -f "$fixture" "$input_output"
 
-uv run vided init "$fixture" --output-dir "$audio_project" --symlink --overwrite
-uv run vided trim "$audio_project" --detector audio --overwrite
+uv run vided init "$fixture" "$audio_project" --symlink --overwrite
+uv run vided trim "$audio_project" --detector loudness --overwrite
 cp -f "$audio_project/work/trimmed.mp4" "$output_dir/realistic-speech-gaps-trim-audio.mp4"
 
-uv run vided init "$fixture" --output-dir "$vad_project" --symlink --overwrite
+uv run vided init "$fixture" "$vad_project" --symlink --overwrite
 uv run vided trim "$vad_project" --detector vad --overwrite
 cp -f "$vad_project/work/trimmed.mp4" "$output_dir/realistic-speech-gaps-trim-vad.mp4"
 

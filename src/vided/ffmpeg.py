@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, overload
 
-from .errors import ExternalToolError
+from .errors import ExternalToolError, ValidationError
 
 
 @dataclass(frozen=True)
@@ -24,12 +24,13 @@ class MediaInfo:
     audio_sample_rate: int | None = None
     audio_channels: int | None = None
     file_size_bytes: int | None = None
-    format_bit_rate: int | None = None
-    video_bit_rate: int | None = None
-    audio_bit_rate: int | None = None
+    format_bitrate: int | None = None
+    video_bitrate: int | None = None
+    audio_bitrate: int | None = None
 
 
 def ensure_tool(name: str) -> str:
+    """The tool's path on PATH; run_command checks this before running anything."""
     resolved = shutil.which(name)
     if resolved is None:
         raise ExternalToolError(
@@ -47,10 +48,6 @@ def ffmpeg_base_args(*, overwrite: bool) -> list[str]:
         "-nostats",
         "-y" if overwrite else "-n",
     ]
-
-
-def ffmpeg_input_args(path: Path) -> list[str]:
-    return ["-i", str(path)]
 
 
 def ffmpeg_output_args(output: Path, *, chapters_input: int | None = None) -> list[str]:
@@ -103,7 +100,10 @@ def run_command(
     output: Literal["none", "text", "bytes"] = "none",
     dry_run: bool = False,
 ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
-    """Run an external command with predictable output and error handling."""
+    """Run an external command with predictable output and error handling.
+
+    A dry run prints the command; a real run first checks that its tool is installed.
+    """
 
     printable = " ".join(argv)
     if dry_run:
@@ -112,6 +112,7 @@ def run_command(
         print(f"[dry-run] {printable}")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
+    ensure_tool(argv[0])
     text = output != "bytes"
     capture_output = output != "none"
     try:
@@ -174,7 +175,6 @@ def _parse_int(value: object) -> int | None:
 def probe_media(path: Path) -> MediaInfo:
     """Return the basic media info this project needs."""
 
-    ensure_tool("ffprobe")
     result = run_command(
         [
             "ffprobe",
@@ -192,7 +192,7 @@ def probe_media(path: Path) -> MediaInfo:
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     if video is None:
-        raise ExternalToolError(f"No video stream found in {path}")
+        raise ValidationError(f"No video stream found in {path}")
 
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     fmt = data.get("format", {})
@@ -220,17 +220,17 @@ def probe_media(path: Path) -> MediaInfo:
         audio_sample_rate=int(audio["sample_rate"]) if audio and audio.get("sample_rate") else None,
         audio_channels=int(audio["channels"]) if audio and audio.get("channels") else None,
         file_size_bytes=_parse_int(fmt.get("size")),
-        format_bit_rate=_parse_int(fmt.get("bit_rate")),
-        video_bit_rate=_parse_int(video.get("bit_rate")),
-        audio_bit_rate=_parse_int(audio.get("bit_rate")) if audio else None,
+        format_bitrate=_parse_int(fmt.get("bit_rate")),
+        video_bitrate=_parse_int(video.get("bit_rate")),
+        audio_bitrate=_parse_int(audio.get("bit_rate")) if audio else None,
     )
 
 
 def ffmpeg_decimal(value: float) -> str:
-    """Six decimal places at most, for ffmpeg durations, seek times, and frame rates."""
+    """Six decimal places at most: seeks, durations, frame rates, and filter enable times."""
     return f"{float(value):.6f}".rstrip("0").rstrip(".") or "0"
 
 
 def ffmpeg_number(value: float) -> str:
-    """Full precision for filter arguments such as trim bounds; integers drop the point."""
+    """Full precision where rounding would move a cut: trim bounds and speed factors."""
     return str(int(value)) if float(value).is_integer() else str(value)

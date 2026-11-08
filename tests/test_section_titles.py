@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
-
-from PIL import Image
 import pytest
+from PIL import Image
 
+import vided.render as render
 from helpers import (
     basic_project_at,
     video_info,
@@ -15,13 +15,13 @@ from helpers import (
     write_sections,
 )
 from vided import cli
+from vided.documents import read_document, write_json
+from vided.encoding import OutputOptions
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, overlay_warnings, section_overlays
 from vided.project import Project
-from vided.documents import read_document, write_json
-import vided.render as render
 from vided.sections import Section, load_sections
-from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 TIMELINE = TrimTimeline((TrimSegment(0, 20),))
 
@@ -29,9 +29,7 @@ TIMELINE = TrimTimeline((TrimSegment(0, 20),))
 @pytest.fixture
 def section_project(tmp_path):
     project = basic_project_at(
-        tmp_path / "project",
-        video=video_info(width=1280, height=720),
-        trim_timeline=TIMELINE,
+        tmp_path / "project", media_info=video_info(width=1280, height=720), trim_timeline=TIMELINE
     ).root
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
     write_sections(project, [{"title": "Intro", "start": 0}, {"title": "End", "start": 18}])
@@ -53,8 +51,8 @@ def test_skip_first_section_only_for_opening_title(section_project, kind, start,
         section_project / "overlays.json",
         {
             "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(TIMELINE),
+            "times": "output",
+            "trim_id": TIMELINE.id,
             "overlays": [{"type": kind, "text": "Existing", "start": start}],
         },
     )
@@ -133,7 +131,7 @@ def test_cli_section_titles_without_sidecar(section_project, sample, source):
 def test_render_keeps_resolved_state_when_project_metadata_changes(
     section_project, monkeypatch, media_commands
 ):
-    load = render.load_sections
+    load = render.require_sections
 
     def edit_after_resolution(project):
         sections = load(project)
@@ -141,12 +139,12 @@ def test_render_keeps_resolved_state_when_project_metadata_changes(
         write_project_config(
             project.root,
             original_path=replaced,
-            video=video_info(width=640, height=360),
+            media_info=video_info(width=640, height=360),
             trim_timeline=TrimTimeline((TrimSegment(0, 1),)),
         )
         return sections
 
-    monkeypatch.setattr(render, "load_sections", edit_after_resolution)
+    monkeypatch.setattr(render, "require_sections", edit_after_resolution)
     result = render.render_project(
         Project.load(section_project), section_titles=True, source="original"
     )
@@ -170,8 +168,8 @@ def test_section_title_preview_matches_render(
             section_project / "overlays.json",
             {
                 "schema_version": 1,
-                "timeline": "output",
-                "trim_timeline": timeline_fingerprint(TIMELINE),
+                "times": "output",
+                "trim_id": TIMELINE.id,
                 "overlays": [{"type": "title", "text": "Opening", "start": 0}],
             },
         )
@@ -200,11 +198,13 @@ def test_section_title_preview_matches_render(
 def test_stale_sections_fail_before_render(section_project, media_commands, sample):
     path = section_project / "sections.json"
     document = read_document(path)
-    document["trim_timeline"] = "stale"
+    document["trim_id"] = "stale"
     write_json(path, document)
     with pytest.raises(ValidationError):
         render.render_project(
-            Project.load(section_project), section_titles=True, sample_duration=sample
+            Project.load(section_project),
+            section_titles=True,
+            options=OutputOptions(sample_duration=sample),
         )
     assert not media_commands
     assert not (section_project / "output").exists()

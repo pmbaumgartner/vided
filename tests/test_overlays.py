@@ -1,8 +1,7 @@
 from __future__ import annotations
 
-
-from PIL import Image, ImageChops, ImageStat
 import pytest
+from PIL import Image, ImageChops, ImageStat
 
 from helpers import (
     plan_with_timeline,
@@ -13,12 +12,12 @@ from helpers import (
 )
 from vided import cli, trimmer
 from vided.config import SpeedIndicatorSettings, TrimSettings
+from vided.documents import read_document, write_json
 from vided.errors import ValidationError
 from vided.overlays import Overlay, load_overlays, overlay_warnings, render_overlays
 from vided.project import Project
-from vided.documents import read_document, write_json
 from vided.transcribe import TranscriptLine, Word
-from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.trim_timeline import TrimSegment, TrimTimeline
 
 VIDEO = video_info(width=1280, height=720)
 
@@ -26,13 +25,13 @@ VIDEO = video_info(width=1280, height=720)
 @pytest.fixture
 def overlay_project(tmp_path):
     timeline = TrimTimeline((TrimSegment(0, 20),))
-    write_project_config(tmp_path, video=VIDEO, trim_timeline=timeline)
+    write_project_config(tmp_path, media_info=VIDEO, trim_timeline=timeline)
     write_json(
         tmp_path / "overlays.json",
         {
             "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(timeline),
+            "times": "output",
+            "trim_id": timeline.id,
             "overlays": [
                 {"type": "title", "text": "Universe\nNASA", "start": 0},
                 {"type": "callout", "text": "Light-years", "start": "00:00:05"},
@@ -111,7 +110,7 @@ def test_overlays_cli_warnings_and_validation(overlay_project, capsys):
     assert "NASA" in result.out
     assert "warning: overlay 1 duration is shorter" in result.err
     assert not (overlay_project / "work/overlays").exists()
-    change_document(overlay_project, trim_timeline="stale")
+    change_document(overlay_project, trim_id="stale")
     assert cli.main(command) == 1
     assert "Review the overlays against work/transcript.md" in capsys.readouterr().err
     assert not (overlay_project / "output/overlay-previews").exists()
@@ -152,9 +151,9 @@ def test_defaults_and_clipping(overlay_project):
 
 @pytest.mark.parametrize("value", ["stale", None])
 def test_stale_fingerprint(overlay_project, value):
-    current = timeline_fingerprint(TrimTimeline((TrimSegment(0, 20),)))
-    change_document(overlay_project, trim_timeline=value)
-    with pytest.raises(ValidationError, match=f'set trim_timeline to "{current}"'):
+    current = (TrimTimeline((TrimSegment(0, 20),))).id
+    change_document(overlay_project, trim_id=value)
+    with pytest.raises(ValidationError, match=f'set trim_id to "{current}"'):
         load_overlays(Project.load(overlay_project))
 
 
@@ -162,7 +161,7 @@ def test_stale_fingerprint(overlay_project, value):
     "changes,match",
     [
         ({"schema_version": True}, "schema_version"),
-        ({"timeline": "source"}, "timeline"),
+        ({"times": "source"}, "times must be"),
         ({"unknown": 1}, "unknown fields: unknown"),
         ({"overlays": None}, "must be a list"),
     ],
@@ -202,7 +201,7 @@ def test_overlay_validation(overlay_project, fields, match):
 def test_advisories_and_half_open_overlap(overlay_project):
     write_project_config(
         overlay_project,
-        video=VIDEO,
+        media_info=VIDEO,
         trim=TrimSettings(speed_indicator=SpeedIndicatorSettings(enabled=True, corner="top-left")),
         trim_timeline=TrimTimeline((TrimSegment(0, 20),)),
     )
@@ -239,10 +238,10 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project):
             TrimSegment(40, 50),
         )
     )
-    write_project_config(overlay_project, video=VIDEO, trim_timeline=timeline)
+    write_project_config(overlay_project, media_info=VIDEO, trim_timeline=timeline)
     change_document(
         overlay_project,
-        trim_timeline=timeline_fingerprint(timeline),
+        trim_id=timeline.id,
         overlays=[
             {"type": "title", "text": "Start", "start": 0, "duration": 2},
             {"type": "title", "text": "Word", "start": 2, "duration": 2},
@@ -272,7 +271,7 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project):
     assert "title overlay 4" not in warnings
 
 
-@pytest.mark.parametrize("contents", ['{"trim_timeline":"stale"}', "not json"])
+@pytest.mark.parametrize("contents", ['{"trim_id":"stale"}', "not json"])
 def test_trim_warns_without_failing(basic_project, media_commands, capsys, contents):
     root = basic_project.root
     (root / "overlays.json").write_text(contents)

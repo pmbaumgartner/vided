@@ -7,17 +7,17 @@ from urllib.request import Request, urlopen
 
 import pytest
 
+from helpers import write_transcript
 from vided import encoding, trimmer
 from vided.config import FrameSettings, TrimSettings
-from vided.ffmpeg import probe_media
-from vided.frames import generate_frames
-from vided.project import Project, create_project
-from helpers import write_transcript
-from vided.transcribe import TranscriptLine, Word
 from vided.documents import read_document
+from vided.encoding import OutputOptions
+from vided.ffmpeg import ffmpeg_decimal, probe_media
+from vided.frames import generate_frames
+from vided.project import Project
 from vided.redactions import load_redactions, resolve_redactions
 from vided.render import render_project
-from vided.trim_timeline import timeline_fingerprint
+from vided.transcribe import TranscriptLine, Word
 from vided.ui_server import ensure_ui_frames
 
 
@@ -39,16 +39,14 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
     require_tools("ffmpeg", "ffprobe")
     project = tmp_path / "demo"
     initial = trimmer.plan_trim(
-        create_project(realistic_short_fixture, project, copy_input=False),
+        Project.create(realistic_short_fixture, project, copy_input=False),
         settings=TrimSettings(detector="vad", mode="cut"),
         allow_vad_detection=True,
     )
     trimmer.run_trim_plan(initial)
-    generate_frames(
-        Project.load(project), frames=FrameSettings(interval_seconds=2, thumbnail_width=160)
-    )
+    generate_frames(Project.load(project), frames=FrameSettings(interval=2, thumbnail_width=160))
     with served_ui(project) as url:
-        view = request_json(f"{url}/api/redactions")
+        view = request_json(f"{url}/api/project")["document"]
         view["redactions"] = [
             {
                 "id": "private",
@@ -63,8 +61,8 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
         request_json(f"{url}/api/redactions", view)
     redactions = read_document(project / "redactions.json")
     item = redactions["redactions"][0]
-    assert item["source_start"] == initial.timeline.inverse_point(0.5)
-    assert item["source_end"] == initial.timeline.inverse_point(2, boundary="end")
+    assert item["source_start"] == initial.timeline.to_source(0.5)
+    assert item["source_end"] == initial.timeline.to_source(2, boundary="end")
     final = render_project(Project.load(project)).path
     assert probe_media(final).duration > 0
 
@@ -93,11 +91,11 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
     before = {path: path.read_bytes() for path in tracked}
     retrim = trimmer.plan_trim(
         Project.load(project),
-        settings=TrimSettings(detector="vad", mode="speed", silent_speed=4),
+        settings=TrimSettings(detector="vad", mode="speed", gap_speed=4),
         allow_vad_detection=True,
     )
     trimmer.run_trim_plan(retrim, dry_run=True, overwrite=True)
-    trimmer.run_trim_plan(retrim, sample_duration=1)
+    trimmer.run_trim_plan(retrim, options=OutputOptions(sample_duration=1))
     assert {path: path.read_bytes() for path in tracked} == before
     with monkeypatch.context() as patch:
 
@@ -111,25 +109,23 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
 
     capsys.readouterr()
     trimmer.run_trim_plan(retrim, overwrite=True)
-    assert "Restored" in capsys.readouterr().out
+    assert "warning: Restored" in capsys.readouterr().err
     assert (project / "redactions.json").read_bytes() == before[project / "redactions.json"]
     retrimmed = Project.load(project)
     timeline = retrimmed.require_timeline()
-    expected = timeline.project_interval(item["source_start"], item["source_end"])
+    expected = timeline.interval_to_output(item["source_start"], item["source_end"])
     assert expected is not None
     effective = resolve_redactions(load_redactions(retrimmed), timeline)[0]
     assert (effective.start, effective.end) == expected
-    assert (
-        f"Trim timeline: {timeline_fingerprint(timeline)}"
-        in (project / "work/transcript.md").read_text()
-    )
+    assert f"Trim ID: {timeline.id}" in (project / "work/transcript.md").read_text()
     ensure_ui_frames(retrimmed, retrimmed.config.frames)
     frames = read_document(project / "work/frames/frames.json")
-    assert frames["trim_timeline"] == timeline_fingerprint(timeline)
+    assert frames["trim_id"] == timeline.id
     with served_ui(project) as url:
         payload = request_json(f"{url}/api/project")
         displayed = payload["document"]["redactions"][0]
         assert (displayed["output_start"], displayed["output_end"]) == expected
     assert probe_media(render_project(Project.load(project), overwrite=True).path).duration > 0
     graph = (project / "work/filtergraph.txt").read_text()
-    assert f"between(t\\,{expected[0]:.6f}\\,{expected[1]:.6f})" in graph
+    start, end = (ffmpeg_decimal(value) for value in expected)
+    assert f"between(t\\,{start}\\,{end})" in graph

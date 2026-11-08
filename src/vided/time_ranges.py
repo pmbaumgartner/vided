@@ -18,8 +18,15 @@ class _SecondsMarker:
     """Marks a settings field whose value is parsed with parse_seconds."""
 
 
+class _SecondsPairMarker:
+    """Marks a settings field whose value is parsed with parse_seconds_pair."""
+
+
 SECONDS = _SecondsMarker()
+SECONDS_PAIR = _SecondsPairMarker()
 Seconds = Annotated[float, SECONDS]
+# A (before, after) pair: one time for both sides, "BEFORE,AFTER", or a two-item list.
+SecondsPair = Annotated[tuple[float, float], SECONDS_PAIR]
 
 
 def parse_seconds(value: object, *, allow_negative: bool = False) -> float:
@@ -49,65 +56,83 @@ def parse_seconds(value: object, *, allow_negative: bool = False) -> float:
     return seconds
 
 
+def parse_seconds_pair(value: object, *, allow_negative: bool = False) -> tuple[float, float]:
+    """One time for both sides, or two: "0.2s,0.1s" or [0.2, 0.1]."""
+    parts = value.split(",") if isinstance(value, str) else value
+    if not isinstance(parts, (list, tuple)):
+        parts = [parts]
+    if len(parts) not in (1, 2):
+        raise ValidationError("expected one time, or two separated by a comma")
+    seconds = [parse_seconds(part, allow_negative=allow_negative) for part in parts]
+    return seconds[0], seconds[-1]
+
+
 @dataclass(frozen=True)
-class TimeRange:
-    start: Seconds
-    end: Seconds
+class SourceRange:
+    """A span of source-video time."""
+
+    source_start: Seconds
+    source_end: Seconds
 
     def __post_init__(self) -> None:
-        if not isfinite(self.start) or not isfinite(self.end):
-            raise ValidationError("time range start and end must be finite")
-        if self.start < 0 or self.end < self.start:
-            raise ValidationError("time range must have non-negative start and end >= start")
+        if not isfinite(self.source_start) or not isfinite(self.source_end):
+            raise ValidationError("source range start and end must be finite")
+        if self.source_start < 0 or self.source_end < self.source_start:
+            raise ValidationError("source range needs 0 <= source_start <= source_end")
 
     @property
     def duration(self) -> float:
-        return self.end - self.start
+        return self.source_end - self.source_start
 
     def as_dict(self) -> dict[str, float]:
-        return {"start": round(self.start, 6), "end": round(self.end, 6)}
+        return {
+            "source_start": round(self.source_start, 6),
+            "source_end": round(self.source_end, 6),
+        }
 
 
 def sort_and_clamp_ranges(
-    ranges: list[TimeRange] | tuple[TimeRange, ...], duration: float
-) -> list[TimeRange]:
+    ranges: list[SourceRange] | tuple[SourceRange, ...], duration: float
+) -> list[SourceRange]:
     if duration <= 0:
         return []
 
-    clamped: list[TimeRange] = []
+    clamped: list[SourceRange] = []
     for item in ranges:
-        start = max(0.0, min(float(item.start), duration))
-        end = max(0.0, min(float(item.end), duration))
+        start = max(0.0, min(float(item.source_start), duration))
+        end = max(0.0, min(float(item.source_end), duration))
         if end > start:
-            clamped.append(TimeRange(start=start, end=end))
-    return sorted(clamped, key=lambda item: (item.start, item.end))
+            clamped.append(SourceRange(start, end))
+    return sorted(clamped, key=lambda item: (item.source_start, item.source_end))
 
 
 def merge_close_ranges(
-    ranges: list[TimeRange] | tuple[TimeRange, ...], max_gap: float
-) -> list[TimeRange]:
+    ranges: list[SourceRange] | tuple[SourceRange, ...], max_gap: float
+) -> list[SourceRange]:
     if not isfinite(max_gap) or max_gap < 0:
         raise ValidationError("max_gap must be finite and greater than or equal to 0")
 
     sorted_ranges = sorted(
-        (item for item in ranges if item.end > item.start),
-        key=lambda item: (item.start, item.end),
+        (item for item in ranges if item.source_end > item.source_start),
+        key=lambda item: (item.source_start, item.source_end),
     )
     if not sorted_ranges:
         return []
 
-    merged: list[TimeRange] = [sorted_ranges[0]]
+    merged: list[SourceRange] = [sorted_ranges[0]]
     for item in sorted_ranges[1:]:
         previous = merged[-1]
-        if item.start <= previous.end + max_gap:
-            merged[-1] = TimeRange(start=previous.start, end=max(previous.end, item.end))
+        if item.source_start <= previous.source_end + max_gap:
+            merged[-1] = SourceRange(
+                previous.source_start, max(previous.source_end, item.source_end)
+            )
         else:
             merged.append(item)
     return merged
 
 
 def union_ranges(
-    left: list[TimeRange] | tuple[TimeRange, ...],
-    right: list[TimeRange] | tuple[TimeRange, ...],
-) -> list[TimeRange]:
+    left: list[SourceRange] | tuple[SourceRange, ...],
+    right: list[SourceRange] | tuple[SourceRange, ...],
+) -> list[SourceRange]:
     return merge_close_ranges([*left, *right], 0.0)

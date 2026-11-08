@@ -9,18 +9,12 @@ import tempfile
 import re
 import unicodedata
 
-from .errors import ValidationError, already_exists
-from .ffmpeg import (
-    ensure_tool,
-    ffmpeg_base_args,
-    ffmpeg_decimal,
-    ffmpeg_input_args,
-    ffmpeg_output_args,
-    run_command,
-)
+from .config import EncodeSettings
+from .errors import PublicationError, ValidationError, already_exists
+from .ffmpeg import ffmpeg_base_args, ffmpeg_decimal, ffmpeg_output_args, run_command
 from .media_command import audio_encode_args, video_encode_args
 from .project import Project
-from .sections import load_sections
+from .sections import Section, require_sections
 
 OWNERSHIP_MANIFEST = ".vided-sections.json"
 
@@ -31,22 +25,51 @@ def section_filename(number: int, title: str) -> str:
     return f"{number:02d}-{slug}.mp4"
 
 
-def split_project(
-    project: Project, *, final_video: Path | None = None, overwrite: bool = False
-) -> list[Path]:
-    """Stage a complete owned set, then publish with rollback on rename failure."""
-    sections = load_sections(project)
-    p = project.paths
-    final = p.final if final_video is None else project.resolve(final_video)
-    source = project.require_file(final, "Final video", "render")
+def _section_command(
+    source: Path, section: Section, encoding: EncodeSettings, output: Path
+) -> list[str]:
+    return [
+        *ffmpeg_base_args(overwrite=True),
+        "-ss",
+        ffmpeg_decimal(section.start),
+        "-i",
+        str(source),
+        "-t",
+        ffmpeg_decimal(section.duration),
+        *video_encode_args(encoding),
+        *audio_encode_args(encoding, reencode=True),
+        *ffmpeg_output_args(output),
+    ]
 
-    output_dir = p.output_dir / "sections"
+
+def split_project(
+    project: Project,
+    *,
+    final_video: Path | None = None,
+    overwrite: bool = False,
+    dry_run: bool = False,
+) -> list[Path]:
+    """Stage a complete owned set, then publish with rollback on rename failure.
+
+    A dry run prints each section's ffmpeg command and writes nothing.
+    """
+    sections = require_sections(project)
+    p = project.paths
+    final = p.final if final_video is None else final_video.resolve()
+    source = project.require_file(final, "Final video", "render")
+    encoding = project.config.encoding
+
+    output_dir = p.sections_dir
     if output_dir.is_symlink():
         raise ValidationError(f"Sections output directory must not be a symlink: {output_dir}")
     outputs = [
         output_dir / section_filename(number, section.title)
         for number, section in enumerate(sections, 1)
     ]
+    if dry_run:
+        for section, output in zip(sections, outputs, strict=True):
+            run_command(_section_command(source, section, encoding, output), dry_run=True)
+        return outputs
     # Check every destination before writing any part.
     for output in outputs:
         if not overwrite and (output.exists() or output.is_symlink()):
@@ -57,10 +80,8 @@ def split_project(
     for name in set(owned) | {output.name for output in outputs} | {OWNERSHIP_MANIFEST}:
         candidate = output_dir / name
         if candidate.is_dir() and not candidate.is_symlink():
-            raise IsADirectoryError(f"Section export cannot replace a directory: {candidate}")
+            raise ValidationError(f"Section export cannot replace a directory: {candidate}")
 
-    ensure_tool("ffmpeg")
-    encoding = project.config.render
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=".sections-stage-", dir=output_dir.parent))
     try:
@@ -71,14 +92,7 @@ def split_project(
             if candidate.exists() or candidate.is_symlink():
                 candidate.unlink()
         for section, output in zip(sections, outputs, strict=True):
-            command = ffmpeg_base_args(overwrite=overwrite)
-            command.extend(["-ss", ffmpeg_decimal(section.start)])
-            command.extend(ffmpeg_input_args(source))
-            command.extend(["-t", ffmpeg_decimal(section.duration)])
-            command.extend(video_encode_args(encoding))
-            command.extend(audio_encode_args(encoding, reencode=True))
-            command.extend(ffmpeg_output_args(staging / output.name))
-            run_command(command)
+            run_command(_section_command(source, section, encoding, staging / output.name))
         staged_manifest = staging / OWNERSHIP_MANIFEST
         staged_manifest.unlink(missing_ok=True)
         staged_manifest.write_text(json.dumps([output.name for output in outputs]) + "\n")
@@ -94,7 +108,10 @@ def _load_owned_section_names(output_dir: Path) -> list[str]:
     manifest = output_dir / OWNERSHIP_MANIFEST
     if not manifest.exists() and not manifest.is_symlink():
         return []
-    owned = json.loads(manifest.read_text())
+    try:
+        owned = json.loads(manifest.read_text())
+    except ValueError as exc:
+        raise ValidationError(f"Invalid sections ownership manifest: {manifest}") from exc
     if not isinstance(owned, list) or any(
         not isinstance(name, str)
         or not name
@@ -122,7 +139,7 @@ def _publish_section_directory(staging: Path, output_dir: Path) -> None:
             try:
                 backup.rename(output_dir)
             except OSError as rollback_error:
-                raise RuntimeError(
+                raise PublicationError(
                     f"Section publication failed ({publication_error}); rollback failed "
                     f"({rollback_error}). Recover the previous sections from {backup}"
                 ) from rollback_error

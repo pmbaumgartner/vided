@@ -1,4 +1,4 @@
-"""The audio-level detector: per-frame PCM peaks, margins, and smoothing."""
+"""The loudness detector: per-frame PCM peaks, margins, and smoothing."""
 
 from __future__ import annotations
 
@@ -7,32 +7,32 @@ import math
 import sys
 from pathlib import Path
 
-from .config import TrimSettings
+from .config import LoudnessSettings
 from .errors import ValidationError
-from .ffmpeg import MediaInfo, run_command
-from .time_ranges import TimeRange
+from .ffmpeg import MediaInfo, ffmpeg_base_args, run_command
+from .time_ranges import SourceRange
 
 
 def audio_activity_ranges(
-    source: Path, media_info: MediaInfo, settings: TrimSettings
-) -> list[TimeRange]:
+    source: Path, media_info: MediaInfo, settings: LoudnessSettings
+) -> list[SourceRange]:
     """Ranges loud enough to keep; a source without audio is active throughout."""
     duration = media_info.duration
     timebase = _trim_timebase(media_info)
     levels = _read_audio_levels(source, media_info=media_info, timebase_fps=timebase)
     if not levels:
-        return [TimeRange(0.0, duration)]
+        return [SourceRange(0.0, duration)]
 
     def ticks(seconds: float) -> int:
         return int(seconds * timebase)
 
-    active = [level >= settings.audio_threshold_level for level in levels]
-    margin_start, margin_end = settings.margin_seconds
+    active = [level >= settings.level for level in levels]
+    margin_start, margin_end = settings.margin
     active = _apply_margin(active, ticks(margin_start), ticks(margin_end))
-    mincut, minclip = settings.smooth_seconds
+    mincut, minclip = settings.smooth
     active = smooth_activity(active, ticks(mincut), ticks(minclip))
 
-    ranges: list[TimeRange] = []
+    ranges: list[SourceRange] = []
     run_start: int | None = None
     for index, is_active in enumerate([*active, False]):
         if is_active and run_start is None:
@@ -41,7 +41,7 @@ def audio_activity_ranges(
             start = min(run_start / timebase, duration)
             end = duration if index == len(active) else min(index / timebase, duration)
             if end > start:
-                ranges.append(TimeRange(start, end))
+                ranges.append(SourceRange(start, end))
             run_start = None
     return ranges
 
@@ -131,10 +131,7 @@ def _read_audio_levels(source: Path, *, media_info: MediaInfo, timebase_fps: flo
 
     result = run_command(
         [
-            "ffmpeg",
-            "-hide_banner",
-            "-loglevel",
-            "error",
+            *ffmpeg_base_args(overwrite=True),
             "-i",
             str(source),
             "-map",

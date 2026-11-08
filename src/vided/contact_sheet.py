@@ -8,7 +8,7 @@ from typing import Literal
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .errors import ValidationError, already_exists
-from .ffmpeg import ensure_tool, probe_media, run_command
+from .ffmpeg import probe_media, run_command
 from .frames import build_frame_extraction_command, frame_timestamps
 from .overlays import OverlayImage, composite_overlays, load_overlays, render_overlays
 from .project import Project
@@ -21,12 +21,13 @@ REDACTION_BORDER = "#7db8ff"
 REDACTION_FILL = (125, 184, 255, 34)
 CAPTION_TEXT = "#eef1f5"
 ContactSheetSource = Literal["trimmed", "final"]
+IMAGE_FORMATS = {".jpg": "JPEG", ".jpeg": "JPEG", ".png": "PNG"}
 
 
 def render_contact_sheet(
     project: Project,
     *,
-    source: ContactSheetSource = "trimmed",
+    source: ContactSheetSource | None = None,
     final_video: Path | None = None,
     output: Path | None = None,
     overwrite: bool = False,
@@ -35,30 +36,34 @@ def render_contact_sheet(
     """Sample frames at the UI's thumbnail interval into one image.
 
     The trimmed sheet previews redactions and overlays; the final sheet shows the render.
+    `source` defaults to final when `final_video` is given, and to trimmed otherwise.
     """
     p = project.paths
+    if source is None:
+        source = "trimmed" if final_video is None else "final"
     if final_video is not None and source != "final":
-        raise ValidationError("--final-video can only be used with --source final")
+        raise ValidationError(
+            "--final-video samples a final render; it cannot be used with --source trimmed"
+        )
     if source == "trimmed":
         video = project.require_file(p.trimmed, "Trimmed video", "trim")
     else:
-        final = p.final if final_video is None else project.resolve(final_video)
+        final = p.final if final_video is None else final_video.resolve()
         video = project.require_file(final, "Final video", "render")
-    output = (
-        p.output_dir / f"contact-sheet-{source}.jpg" if output is None else project.resolve(output)
-    )
+    output = p.contact_sheet(source) if output is None else output.resolve()
+    if output.suffix.lower() not in IMAGE_FORMATS:
+        raise ValidationError(f"contact sheet output must be a .jpg, .jpeg or .png file: {output}")
     if output.exists() and not overwrite and not dry_run:
         raise already_exists("Contact sheet", output)
 
     overlays = load_overlays(project) if source == "trimmed" else []
     overlay_images = render_overlays(project, overlays, dry_run=dry_run)
 
-    ensure_tool("ffmpeg")
     frames = project.config.frames
     info = probe_media(video)
-    timestamps = frame_timestamps(info.duration, frames.interval_seconds)
+    timestamps = frame_timestamps(info.duration, frames.interval)
 
-    work_dir = p.work_dir / f"contact-sheet-{source}"
+    work_dir = p.contact_sheet_frames_dir(source)
     frame_paths = [work_dir / f"frame_{index + 1:06d}.jpg" for index in range(len(timestamps))]
 
     if not dry_run:
@@ -169,7 +174,7 @@ def compose_contact_sheet(
             sheet, (image_x, image_y), image.size, _format_seconds(timestamp), font
         )
 
-    image_format = "PNG" if output.suffix.lower() == ".png" else "JPEG"
+    image_format = IMAGE_FORMATS[output.suffix.lower()]
     if image_format == "JPEG":
         sheet.convert("RGB").save(output, format=image_format, quality=92)
     else:

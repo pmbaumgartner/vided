@@ -17,8 +17,10 @@ ffmpeg.
 - Vided is a CLI, not a Python library; do not import its modules.
 - Commands refuse to replace existing outputs without `--overwrite`. New media is validated before
   it replaces the old file, so a failed run keeps the last good output.
-- Validation errors name the bad input. Fix the input and rerun; do not edit generated media or
-  `project.json` `trim_timeline` by hand.
+- Relative paths in options such as `--output` are relative to the current directory, not the
+  project. `--dry-run` prints what a command would do without writing files.
+- Errors name the bad file or input and, when another command must run first, the exact command.
+  Fix the input and rerun; do not edit generated media or `project.json` `trim_timeline` by hand.
 - Run `uvx vided doctor` only when diagnosing missing ffmpeg/ffprobe or setup problems.
 - ffmpeg warnings such as `deprecated pixel format used` are harmless if the command prints its
   output path.
@@ -29,7 +31,7 @@ ffmpeg.
    input file.
 
    ```bash
-   uvx vided init /path/to/input.mp4 --output-dir project-dir
+   uvx vided init /path/to/input.mp4 project-dir
    ```
 
 2. Trim. Always run this step: later commands read `work/trimmed.mp4`. Pick settings from
@@ -62,25 +64,27 @@ ffmpeg.
 ## Trim Settings
 
 - `--detector vad` for speech: narration, interviews, demos, lectures.
-- `--detector audio` (default) when non-speech sound matters: music, game audio, sound effects.
-- `--mode hybrid` (default) cuts gaps under 1.5 s and plays longer gaps at 8x, muted. `cut` removes
-  all gaps, `speed` speeds up all gaps, and `keep` trims nothing. Use `keep` when the user only
-  wants redactions, overlays, or compression.
-- `--silent-speed N` changes 8x; `--no-mute-silent-audio` keeps gap audio; `--speed-indicator`
-  shows a ▶▶ 8x badge during sped-up gaps of at least 1 output second.
-- Audio detector only: `--margin` (default `0.2s`, or `BEFORE,AFTER`) pads around sound;
-  `--smooth SILENCE,SPEECH` (default `0.2s,0.1s`) bridges short silences and ignores short sounds.
-- VAD only: `--vad-threshold`, `--vad-merge-gap-seconds` (seconds), `--vad-min-speech-ms`,
-  `--vad-min-silence-ms`, `--vad-speech-pad-ms` (milliseconds).
+- `--detector loudness` (default) when non-speech sound matters: music, game audio, sound effects.
+- `--mode hybrid` (default) cuts gaps under `--long-gap` (1.5 s) and plays longer gaps at 8x,
+  muted. `cut` removes all gaps, `speed` speeds up all gaps, and `keep` trims nothing. Use `keep`
+  when the user only wants redactions, overlays, or compression.
+- `--gap-speed N` changes 8x; `--no-mute-gaps` keeps gap audio; `--speed-indicator` shows a ▶▶ 8x
+  badge during sped-up gaps of at least `--speed-indicator-min-duration` (1 s of output).
+- Loudness detector only: `--loudness-threshold` (`0.04`, `4%`, or `-28dB`); `--loudness-margin`
+  (default `0.2s`, or `BEFORE,AFTER`; negative cuts into the sound) pads around sound;
+  `--loudness-smooth SILENCE,SOUND` (default `0.2s,0.1s`) bridges short silences and ignores short
+  sounds.
+- VAD only: `--vad-threshold`, `--vad-min-speech`, `--vad-min-silence`, `--vad-speech-pad`,
+  `--vad-merge-gap`.
 
 A trim saves the flags it ran with to `project.json` `trim`; re-trims and `render --source
-original` reuse them, so pass only what changes. Dry runs and samples save nothing. Settings without
-a flag live there too: `audio_threshold` (`0.04`, `"4%"`, or `"-28dB"`), `long_silence_min_seconds`
-(`1.5`), and `vad.manual_keep_ranges` (source ranges like `{"start": 10, "end": 20}` that VAD
-keeps).
+original` reuse them, so pass only what changes. Dry runs and samples save nothing. One setting has
+no flag: `trim.vad.manual_keep_ranges` (source ranges like `{"source_start": 10, "source_end": 20}`
+that VAD keeps).
 
 Times, in flags and files, are seconds (`12.5`), a duration with a unit (`250ms`, `1.5s`), or
-`HH:MM:SS.sss`.
+`HH:MM:SS.sss`. A plain `start` is output time (in the trimmed video); source times are always
+named `source_start`/`source_end`.
 
 ## Redactions
 
@@ -107,8 +111,9 @@ denser thumbnails in the UI, use `--frame-interval 0.5`; frame options are saved
 
 Write `redactions.json` directly only when the user gives source-video times and pixel
 coordinates. Each entry needs a unique string `id`, `source_start` and `source_end` in source
-seconds, and `rect` `{x, y, w, h}` in source pixels (`project.json` `video.width`/`height`).
-Optional `style` is `{"type": "blur"}` (default) or `{"type": "solid", "color": "black"}`;
+seconds, and `rect` `{x, y, w, h}` in source pixels (`project.json` `media_info.width`/`height`).
+Optional `style` is `{"type": "blur", "strength": "medium"}` (default; `low`, `medium`, or `high`)
+or `{"type": "solid", "color": "black"}`;
 optional `buffer_pre`/`buffer_post` (seconds) override `defaults` (0.5 s in new projects).
 Unknown fields fail validation. Run `uvx vided validate project-dir` and `contact-sheet` afterward
 to verify.
@@ -133,14 +138,14 @@ Proposing sections:
   section starts at `0`, even if the first line starts later.
 - Use short titles drawn from the transcript; do not invent topics.
 
-Write `sections.json` in the project root, copying `trim_timeline` from the `Trim timeline:` line
-in `work/transcript.md`:
+Write `sections.json` in the project root, copying `trim_id` from the `Trim ID:` line in
+`work/transcript.md`:
 
 ```json
 {
   "schema_version": 1,
-  "timeline": "output",
-  "trim_timeline": "0123456789ab",
+  "times": "output",
+  "trim_id": "0123456789ab",
   "sections": [
     {"title": "Introduction", "start": 0},
     {"title": "Demo", "start": 125.4}
@@ -181,8 +186,8 @@ Otherwise propose:
 ```json
 {
   "schema_version": 1,
-  "timeline": "output",
-  "trim_timeline": "0123456789ab",
+  "times": "output",
+  "trim_id": "0123456789ab",
   "overlays": [
     {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
     {"type": "callout", "text": "Light-years", "start": 12, "corner": "bottom-left"}
@@ -209,13 +214,14 @@ each overlay with audio to check timing and adjust if needed.
 
 ## Re-trimming
 
-- Redactions are stored in source time and follow the same moments automatically. If vided prints
-  `Restored ... of footage; review with vided ui ...`, tell the user: restored footage may need new
+- Redactions are stored in source time and follow the same moments automatically. If vided warns
+  `Restored ... of previously removed footage`, tell the user: restored footage may need new
   redactions.
 - `work/transcript.md` refreshes automatically after a full trim.
 - `sections.json` and `overlays.json` become stale: commands that use them fail and trim warns,
-  naming the new `trim_timeline` value. Review their times against the refreshed transcript, then
-  update `trim_timeline`. Do not copy the new value without reviewing the times.
+  naming the new `trim_id` value. Review their times against the refreshed transcript, then
+  update `trim_id`. Do not copy the new value without reviewing the times.
+- A redaction UI page opened before a re-trim refuses to save; reload it.
 
 ## Other Options
 
@@ -225,27 +231,29 @@ Render options:
   to choose settings. It fails rather than produce a file larger than its source; add
   `--allow-larger` only if the user accepts that. `--compression-priority size` allows H.265 (less
   compatible). `--max-fps 24` (smart only) for smaller files with less smooth motion.
-- `--output PATH` writes somewhere other than `output/final.mp4`.
+- `--output PATH` writes somewhere other than `output/final.mp4` (relative to the current
+  directory).
 - `--source original` replays the saved trim, including its speed indicator, on the original
   input. Use it when `work/trimmed.mp4` was made small with `trim --compress smart`.
 - `--sample-duration 10` (also on `trim`) writes a short sample without touching the full output;
-  `--sample-output PATH` names it.
+  `--sample-start` picks where it starts (output time) and `--sample-output PATH` names it.
 - `--dry-run` prints the ffmpeg command without writing files.
 
 Audio presets: `none` (default, copy), `level` (normalize to -18 LUFS), `voice-safe` (gentle voice
-cleanup plus the same target). Preview before rendering when audio quality matters:
+cleanup plus the same target). A full render saves its preset for later renders. Preview before
+rendering when audio quality matters:
 
 ```bash
 uvx vided audio-preview project-dir --audio-preset voice-safe --overwrite
 uvx vided render project-dir --audio-preset voice-safe --overwrite
 ```
 
-The preview picks up to 15 s of the longest normal-speed stretch; pass `--start` (trimmed-video
-seconds) and `--duration` to choose one. If it reports a missing `trim_timeline`, rerun `trim`; it
-reuses the saved settings.
+The preview picks up to 15 s of the longest normal-speed stretch; pass `--sample-start` (output
+time) and `--sample-duration` to choose one. If it reports that it needs the saved trim, rerun
+`trim`; it reuses the saved settings.
 
-Shortcut: `trim --final` also copies the trimmed video to `output/final.mp4` when the user needs no
-redactions, overlays, or chapters.
+Shortcut: `trim --final` then renders `output/final.mp4` as `render` would, applying redactions and
+overlays.
 
 ## Reporting
 

@@ -2,13 +2,17 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .overlays import Overlay
+from .ffmpeg import ffmpeg_decimal
+from .overlays import FADE_SECONDS, Overlay
 from .redactions import BlurStyle, ResolvedRedaction, SolidStyle
+
+# boxblur applies its radius this many times; strength only changes the radius.
+BLUR_POWER = 3
 
 
 def _expr_between(start: float, end: float) -> str:
     # Commas inside expressions must be escaped for ffmpeg's filtergraph parser.
-    return f"between(t\\,{start:.6f}\\,{end:.6f})"
+    return f"between(t\\,{ffmpeg_decimal(start)}\\,{ffmpeg_decimal(end)})"
 
 
 def build_final_filtergraph(
@@ -31,10 +35,12 @@ def build_final_filtergraph(
     for index, overlay in enumerate(overlays):
         image_input = first_overlay_input + index
         out = output_label if index == len(overlays) - 1 else f"composite{index}"
+        fade = ffmpeg_decimal(FADE_SECONDS)
+        fade_out = ffmpeg_decimal(max(0, overlay.end - FADE_SECONDS))
         parts.append(
             f"[{image_input}:v]format=rgba,"
-            f"fade=in:st={overlay.start:.6f}:d=0.25:alpha=1,"
-            f"fade=out:st={max(0, overlay.end - 0.25):.6f}:d=0.25:alpha=1[ov{index}]"
+            f"fade=in:st={ffmpeg_decimal(overlay.start)}:d={fade}:alpha=1,"
+            f"fade=out:st={fade_out}:d={fade}:alpha=1[ov{index}]"
         )
         # End with the finite main video, including when it has no audio stream.
         parts.append(
@@ -81,17 +87,15 @@ def _build_redaction_filtergraph(
     parts.append(f"[{base_label}]format=yuv444p,split={len(blur) + 1}[base]{split_labels}")
 
     for idx, (r, style) in enumerate(blur):
-        power = style.luma_power
         # Full-resolution planes keep odd crop sizes and positions exact. ffmpeg needs
         # radius < side / 2; keep it positive so tiny crops fail rather than skip blur.
         min_side = min(r.rect.w, r.rect.h)
-        luma_radius = max(1, min(style.luma_radius, (min_side - 1) // 2))
-        chroma_radius = luma_radius
+        radius = max(1, min(style.radius, (min_side - 1) // 2))
         enable = _expr_between(r.start, r.end)
         parts.append(
             f"[r{idx}src]crop=w={r.rect.w}:h={r.rect.h}:x={r.rect.x}:y={r.rect.y},"
-            f"boxblur=luma_radius={luma_radius}:luma_power={power}:"
-            f"chroma_radius={chroma_radius}:chroma_power={power}:enable='{enable}'[r{idx}]"
+            f"boxblur=luma_radius={radius}:luma_power={BLUR_POWER}:"
+            f"chroma_radius={radius}:chroma_power={BLUR_POWER}:enable='{enable}'[r{idx}]"
         )
 
     current = "base"

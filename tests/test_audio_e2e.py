@@ -1,18 +1,17 @@
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable
 from pathlib import Path
-import shutil
 
 import pytest
 
 from helpers import write_trim_timeline
-
 from vided.audio_presets import list_audio_presets
 from vided.audio_preview import render_audio_preview
 from vided.config import TrimSettings
 from vided.ffmpeg import probe_media, run_command
-from vided.project import Project, create_project
+from vided.project import Project
 from vided.render import render_project
 from vided.trim_timeline import TrimSegment
 from vided.trimmer import plan_trim, run_trim_plan
@@ -49,7 +48,7 @@ def test_audio_presets_and_preview_smoke_with_ffmpeg(
     )
 
     project = tmp_path / "project"
-    p = create_project(source, project, copy_input=False).paths
+    p = Project.create(source, project, copy_input=False).paths
     p.trimmed.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(source, p.trimmed)
 
@@ -72,7 +71,7 @@ def test_realistic_fixture_audio_preview_and_render_all_presets(
     pytest.importorskip("onnxruntime")
 
     project = tmp_path / "fixture-audio-presets"
-    created = create_project(realistic_short_fixture, project, copy_input=False)
+    created = Project.create(realistic_short_fixture, project, copy_input=False)
     trimmed = run_trim_plan(
         plan_trim(
             created,
@@ -87,13 +86,13 @@ def test_realistic_fixture_audio_preview_and_render_all_presets(
         preview = render_audio_preview(
             Project.load(project),
             audio_preset=preset.name,
-            output=Path(f"output/audio-preview-{preset.name}.mp4"),
+            output=project / f"output/audio-preview-{preset.name}.mp4",
             overwrite=True,
         ).path
         final = render_project(
             Project.load(project),
             audio_preset=preset.name,
-            output=Path(f"output/final-{preset.name}.mp4"),
+            output=project / f"output/final-{preset.name}.mp4",
             overwrite=True,
         ).path
 

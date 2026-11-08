@@ -11,11 +11,11 @@ import time
 from typing import Any, Literal, Protocol
 
 from .config import VadSettings
-from .documents import check_fields, read_document, validate_envelope, write_json
+from .documents import check_fields, read_document, seconds_field, validate_envelope, write_json
 from .errors import ExternalToolError, ValidationError, already_exists
 from .project import Project
-from .time_ranges import TimeRange
-from .trim_timeline import TrimTimeline, timeline_fingerprint
+from .time_ranges import SourceRange
+from .trim_timeline import TrimTimeline
 from .vad import (
     VAD_CHUNK_SAMPLES,
     VAD_SAMPLE_RATE,
@@ -45,10 +45,15 @@ class AsrChunk:
     split: str
 
 
+FILE = "transcript.json"
+
+
 @dataclass
 class Word:
+    """One recognized word and the source time it starts at."""
+
     text: str
-    start: float
+    source_start: float
 
 
 @dataclass
@@ -64,10 +69,10 @@ class TranscriptLine:
 
 @dataclass(frozen=True)
 class Transcript:
-    """A parsed transcript.json: authoritative source-time lines."""
+    """A parsed transcript.json: authoritative source-time lines. Empty when missing."""
 
     lines: list[TranscriptLine]
-    source_duration: float
+    source_duration: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -79,25 +84,27 @@ class TranscriptResult:
 
 
 def plan_chunks(
-    ranges: list[TimeRange], probabilities: list[float], *, max_chunk_seconds: float
+    ranges: list[SourceRange], probabilities: list[float], *, max_chunk_seconds: float
 ) -> list[AsrChunk]:
     """Merge nearby speech, splitting oversized spans near a low-probability frame."""
-    merged: list[TimeRange] = []
+    merged: list[SourceRange] = []
     for span in ranges:
         if merged and (
-            span.start <= merged[-1].end
+            span.source_start <= merged[-1].source_end
             or (
-                span.start - merged[-1].end < 0.5
-                and span.end - merged[-1].start <= max_chunk_seconds
+                span.source_start - merged[-1].source_end < 0.5
+                and span.source_end - merged[-1].source_start <= max_chunk_seconds
             )
         ):
-            merged[-1] = TimeRange(merged[-1].start, max(span.end, merged[-1].end))
+            merged[-1] = SourceRange(
+                merged[-1].source_start, max(span.source_end, merged[-1].source_end)
+            )
         else:
             merged.append(span)
     chunks: list[AsrChunk] = []
     for span in merged:
-        start = span.start
-        while span.end - start > max_chunk_seconds:
+        start = span.source_start
+        while span.source_end - start > max_chunk_seconds:
             limit = start + max_chunk_seconds
             first = math.ceil((start + max_chunk_seconds / 2) / FRAME_SECONDS)
             last = min(len(probabilities), math.floor(limit / FRAME_SECONDS) + 1)
@@ -109,8 +116,8 @@ def plan_chunks(
                 AsrChunk(f"c{len(chunks) + 1:04d}", start, end, "pause" if pause else "hard")
             )
             start = end
-        if span.end > start:
-            chunks.append(AsrChunk(f"c{len(chunks) + 1:04d}", start, span.end, "none"))
+        if span.source_end > start:
+            chunks.append(AsrChunk(f"c{len(chunks) + 1:04d}", start, span.source_end, "none"))
     return chunks
 
 
@@ -133,11 +140,11 @@ def words_to_lines(words: list[Word], chunk: str, *, offset: int = 0) -> list[Tr
         if (
             previous is None
             or previous.text.endswith((".", "?", "!"))
-            or word.start - previous.words[-1].start > 1.0
-            or word.start - previous.source_start >= 30
+            or word.source_start - previous.words[-1].source_start > 1.0
+            or word.source_start - previous.source_start >= 30
         ):
             line_id = f"s{offset + len(lines) + 1:04d}"
-            lines.append(TranscriptLine(line_id, chunk, word.start, word.text, [word]))
+            lines.append(TranscriptLine(line_id, chunk, word.source_start, word.text, [word]))
         else:
             previous.words.append(word)
             previous.text += " " + word.text
@@ -182,14 +189,24 @@ def _timestamp(seconds: float) -> str:
     return f"{hours:02d}:{minutes:02d}:{remainder / 10:04.1f}"
 
 
+@dataclass(frozen=True)
+class OutputWord:
+    """An audible word placed on the output timeline, with the source time it came from."""
+
+    text: str
+    output_start: float
+    source_start: float
+
+
 @dataclass
-class ProjectedLine:
-    words: list[Word]
-    source_starts: list[float]
+class OutputLine:
+    """Consecutive audible words of one source line on the output timeline."""
+
+    words: list[OutputWord]
 
     @property
-    def start(self) -> float:
-        return self.words[0].start
+    def output_start(self) -> float:
+        return self.words[0].output_start
 
     @property
     def text(self) -> str:
@@ -198,17 +215,17 @@ class ProjectedLine:
 
 def parse_transcript(data: Any) -> Transcript:
     """Validate transcript.json, the authoritative source words; never derived Markdown."""
-    document = validate_envelope(data, "transcript.json", "source", _TRANSCRIPT_FIELDS)
-    duration = _number(document.get("source_duration"), "transcript.json source_duration")
+    document = validate_envelope(data, FILE, "source", _TRANSCRIPT_FIELDS)
+    duration = seconds_field(document.get("source_duration"), f"{FILE} source_duration")
     raw_lines = document.get("lines")
     if not isinstance(raw_lines, list):
-        raise ValidationError("transcript.json lines must be a list")
+        raise ValidationError(f"{FILE} lines must be a list")
     return Transcript([_parse_line(raw, i) for i, raw in enumerate(raw_lines, 1)], duration)
 
 
-def load_transcript(project: Project) -> Transcript | None:
+def load_transcript(project: Project) -> Transcript:
     path = project.paths.transcript_json
-    return parse_transcript(read_document(path)) if path.exists() else None
+    return parse_transcript(read_document(path)) if path.exists() else Transcript([])
 
 
 _TRANSCRIPT_FIELDS = {
@@ -224,14 +241,14 @@ _TRANSCRIPT_FIELDS = {
 
 
 def _parse_line(raw: Any, index: int) -> TranscriptLine:
-    context = f"transcript.json line {index}"
+    context = f"{FILE} line {index}"
     check_fields(raw, {"id", "chunk", "source_start", "text", "words"}, context)
     texts = [raw.get(name) for name in ("id", "chunk", "text")]
     words = raw.get("words")
     if not all(isinstance(text, str) for text in texts) or not isinstance(words, list):
         raise ValidationError(f"{context} needs string id, chunk and text, and a words list")
     line_id, chunk, text = texts
-    start = _number(raw.get("source_start"), f"{context} source_start")
+    start = seconds_field(raw.get("source_start"), f"{context} source_start")
     return TranscriptLine(
         line_id,
         chunk,
@@ -242,33 +259,27 @@ def _parse_line(raw: Any, index: int) -> TranscriptLine:
 
 
 def _parse_word(raw: Any, context: str) -> Word:
-    check_fields(raw, {"text", "start"}, context)
+    check_fields(raw, {"text", "source_start"}, context)
     if not isinstance(raw.get("text"), str):
         raise ValidationError(f"{context} text must be a string")
-    return Word(raw["text"], _number(raw.get("start"), f"{context} start"))
+    return Word(raw["text"], seconds_field(raw.get("source_start"), f"{context} source_start"))
 
 
-def _number(value: Any, context: str) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
-        raise ValidationError(f"{context} must be a non-negative number")
-    return float(value)
-
-
-def project_transcript(
-    lines: list[TranscriptLine], timeline: TrimTimeline | None
-) -> list[ProjectedLine]:
-    """Project audible word starts without inferring speech ends.
+def lines_to_output(lines: list[TranscriptLine], timeline: TrimTimeline | None) -> list[OutputLine]:
+    """Place audible word starts on the output timeline without inferring speech ends.
 
     Preserve source sentence/chunk boundaries and split at omitted words or cut/muted
     source intervals, even if those intervals contain no word starts. Contiguous
     audible speed changes do not split a line. Source words are never modified.
     """
-    projected: list[ProjectedLine] = []
+    projected: list[OutputLine] = []
     for source_line in lines:
-        line: ProjectedLine | None = None
+        line: OutputLine | None = None
         previous_span = None
         for word in source_line.words:
-            span = timeline.containing_source_span(word.start) if timeline is not None else None
+            span = (
+                timeline.containing_source_span(word.source_start) if timeline is not None else None
+            )
             if timeline is not None and (span is None or span.mute_audio):
                 line = None
                 continue
@@ -284,42 +295,36 @@ def project_transcript(
                     left.source_end < right.source_start
                     for left, right in zip(between, between[1:])
                 )
-            start = (
-                span.output_start + (word.start - span.source_start) / span.speed
-                if span is not None
-                else word.start
-            )
+            start = span.to_output(word.source_start) if span is not None else word.source_start
             if line is None or interrupted:
-                line = ProjectedLine([], [])
+                line = OutputLine([])
                 projected.append(line)
-            line.words.append(Word(word.text, start))
-            line.source_starts.append(word.start)
+            line.words.append(OutputWord(word.text, start, word.source_start))
             previous_span = span
     return projected
 
 
 def transcript_markdown(transcript: Transcript, *, timeline: TrimTimeline | None) -> str:
-    projected = project_transcript(transcript.lines, timeline)
+    projected = lines_to_output(transcript.lines, timeline)
     omitted = sum(len(line.words) for line in transcript.lines) - sum(
         len(line.words) for line in projected
     )
     lines: list[str] = []
-    previous: ProjectedLine | None = None
+    previous: OutputLine | None = None
     for line in projected:
         if previous is not None:
-            gap = line.source_starts[0] - previous.source_starts[-1]
+            gap = line.words[0].source_start - previous.words[-1].source_start
             if gap >= 3:
                 lines.append(f"(source gap: {gap:g} s between word starts)")
-        lines.append(f"[{_timestamp(line.start)}] {line.text}")
+        lines.append(f"[{_timestamp(line.output_start)}] {line.text}")
         previous = line
     duration = timeline.output_duration if timeline else transcript.source_duration
-    fingerprint = timeline_fingerprint(timeline) if timeline is not None else "none"
     header = [
         "# Transcript",
         "",
-        f"Timeline: {'trimmed output' if timeline is not None else 'source (no trim)'}",
+        f"Times: {'output (trimmed)' if timeline is not None else 'source (no trim)'}",
         f"Duration: {duration:.1f} s",
-        f"Trim timeline: {fingerprint}",
+        f"Trim ID: {timeline.id if timeline is not None else 'none'}",
         f"Model: {MODEL_NAME} (int8)",
         "Times are approximate (±0.2 s).",
         f"Left-out words: {omitted}",
@@ -329,24 +334,31 @@ def transcript_markdown(transcript: Transcript, *, timeline: TrimTimeline | None
 
 
 def refresh_transcript_markdown(project: Project) -> None:
-    """Re-project persisted source-time lines without loading or running ASR."""
-    transcript = load_transcript(project)
-    if transcript is None:
+    """Re-place persisted source-time lines on the output timeline without running ASR."""
+    if not project.paths.transcript_json.exists():
         return
-    markdown = transcript_markdown(transcript, timeline=project.timeline)
+    markdown = transcript_markdown(load_transcript(project), timeline=project.timeline)
     project.paths.transcript_md.write_text(markdown, encoding="utf-8")
 
 
 def transcribe_project(
-    project: Project, *, profile: TranscribeProfile = "fast", overwrite: bool = False
+    project: Project,
+    *,
+    profile: TranscribeProfile = "fast",
+    overwrite: bool = False,
+    dry_run: bool = False,
 ) -> TranscriptResult:
+    """Transcribe the original audio; a dry run prints the audio extraction and stops."""
     started = time.monotonic()
     p = project.paths
     json_path, md_path = p.transcript_json, p.transcript_md
-    if not overwrite:
+    if not overwrite and not dry_run:
         for destination in (json_path, md_path):
             if destination.exists():
                 raise already_exists("Transcript", destination)
+    if dry_run:
+        extract_vad_audio(p.original, p.transcribe_wav, dry_run=True)
+        return TranscriptResult(json_path, md_path, 0.0, 0.0)
     cap = PROFILE_CAPS[profile]
     audio = extract_vad_audio(p.original, p.transcribe_wav)
     samples = read_wav_16k_mono_float32(audio)
@@ -356,7 +368,7 @@ def transcribe_project(
     ranges = ranges_from_speech_probabilities(
         probabilities,
         sample_count=len(samples),
-        settings=VadSettings(threshold=0.5, min_silence_ms=150, speech_pad_ms=100),
+        settings=VadSettings(threshold=0.5, min_silence=0.15, speech_pad=0.1),
     )
     chunks = plan_chunks(ranges, probabilities, max_chunk_seconds=cap)
     transcript = Transcript(recognize_chunks(samples, chunks), duration)
@@ -364,7 +376,7 @@ def transcribe_project(
         json_path,
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "source_path": str(p.original.relative_to(p.root)),
             "source_duration": duration,
             "model": MODEL_NAME,

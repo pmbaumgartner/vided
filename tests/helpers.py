@@ -5,13 +5,13 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from vided.config import ProjectConfig, TrimSettings, project_config_dict
-from vided.ffmpeg import MediaInfo
-from vided.project import Project, ProjectPaths
+from vided.config import ProjectConfig, TrimSettings
 from vided.documents import write_json
-from vided.trim_timeline import TrimSegment, TrimTimeline, timeline_fingerprint
+from vided.ffmpeg import MediaInfo
 from vided.media_command import build_media_graph
+from vided.project import Project, ProjectPaths
 from vided.transcribe import TranscriptLine, Word
+from vided.trim_timeline import TrimSegment, TrimTimeline
 from vided.trimmer import TrimPlan, plan_trim
 
 
@@ -33,9 +33,9 @@ def video_info(
     audio_sample_rate: int | None = 48000,
     audio_channels: int | None = 2,
     file_size_bytes: int | None = None,
-    format_bit_rate: int | None = None,
-    video_bit_rate: int | None = None,
-    audio_bit_rate: int | None = 128_000,
+    format_bitrate: int | None = None,
+    video_bitrate: int | None = None,
+    audio_bitrate: int | None = 128_000,
 ) -> MediaInfo:
     return MediaInfo(
         width=width,
@@ -48,20 +48,20 @@ def video_info(
         audio_sample_rate=audio_sample_rate if has_audio else None,
         audio_channels=audio_channels if has_audio else None,
         file_size_bytes=file_size_bytes,
-        format_bit_rate=format_bit_rate,
-        video_bit_rate=video_bit_rate,
-        audio_bit_rate=audio_bit_rate if has_audio else None,
+        format_bitrate=format_bitrate,
+        video_bitrate=video_bitrate,
+        audio_bitrate=audio_bitrate if has_audio else None,
     )
 
 
 def project_config(**changes: Any) -> ProjectConfig:
     """The real defaults for a 10-second 1080p input/original.mp4, plus changes."""
     original = Path("input/original.mp4")
-    return replace(ProjectConfig(original_path=original, video=video_info()), **changes)
+    return replace(ProjectConfig(original_path=original, media_info=video_info()), **changes)
 
 
 def write_project_config(project: Path, **changes: Any) -> None:
-    write_json(project / "project.json", project_config_dict(project_config(**changes)))
+    write_json(project / "project.json", project_config(**changes).as_dict())
 
 
 def write_basic_project(project: Path, **changes: Any) -> Path:
@@ -128,8 +128,7 @@ def build_trim_command_for_test(
 
 def write_trim_timeline(project: Path, segments: Sequence[TrimSegment]) -> None:
     loaded = Project.load(project)
-    timeline = TrimTimeline(tuple(segments))
-    replace(loaded, config=replace(loaded.config, trim_timeline=timeline)).save()
+    loaded.with_config(trim_timeline=TrimTimeline(tuple(segments))).save()
 
 
 def write_sections(project: Path, sections: Sequence[Mapping[str, Any]]) -> None:
@@ -137,8 +136,8 @@ def write_sections(project: Path, sections: Sequence[Mapping[str, Any]]) -> None
         project / "sections.json",
         {
             "schema_version": 1,
-            "timeline": "output",
-            "trim_timeline": timeline_fingerprint(Project.load(project).require_timeline()),
+            "times": "output",
+            "trim_id": Project.load(project).require_timeline().id,
             "sections": list(sections),
         },
     )
@@ -159,7 +158,7 @@ def write_transcript(
         project / "work" / "transcript.json",
         {
             "schema_version": 1,
-            "timeline": "source",
+            "times": "source",
             "source_duration": source_duration,
             "lines": [asdict(line) for line in lines],
         },

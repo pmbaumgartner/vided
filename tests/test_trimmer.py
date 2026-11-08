@@ -9,14 +9,14 @@ import subprocess
 from pathlib import Path
 
 import pytest
-import vided.encoding as encoding
 
+import vided.encoding as encoding
 from helpers import (
     BasicProject,
-    project_config,
     build_trim_command_for_test,
     filtergraph_from,
     plan_with_timeline,
+    project_config,
     video_info,
     write_basic_project,
     write_transcript,
@@ -25,17 +25,18 @@ from helpers import (
 from vided import audio_activity, cli, retrim, transcribe, trimmer
 from vided.config import (
     EncodeSettings,
+    LoudnessSettings,
     ProjectConfig,
     SpeedIndicatorSettings,
     TrimSettings,
-    project_config_dict,
 )
+from vided.documents import read_document, write_json
+from vided.encoding import OutputOptions
 from vided.errors import ExternalToolError, ValidationError
 from vided.media_command import build_media_graph
 from vided.project import Project
-from vided.documents import read_document, write_json
-from vided.time_ranges import TimeRange
-from vided.trim_timeline import TrimTimeline, timeline_fingerprint
+from vided.time_ranges import SourceRange
+from vided.trim_timeline import TrimTimeline
 
 
 @pytest.mark.parametrize("mode", ["full", "dry-run", "sample", "failed", "no-transcript"])
@@ -89,7 +90,7 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
         trimmer.run_trim_plan(
             plan,
             dry_run=mode == "dry-run",
-            sample_duration=2.0 if mode == "sample" else None,
+            options=OutputOptions(sample_duration=2.0 if mode == "sample" else None),
         )
 
     if mode == "no-transcript":
@@ -101,8 +102,8 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     assert paths.transcript_json.read_bytes() == original_json
     if mode == "full":
         new_timeline = Project.load(project).require_timeline()
-        assert f"Trim timeline: {timeline_fingerprint(new_timeline)}" in markdown
-        assert timeline_fingerprint(new_timeline) != timeline_fingerprint(old_timeline)
+        assert f"Trim ID: {new_timeline.id}" in markdown
+        assert new_timeline.id != old_timeline.id
         assert "[00:00:03.0] Hello world." in markdown
         assert "Left-out words: 1" in markdown
         assert "Removed" not in markdown
@@ -111,17 +112,14 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
 
 
 def test_default_project_config_uses_hybrid_trim_mode() -> None:
-    cfg = project_config_dict(
-        ProjectConfig(
-            original_path=Path("input/original.mp4"),
-            video=video_info(duration=12.0),
-        )
-    )
+    cfg = ProjectConfig(
+        original_path=Path("input/original.mp4"), media_info=video_info(duration=12.0)
+    ).as_dict()
 
-    assert cfg["trim"]["detector"] == "audio"
+    assert cfg["trim"]["detector"] == "loudness"
     assert cfg["trim"]["mode"] == "hybrid"
-    assert cfg["trim"]["smooth"] == "0.2s,0.1s"
-    assert cfg["trim"]["long_silence_min_seconds"] == 1.5
+    assert cfg["trim"]["loudness"]["smooth"] == [0.2, 0.1]
+    assert cfg["trim"]["long_gap"] == 1.5
 
 
 def test_trim_timeline_persists_source_segments() -> None:
@@ -133,7 +131,7 @@ def test_trim_timeline_persists_source_segments() -> None:
         )
     )
 
-    assert project_config_dict(project_config(trim_timeline=timeline))["trim_timeline"] == {
+    assert project_config(trim_timeline=timeline).as_dict()["trim_timeline"] == {
         "segments": [
             {
                 "source_start": 0.0,
@@ -310,7 +308,9 @@ def test_run_trim_plan_requires_sample_duration_before_writes(
     before = {p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
     with pytest.raises(ValidationError, match="--sample-output requires --sample-duration"):
-        trimmer.run_trim_plan(plan, sample_output=Path("output/probe.mp4"), overwrite=True)
+        trimmer.run_trim_plan(
+            plan, overwrite=True, options=OutputOptions(sample_output=project / "output/probe.mp4")
+        )
     assert {
         p.relative_to(project): p.read_bytes() for p in project.rglob("*") if p.is_file()
     } == before
@@ -330,8 +330,7 @@ def test_trim_sample_uses_sample_output_and_skips_project_metadata(
     result = trimmer.run_trim_plan(
         plan,
         dry_run=dry_run,
-        sample_duration=5.0,
-        sample_output=Path("output/sample.mp4"),
+        options=OutputOptions(sample_duration=5.0, sample_output=project / "output/sample.mp4"),
     )
 
     assert result.path == project / "output" / "sample.mp4"
@@ -354,8 +353,7 @@ def test_ffmpeg_trim_command_overlays_speed_indicator_on_sped_segments(
         tmp_path / "project",
         trim=TrimSettings(
             mode="speed",
-            margin="0s",
-            smooth="0s,0s",
+            loudness=LoudnessSettings(margin=(0, 0), smooth=(0, 0)),
             speed_indicator=SpeedIndicatorSettings(
                 enabled=True, corner="bottom-left", theme="light"
             ),
@@ -424,7 +422,8 @@ def test_smooth_activity_stable_and_boundary_runs(active, mincut, minclip, expec
 
 def test_plan_trim_smooths_alternating_audio_levels(tmp_path, media_commands) -> None:
     project = write_basic_project(
-        tmp_path / "project", trim=TrimSettings(margin="0s", mode="speed")
+        tmp_path / "project",
+        trim=TrimSettings(mode="speed", loudness=LoudnessSettings(margin=(0, 0))),
     )
     # 100 audio samples per 30 fps frame; every other frame is loud.
     media_commands.probe(duration=1.0, fps=30.0, audio_sample_rate=3000)
@@ -447,10 +446,10 @@ def test_activity_ranges_apply_margin_and_smoothing(tmp_path, media_commands) ->
     ranges = audio_activity.audio_activity_ranges(
         source,
         media_commands.info(source),
-        TrimSettings(audio_threshold=0.04, margin="0s", smooth="0.2s"),
+        LoudnessSettings(threshold=0.04, margin=(0, 0), smooth=(0.2, 0.2)),
     )
 
-    assert ranges == [TimeRange(0.0, 0.5)]
+    assert ranges == [SourceRange(0.0, 0.5)]
 
 
 def test_no_audio_trim_keeps_whole_video(basic_project, media_commands) -> None:
@@ -478,9 +477,8 @@ def test_trim_failed_candidate_preserves_accepted_media_and_timeline(
     paths.original.write_bytes(b"o" * 10000)
     paths.trimmed.write_bytes(b"accepted")
     before = paths.project_json.read_bytes()
-    plan = plan_with_timeline(
-        project, trimmer.TrimSegment(2, 8), compress="smart" if failure == "size" else "off"
-    )
+    plan = plan_with_timeline(project, trimmer.TrimSegment(2, 8))
+    options = OutputOptions(compress="smart" if failure == "size" else "off")
     if failure == "encode":
 
         def encode(cmd, **kwargs):
@@ -502,7 +500,7 @@ def test_trim_failed_candidate_preserves_accepted_media_and_timeline(
 
         monkeypatch.setattr(encoding, "ensure_output_not_larger", reject)
     with pytest.raises((OSError, ExternalToolError, ValidationError), match="failed"):
-        trimmer.run_trim_plan(plan, overwrite=True)
+        trimmer.run_trim_plan(plan, overwrite=True, options=options)
     assert paths.trimmed.read_bytes() == b"accepted"
     assert paths.project_json.read_bytes() == before
 
@@ -556,8 +554,8 @@ def test_restored_notice_after_accepted_full_trim(
 
     assert result.path == basic_project.paths.trimmed and result.path.exists()
     captured = capsys.readouterr()
-    assert "Restored 6.00s" in captured.out
-    assert f"vided ui {project}" in captured.out
+    assert "warning: Restored 6.00s" in captured.err
+    assert f"vided ui {project}" in captured.err
     assert "derived metadata refresh failed" in captured.err
 
 
@@ -565,13 +563,12 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(tmp_pat
     project = write_basic_project(
         tmp_path / "project",
         trim=TrimSettings(
-            margin="0s",
-            smooth="0s,0s",
-            long_silence_min_seconds=3,
-            silent_speed=2,
+            loudness=LoudnessSettings(margin=(0, 0), smooth=(0, 0)),
+            long_gap=3,
+            gap_speed=2,
             speed_indicator=SpeedIndicatorSettings(enabled=True),
         ),
-        render=EncodeSettings(video_tag="hvc1"),
+        encoding=EncodeSettings(video_tag="hvc1"),
     )
     paths = Project.load(project).paths
     paths.original.write_bytes(b"o" * 10000)
@@ -579,7 +576,7 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(tmp_pat
     # for 100 s of output. Long outputs sample several windows across that output.
     media_commands.probe(duration=200, audio_sample_rate=1000)
     media_commands.audio((2, 4))
-    plan = trimmer.plan_trim(Project.load(project), compress="smart")
+    plan = trimmer.plan_trim(Project.load(project))
     protected = [
         paths.project_json,
         paths.original,
@@ -593,7 +590,7 @@ def test_smart_trim_samples_share_plan_and_prepare_badge_before_sampling(tmp_pat
     before = {path: path.read_bytes() for path in protected}
 
     # The shared ffmpeg fake fails if the badge input is not prepared before sampling.
-    trimmer.run_trim_plan(plan, sample_duration=1)
+    trimmer.run_trim_plan(plan, options=OutputOptions(compress="smart", sample_duration=1))
 
     samples = [c for c in media_commands if "compression-samples" in c[-1]]
     assert {c[c.index("-ss") + 1] for c in samples} == {"5", "45", "80"}
@@ -618,6 +615,8 @@ def test_trim_rejects_reserved_sample_before_preparation(basic_project, media_co
     before = {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
 
     with pytest.raises(ValidationError):
-        trimmer.run_trim_plan(plan, sample_duration=1, sample_output=alias, overwrite=True)
+        trimmer.run_trim_plan(
+            plan, overwrite=True, options=OutputOptions(sample_duration=1, sample_output=alias)
+        )
     assert not media_commands
     assert {p: p.read_bytes() for p in before} == before

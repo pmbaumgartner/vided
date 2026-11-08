@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 
+import vided.render as render
 from helpers import basic_project_at, write_sections
 from vided import chapters, cli
-from vided.errors import ValidationError
-from vided.project import Project
 from vided.documents import write_json
-import vided.render as render
+from vided.encoding import OutputOptions
+from vided.errors import MissingFileError
+from vided.project import Project
 from vided.sections import Section, load_sections
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
@@ -53,7 +54,7 @@ def test_format_chapters_escapes_metadata_characters(character):
 
 def test_missing_sections_fail_before_any_rendering(chapter_project, media_commands):
     (chapter_project / "sections.json").unlink()
-    with pytest.raises(ValidationError):
+    with pytest.raises(MissingFileError, match="sections.json not found"):
         render.render_project(Project.load(chapter_project), chapters=True)
     assert not media_commands
     assert not (chapter_project / "output").exists()
@@ -92,7 +93,11 @@ def test_sample_skips_chapters_even_when_sections_are_invalid(
     (chapter_project / "sections.json").write_text("not JSON", encoding="utf-8")
     media_commands.probe(duration=10)
     result = render.render_project(
-        Project.load(chapter_project), source=source, chapters=True, sample_duration=1, dry_run=True
+        Project.load(chapter_project),
+        source=source,
+        chapters=True,
+        dry_run=True,
+        options=OutputOptions(sample_duration=1),
     )
     assert result.command is not None
     assert "ffmetadata" not in result.command
@@ -124,7 +129,7 @@ def test_cli_chapters_fixture_titles_and_times(prepared_e2e_project, mode):
             project / "redactions.json",
             {
                 "schema_version": 1,
-                "timeline": "source",
+                "times": "source",
                 "redactions": [
                     {
                         "id": "r1",

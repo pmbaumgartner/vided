@@ -5,12 +5,11 @@ from pathlib import Path
 import pytest
 
 from helpers import write_project_config, write_sections
-
 from vided import cli, split
 from vided.config import EncodeSettings
+from vided.documents import read_document, write_json
 from vided.errors import ValidationError
 from vided.project import Project
-from vided.documents import read_document, write_json
 from vided.sections import load_sections
 from vided.trim_timeline import TrimSegment, TrimTimeline
 
@@ -36,8 +35,8 @@ def split_project(tmp_path):
     write_project_config(
         tmp_path,
         trim_timeline=TrimTimeline((TrimSegment(0, 20),)),
-        render=EncodeSettings(
-            video_codec="libx265", crf=23, preset="fast", video_tag="hvc1", audio_bitrate="128k"
+        encoding=EncodeSettings(
+            video_encoder="libx265", crf=23, preset="fast", video_tag="hvc1", audio_bitrate="128k"
         ),
     )
     write_sections(
@@ -56,11 +55,11 @@ def split_project(tmp_path):
 @pytest.fixture
 def commands(monkeypatch):
     captured = []
-    monkeypatch.setattr(split, "ensure_tool", lambda _: "ffmpeg")
 
-    def run(command):
+    def run(command, dry_run=False):
         captured.append(command)
-        Path(command[-1]).write_bytes(b"new video")
+        if not dry_run:
+            Path(command[-1]).write_bytes(b"new video")
 
     monkeypatch.setattr(split, "run_command", run)
     return captured
@@ -70,14 +69,16 @@ def commands(monkeypatch):
     "source_kind,overwrite",
     [("default", False), ("relative", False), ("absolute", False), ("default", True)],
 )
-def test_split_cli_commands(split_project, commands, capsys, overwrite, source_kind):
+def test_split_cli_commands(split_project, commands, capsys, monkeypatch, overwrite, source_kind):
     outputs = [split_project / "output" / "sections" / f"{i:02d}-intro.mp4" for i in (1, 2)]
     source = split_project / "output" / "final.mp4"
     args = ["split", str(split_project)] + (["--overwrite"] if overwrite else [])
     if source_kind != "default":
         source = split_project / "output" / "custom-final.mp4"
         source.touch()
-        selected = source.relative_to(split_project) if source_kind == "relative" else source
+        # Relative paths are from the current directory, not the project.
+        monkeypatch.chdir(source.parent)
+        selected = source.name if source_kind == "relative" else source
         args.extend(["--final-video", str(selected)])
     assert cli.main(args) == 0
     stdout = capsys.readouterr().out
@@ -89,7 +90,8 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite, source_k
         commands, ["0", "10.125"], ["10.125", "9.875"], strict=True
     ):
         assert command[0] == "ffmpeg"
-        assert ("-y" if overwrite else "-n") in command
+        # Sections encode into a fresh staging directory, then publish together.
+        assert "-y" in command
         assert command.index("-ss") < command.index("-i") < command.index("-t")
         for option, value in {
             "-ss": start,
@@ -110,14 +112,15 @@ def test_split_cli_commands(split_project, commands, capsys, overwrite, source_k
 
 
 @pytest.mark.parametrize("source_kind", ["default", "relative", "absolute"])
-def test_split_requires_final_video(split_project, commands, capsys, source_kind):
+def test_split_requires_final_video(split_project, commands, capsys, monkeypatch, source_kind):
     args = ["split", str(split_project)]
     source = split_project / "output" / "final.mp4"
     if source_kind == "default":
         source.unlink()
     else:
         source = split_project / "output" / "missing-final.mp4"
-        selected = source.relative_to(split_project) if source_kind == "relative" else source
+        monkeypatch.chdir(source.parent)
+        selected = source.name if source_kind == "relative" else source
         args.extend(["--final-video", str(selected)])
     assert cli.main(args) == 1
     stderr = capsys.readouterr().err
@@ -143,7 +146,7 @@ def test_split_checks_all_outputs_before_writing(split_project, commands):
 def test_split_rejects_stale_sections_before_writing(split_project, commands, capsys):
     path = split_project / "sections.json"
     document = read_document(path)
-    document["trim_timeline"] = "stale"
+    document["trim_id"] = "stale"
     write_json(path, document)
     assert cli.main(["split", str(split_project)]) == 1
     assert "Review the sections" in capsys.readouterr().err
@@ -270,7 +273,7 @@ def test_split_never_removes_directory_contents(split_project, commands, owned):
     (manual / "notes.txt").write_text("keep")
     if owned:
         write_json(directory / split.OWNERSHIP_MANIFEST, [name])
-    with pytest.raises(IsADirectoryError, match="cannot replace a directory"):
+    with pytest.raises(ValidationError, match="cannot replace a directory"):
         split.split_project(Project.load(split_project), overwrite=True)
     assert commands == []
     assert (manual / "notes.txt").read_text() == "keep"
