@@ -59,7 +59,7 @@ def make_handler(project: Project):
         def log_message(self, format: str, *args: object) -> None:
             print(f"[ui] {self.address_string()} - {format % args}")
 
-        def do_GET(self) -> None:  # noqa: N802 - required by BaseHTTPRequestHandler
+        def do_GET(self) -> None:
             route = urlparse(self.path).path
             try:
                 if route == "/" or route == "/index.html":
@@ -80,10 +80,10 @@ def make_handler(project: Project):
                     self._send_project()
                 else:
                     _error(self, 404, f"Not found: {route}")
-            except Exception as exc:  # A local server reports any failure to its own page.
+            except Exception as exc:  # noqa: BLE001 - a local server reports any failure to its own page
                 _error(self, 500, str(exc))
 
-        def do_PUT(self) -> None:  # noqa: N802
+        def do_PUT(self) -> None:
             route = urlparse(self.path).path
             if route != "/api/redactions":
                 _error(self, 404, f"Not found: {route}")
@@ -108,14 +108,17 @@ def make_handler(project: Project):
                 _error(self, 415, "Redaction writes require application/json")
                 return
             try:
-                current = Project.load(p.root)
-                previous = load_redactions(current)
-            except Exception as exc:
+                self._put_redactions()
+            except Exception as exc:  # noqa: BLE001 - a local server reports any failure to its own page
                 _error(self, 500, str(exc))
-                return
+
+        def _put_redactions(self) -> None:
+            current = Project.load(p.root)
+            previous = load_redactions(current)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                # An HTTP body, not a project file.
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))  # noqa: TID251
                 document = apply_editor_view(payload, previous, current.timeline)
             except StaleDocumentError as exc:
                 _error(self, 409, str(exc))
@@ -123,14 +126,7 @@ def make_handler(project: Project):
             except ValueError as exc:  # Includes malformed JSON and invalid documents.
                 _error(self, 400, str(exc))
                 return
-            except Exception as exc:
-                _error(self, 500, str(exc))
-                return
-            try:
-                save_redactions(current, document)
-            except Exception as exc:
-                _error(self, 500, str(exc))
-                return
+            save_redactions(current, document)
             _json_response(self, editor_view(document, current.timeline))
 
         def _send_project(self) -> None:

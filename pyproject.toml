@@ -1,6 +1,6 @@
 [project]
 name = "vided"
-version = "0.1.69"
+version = "0.1.70"
 description = "A local CLI for speeding up silence and adding rectangular blur redactions."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,6 +26,7 @@ dev = [
     "pytest-playwright>=0.7.2",
     "ruff>=0.8",
     "ty>=0.0.34",
+    "typos>=1.52.2",
 ]
 
 [build-system]
@@ -48,6 +49,52 @@ include = [
 [tool.ruff]
 line-length = 100
 src = ["src", "tests"]
+
+[tool.ruff.lint]
+preview = true
+explicit-preview-rules = true
+extend-select = [
+    "B",
+    "SIM",
+    "C4",
+    "UP",
+    "I",
+    "RUF",
+    "RET",
+    "FBT001",
+    "FBT002",
+    "PLR0913",
+    "PLR0917",
+    "PLC2701",
+    "BLE001",
+    "TRY002",
+    "T20",
+    "TID251",
+]
+ignore = ["RET504"]
+allowed-confusables = ["×"]
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["vided.config.FrameSettings", "vided.encoding.OutputOptions"]
+
+[tool.ruff.lint.pylint]
+max-args = 6
+max-positional-args = 3
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"json.load".msg = "Read project files through vided.documents so errors name the file."
+"json.loads".msg = "Read project files through vided.documents so errors name the file."
+"subprocess".msg = "Run tools through vided.ffmpeg.run_command, which checks the tool exists."
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["T20", "TID251", "FBT", "PLR0913", "PLR0917", "PLC2701"]
+"scripts/**" = ["T20", "TID251"]
+# Commands print their results, and each keyword parameter is one CLI flag.
+"src/vided/cli.py" = ["T20", "PLR0913"]
+# The `ui` command's console: the serving banner and the request log.
+"src/vided/ui_server.py" = ["T20"]
+"src/vided/documents.py" = ["TID251"]
+"src/vided/ffmpeg.py" = ["TID251"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

@@ -33,7 +33,9 @@ def test_real_fixture_transcript(tmp_path, realistic_short_fixture, require_tool
     markdown = result.markdown_path.read_text()
     output_duration = Project.load(project).require_timeline().output_duration
     times = []
-    for hours, minutes, seconds in re.findall(r"^\[(\d+):(\d+):(\d+\.\d)\]", markdown, re.M):
+    for hours, minutes, seconds in re.findall(
+        r"^\[(\d+):(\d+):(\d+\.\d)\]", markdown, re.MULTILINE
+    ):
         times.append(int(hours) * 3600 + int(minutes) * 60 + float(seconds))
     assert times and times == sorted(times)
     assert all(0 <= timestamp <= output_duration + 0.05 for timestamp in times)

@@ -81,7 +81,7 @@ def test_load_rejects_invalid_settings(tmp_path, keys, value) -> None:
     section[keys[-1]] = value
     path.write_text(json.dumps(config))
 
-    with pytest.raises(ValidationError, match="project.json"):
+    with pytest.raises(ValidationError, match=r"project\.json"):
         Project.load(project)
 
 

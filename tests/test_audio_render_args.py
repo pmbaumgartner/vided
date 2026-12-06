@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import vided.render as render
 from helpers import filtergraph_from, write_trim_timeline
+from vided import render
 from vided.documents import write_json
 from vided.encoding import OutputOptions
 from vided.project import Project

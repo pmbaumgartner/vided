@@ -83,8 +83,9 @@ no flag: `trim.vad.manual_keep_ranges` (source ranges like `{"source_start": 10,
 that VAD keeps).
 
 Times, in flags and files, are seconds (`12.5`), a duration with a unit (`250ms`, `1.5s`), or
-`HH:MM:SS.sss`. A plain `start` is output time (in the trimmed video); source times are always
-named `source_start`/`source_end`.
+`HH:MM:SS.sss`. Project files use source times (in the original recording), named
+`source_start`/`source_end`, so they survive re-trims. Flags such as `--sample-start` use output
+time (in the trimmed video).
 
 ## Redactions
 
@@ -126,36 +127,36 @@ Transcribe after trimming:
 uvx --from 'vided[transcribe]' vided transcribe project-dir
 ```
 
-The first run downloads a model; audio stays local. Read `work/transcript.md` (output times), not
-`work/transcript.json` (source times). Times are approximate (±0.2 s) and have no word end times.
+The first run downloads a model; audio stays local. Read `work/transcript.md`, not
+`work/transcript.json`. Each line reads `[source HH:MM:SS.s | output HH:MM:SS.s] text`: write the
+source time into project files; the output time is where the line plays in `work/trimmed.mp4`.
+Times are approximate (±0.2 s) and have no word end times.
 `--profile low-memory` uses less memory; `--overwrite` transcribes again.
 
 Proposing sections:
 
 - Under 10 minutes: propose sections only when chapters or split files are requested.
 - 10–30 minutes: propose 3–10 topic sections.
-- Start each section at a transcript line timestamp, preferably a line after a pause. The first
-  section starts at `0`, even if the first line starts later.
+- Start each section at a transcript line's source time, preferably a line after a pause. The
+  first section starts at `0`, even if the first line starts later.
 - Use short titles drawn from the transcript; do not invent topics.
 
-Write `sections.json` in the project root, copying `trim_id` from the `Trim ID:` line in
-`work/transcript.md`:
+Write `sections.json` in the project root:
 
 ```json
 {
   "schema_version": 1,
-  "times": "output",
-  "trim_id": "0123456789ab",
+  "times": "source",
   "sections": [
-    {"title": "Introduction", "start": 0},
-    {"title": "Demo", "start": 125.4}
+    {"title": "Introduction", "source_start": 0},
+    {"title": "Demo", "source_start": 125.4}
   ]
 }
 ```
 
-Entries contain only `title` and `start` (output time), in increasing order.
-Validate with `uvx vided sections project-dir` (or `--format youtube`), fix errors, and present the
-sections for approval. Then, as requested:
+Entries contain only `title` and `source_start`, in increasing order. Validate with
+`uvx vided sections project-dir` (or `--format youtube`); its table shows where each section falls
+in the trimmed video. Fix errors and present the sections for approval. Then, as requested:
 
 ```bash
 uvx vided render project-dir --chapters --overwrite        # embed MP4 chapters
@@ -177,26 +178,26 @@ Otherwise propose:
 - A few callouts for what the outline lacks: names or roles, defined terms, numbers, keyboard
   shortcuts, URLs. Use 2–6 words, not sentences. Avoid the corner of a section banner showing at
   the same time.
-- Transcript line starts locate passages, not exact phrases. For a quoted phrase, start the
-  overlay when the phrase is spoken (listen to `work/trimmed.mp4`) and choose its duration from
-  the narration so it stays up through the phrase.
+- Transcript line starts locate passages, not exact phrases. For a quoted phrase, find when it
+  is spoken in `work/trimmed.mp4` and add its offset from the line's output time to the line's
+  source time (within a normal-speed line both advance together). Choose the duration, in seconds
+  of the final video, from the narration so it stays up through the phrase.
 
 `overlays.json` uses the sections envelope with an `overlays` list:
 
 ```json
 {
   "schema_version": 1,
-  "times": "output",
-  "trim_id": "0123456789ab",
+  "times": "source",
   "overlays": [
-    {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
-    {"type": "callout", "text": "Light-years", "start": 12, "corner": "bottom-left"}
+    {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "source_start": 0, "duration": 3, "background": "dim"},
+    {"type": "callout", "text": "Light-years", "source_start": 12, "corner": "bottom-left"}
   ]
 }
 ```
 
-Fields: `type` (`title` or `callout`), `text`, and `start` are required. Optional: `subtitle`;
-`duration` (default 3 s titles, 4 s callouts); `theme` `dark` (default) or `light`; titles only,
+Fields: `type` (`title` or `callout`), `text`, and `source_start` are required. Optional:
+`subtitle`; `duration` (output seconds; default 3 s titles, 4 s callouts); `theme` `dark` (default) or `light`; titles only,
 `background` `solid` (default) or `dim`; callouts only, `corner` (default `bottom-left`). Unknown
 fields fail validation. Overlays cover video; they do not add time.
 
@@ -218,9 +219,10 @@ each overlay with audio to check timing and adjust if needed.
   `Restored ... of previously removed footage`, tell the user: restored footage may need new
   redactions.
 - `work/transcript.md` refreshes automatically after a full trim.
-- `sections.json` and `overlays.json` become stale: commands that use them fail and trim warns,
-  naming the new `trim_id` value. Review their times against the refreshed transcript, then
-  update `trim_id`. Do not copy the new value without reviewing the times.
+- `sections.json` and `overlays.json` are in source time and follow their moments too. A start in
+  removed footage moves to the next kept moment; a section or overlay whose footage is removed
+  entirely is skipped with a warning. Re-run `vided overlays --section-titles --preview` to
+  recheck placement.
 - A redaction UI page opened before a re-trim refuses to save; reload it.
 
 ## Other Options

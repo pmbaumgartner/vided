@@ -13,6 +13,12 @@ repos:
         language: system
         types_or: [python, pyi]
         stages: [pre-commit]
+      - id: typos
+        name: Typos
+        entry: uv run --no-sync typos --force-exclude
+        language: system
+        types: [text]
+        stages: [pre-commit]
       - id: require-zerover-bump
         name: Require zerover version bump
         entry: uv run --no-sync python scripts/check_release_bump.py

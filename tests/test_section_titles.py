@@ -7,17 +7,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-import vided.render as render
 from helpers import (
     basic_project_at,
     video_info,
     write_project_config,
     write_sections,
 )
-from vided import cli
-from vided.documents import read_document, write_json
-from vided.encoding import OutputOptions
-from vided.errors import ValidationError
+from vided import cli, render
+from vided.documents import write_json
 from vided.overlays import Overlay, load_overlays, overlay_warnings, section_overlays
 from vided.project import Project
 from vided.sections import Section, load_sections
@@ -32,7 +29,9 @@ def section_project(tmp_path):
         tmp_path / "project", media_info=video_info(width=1280, height=720), trim_timeline=TIMELINE
     ).root
     (project / "work/trimmed.mp4").write_bytes(b"trimmed")
-    write_sections(project, [{"title": "Intro", "start": 0}, {"title": "End", "start": 18}])
+    write_sections(
+        project, [{"title": "Intro", "source_start": 0}, {"title": "End", "source_start": 18}]
+    )
     return project
 
 
@@ -51,9 +50,8 @@ def test_skip_first_section_only_for_opening_title(section_project, kind, start,
         section_project / "overlays.json",
         {
             "schema_version": 1,
-            "times": "output",
-            "trim_id": TIMELINE.id,
-            "overlays": [{"type": kind, "text": "Existing", "start": start}],
+            "times": "source",
+            "overlays": [{"type": kind, "text": "Existing", "source_start": start}],
         },
     )
     project = Project.load(section_project)
@@ -168,9 +166,8 @@ def test_section_title_preview_matches_render(
             section_project / "overlays.json",
             {
                 "schema_version": 1,
-                "times": "output",
-                "trim_id": TIMELINE.id,
-                "overlays": [{"type": "title", "text": "Opening", "start": 0}],
+                "times": "source",
+                "overlays": [{"type": "title", "text": "Opening", "source_start": 0}],
             },
         )
     media_commands.probe(width=1280, height=720)
@@ -192,20 +189,3 @@ def test_section_title_preview_matches_render(
     preview_assets = [path.read_bytes() for path in pngs]
     assert cli.main(["render", str(section_project), "--section-titles"]) == 0
     assert [path.read_bytes() for path in pngs] == preview_assets
-
-
-@pytest.mark.parametrize("sample", [None, 5])
-def test_stale_sections_fail_before_render(section_project, media_commands, sample):
-    path = section_project / "sections.json"
-    document = read_document(path)
-    document["trim_id"] = "stale"
-    write_json(path, document)
-    with pytest.raises(ValidationError):
-        render.render_project(
-            Project.load(section_project),
-            section_titles=True,
-            options=OutputOptions(sample_duration=sample),
-        )
-    assert not media_commands
-    assert not (section_project / "output").exists()
-    assert not (section_project / "work/overlays").exists()

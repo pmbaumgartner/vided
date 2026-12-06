@@ -10,7 +10,6 @@ from pathlib import Path
 
 import pytest
 
-import vided.encoding as encoding
 from helpers import (
     BasicProject,
     build_trim_command_for_test,
@@ -22,7 +21,7 @@ from helpers import (
     write_transcript,
     write_trim_timeline,
 )
-from vided import audio_activity, cli, retrim, transcribe, trimmer
+from vided import audio_activity, cli, encoding, retrim, transcribe, trimmer
 from vided.config import (
     EncodeSettings,
     LoudnessSettings,
@@ -101,10 +100,7 @@ def test_run_trim_plan_refreshes_transcript_only_after_full_render(
     markdown = paths.transcript_md.read_text(encoding="utf-8")
     assert paths.transcript_json.read_bytes() == original_json
     if mode == "full":
-        new_timeline = Project.load(project).require_timeline()
-        assert f"Trim ID: {new_timeline.id}" in markdown
-        assert new_timeline.id != old_timeline.id
-        assert "[00:00:03.0] Hello world." in markdown
+        assert "[source 00:00:05.0 | output 00:00:03.0] Hello world." in markdown
         assert "Left-out words: 1" in markdown
         assert "Removed" not in markdown
     else:

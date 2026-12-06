@@ -131,7 +131,7 @@ def test_render_contact_sheet_requires_trimmed_video_by_default(
 ) -> None:
     project = basic_project.root
 
-    with pytest.raises(FileNotFoundError, match="Run `vided trim .*` first"):
+    with pytest.raises(FileNotFoundError, match=r"Run `vided trim .*` first"):
         render_contact_sheet(Project.load(project))
 
 
@@ -211,13 +211,12 @@ def test_contact_sheet_composites_active_overlays_only_on_trimmed_source(
         p.root / "overlays.json",
         {
             "schema_version": 1,
-            "times": "output",
-            "trim_id": timeline.id,
+            "times": "source",
             "overlays": [
                 {
                     "type": "title",
                     "text": "NASA",
-                    "start": 0.5,
+                    "source_start": 0.5,
                     "duration": 1,
                     "background": "solid",
                     "theme": "light",

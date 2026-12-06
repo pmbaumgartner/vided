@@ -1,15 +1,16 @@
-"""Cut the redacted final video into validated output-timeline sections."""
+"""Cut the redacted final video into its sections, placed on the current trim."""
 
 from __future__ import annotations
 
 import json
-from pathlib import Path
+import re
 import shutil
 import tempfile
-import re
 import unicodedata
+from pathlib import Path
 
 from .config import EncodeSettings
+from .documents import read_document
 from .errors import PublicationError, ValidationError, already_exists
 from .ffmpeg import ffmpeg_base_args, ffmpeg_decimal, ffmpeg_output_args, run_command
 from .media_command import audio_encode_args, video_encode_args
@@ -26,7 +27,7 @@ def section_filename(number: int, title: str) -> str:
 
 
 def _section_command(
-    source: Path, section: Section, encoding: EncodeSettings, output: Path
+    source: Path, section: Section, *, encoding: EncodeSettings, output: Path
 ) -> list[str]:
     return [
         *ffmpeg_base_args(overwrite=True),
@@ -68,7 +69,9 @@ def split_project(
     ]
     if dry_run:
         for section, output in zip(sections, outputs, strict=True):
-            run_command(_section_command(source, section, encoding, output), dry_run=True)
+            run_command(
+                _section_command(source, section, encoding=encoding, output=output), dry_run=True
+            )
         return outputs
     # Check every destination before writing any part.
     for output in outputs:
@@ -92,7 +95,9 @@ def split_project(
             if candidate.exists() or candidate.is_symlink():
                 candidate.unlink()
         for section, output in zip(sections, outputs, strict=True):
-            run_command(_section_command(source, section, encoding, staging / output.name))
+            run_command(
+                _section_command(source, section, encoding=encoding, output=staging / output.name)
+            )
         staged_manifest = staging / OWNERSHIP_MANIFEST
         staged_manifest.unlink(missing_ok=True)
         staged_manifest.write_text(json.dumps([output.name for output in outputs]) + "\n")
@@ -108,10 +113,7 @@ def _load_owned_section_names(output_dir: Path) -> list[str]:
     manifest = output_dir / OWNERSHIP_MANIFEST
     if not manifest.exists() and not manifest.is_symlink():
         return []
-    try:
-        owned = json.loads(manifest.read_text())
-    except ValueError as exc:
-        raise ValidationError(f"Invalid sections ownership manifest: {manifest}") from exc
+    owned = read_document(manifest)
     if not isinstance(owned, list) or any(
         not isinstance(name, str)
         or not name

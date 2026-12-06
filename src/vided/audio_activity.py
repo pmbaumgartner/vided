@@ -95,7 +95,7 @@ def pcm_audio_levels(
 
     while total_frames - frame_start >= needed_frames:
         size_with_error = exact_size + accumulated_error
-        current_size = max(1, int(math.floor(size_with_error + 0.5)))
+        current_size = max(1, math.floor(size_with_error + 0.5))
         accumulated_error = size_with_error - current_size
 
         frame_end = min(total_frames, frame_start + current_size)

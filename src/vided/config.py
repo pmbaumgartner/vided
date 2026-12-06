@@ -12,8 +12,15 @@ from .audio_presets import AudioPresetName
 from .documents import check_fields
 from .errors import ValidationError
 from .ffmpeg import MediaInfo
-from .time_ranges import SECONDS, SECONDS_PAIR, Seconds, SecondsPair, SourceRange
-from .time_ranges import parse_seconds, parse_seconds_pair
+from .time_ranges import (
+    SECONDS,
+    SECONDS_PAIR,
+    Seconds,
+    SecondsPair,
+    SourceRange,
+    parse_seconds,
+    parse_seconds_pair,
+)
 from .trim_timeline import TrimTimeline
 
 Detector = Literal["loudness", "vad"]

@@ -111,7 +111,14 @@ def build_media_graph(
         badge_input = len(inputs)
         if spec.speed_badge is not None:
             inputs.append(_looped(spec.speed_badge.path))
-        chains.append(_trim_graph(spec.timeline, audio is not None, spec.speed_badge, badge_input))
+        chains.append(
+            _trim_graph(
+                spec.timeline,
+                has_audio=audio is not None,
+                badge=spec.speed_badge,
+                badge_input=badge_input,
+            )
+        )
         video, audio = "trimv", "trima" if audio is not None else None
     if spec.redactions or spec.overlays:
         first_overlay_input = len(inputs)
@@ -154,7 +161,7 @@ def _looped(image: Path) -> tuple[str, ...]:
 
 
 def _trim_graph(
-    timeline: TrimTimeline, has_audio: bool, badge: SpeedBadge | None, badge_input: int
+    timeline: TrimTimeline, *, has_audio: bool, badge: SpeedBadge | None, badge_input: int
 ) -> str:
     """Cut and retime each retained segment, then concatenate them as [trimv] and [trima]."""
     parts: list[str] = []

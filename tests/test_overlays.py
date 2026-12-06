@@ -4,13 +4,12 @@ import pytest
 from PIL import Image, ImageChops, ImageStat
 
 from helpers import (
-    plan_with_timeline,
     video_info,
     word_lines,
     write_project_config,
     write_transcript,
 )
-from vided import cli, trimmer
+from vided import cli
 from vided.config import SpeedIndicatorSettings, TrimSettings
 from vided.documents import read_document, write_json
 from vided.errors import ValidationError
@@ -30,11 +29,10 @@ def overlay_project(tmp_path):
         tmp_path / "overlays.json",
         {
             "schema_version": 1,
-            "times": "output",
-            "trim_id": timeline.id,
+            "times": "source",
             "overlays": [
-                {"type": "title", "text": "Universe\nNASA", "start": 0},
-                {"type": "callout", "text": "Light-years", "start": "00:00:05"},
+                {"type": "title", "text": "Universe\nNASA", "source_start": 0},
+                {"type": "callout", "text": "Light-years", "source_start": "00:00:05"},
             ],
         },
     )
@@ -102,7 +100,7 @@ def test_overlays_cli_preview_and_overwrite(overlay_project, media_commands, cap
 def test_overlays_cli_warnings_and_validation(overlay_project, capsys):
     change_document(
         overlay_project,
-        overlays=[{"type": "title", "text": "NASA", "start": 0, "duration": 0.5}],
+        overlays=[{"type": "title", "text": "NASA", "source_start": 0, "duration": 0.5}],
     )
     command = ["overlays", str(overlay_project)]
     assert cli.main(command) == 0
@@ -110,17 +108,13 @@ def test_overlays_cli_warnings_and_validation(overlay_project, capsys):
     assert "NASA" in result.out
     assert "warning: overlay 1 duration is shorter" in result.err
     assert not (overlay_project / "work/overlays").exists()
-    change_document(overlay_project, trim_id="stale")
-    assert cli.main(command) == 1
-    assert "Review the overlays against work/transcript.md" in capsys.readouterr().err
-    assert not (overlay_project / "output/overlay-previews").exists()
 
 
 def test_load_rejects_unfittable_overlay(overlay_project):
     change_document(
-        overlay_project, overlays=[{"type": "title", "text": "Overflow" * 1000, "start": 0}]
+        overlay_project, overlays=[{"type": "title", "text": "Overflow" * 1000, "source_start": 0}]
     )
-    with pytest.raises(ValidationError, match="overlay 1.*does not fit"):
+    with pytest.raises(ValidationError, match=r"overlay 1.*does not fit"):
         load_overlays(Project.load(overlay_project))
     assert not (overlay_project / "work/overlays").exists()
 
@@ -137,7 +131,7 @@ def test_defaults_and_clipping(overlay_project):
                 "type": "title",
                 "text": "End",
                 "subtitle": "NASA",
-                "start": 18,
+                "source_start": 18,
                 "duration": 8,
                 "theme": "light",
                 "background": "dim",
@@ -149,19 +143,31 @@ def test_defaults_and_clipping(overlay_project):
     ]
 
 
-@pytest.mark.parametrize("value", ["stale", None])
-def test_stale_fingerprint(overlay_project, value):
-    current = (TrimTimeline((TrimSegment(0, 20),))).id
-    change_document(overlay_project, trim_id=value)
-    with pytest.raises(ValidationError, match=f'set trim_id to "{current}"'):
-        load_overlays(Project.load(overlay_project))
+def test_overlays_follow_source_time_on_the_trim(overlay_project, capsys):
+    timeline = TrimTimeline((TrimSegment(2, 6), TrimSegment(10, 20, speed=2)))
+    write_project_config(overlay_project, media_info=VIDEO, trim_timeline=timeline)
+    change_document(
+        overlay_project,
+        overlays=[
+            {"type": "callout", "text": "Kept", "source_start": 12, "duration": 2},
+            {"type": "callout", "text": "Cut", "source_start": 7},
+            {"type": "callout", "text": "Late", "source_start": 25},
+        ],
+    )
+    # Starts project through the trim (a removed start shows at the next kept moment);
+    # durations stay in output seconds, even over sped-up footage.
+    assert load_overlays(Project.load(overlay_project)) == [
+        Overlay("callout", "Kept", 5, 7, corner="bottom-left"),
+        Overlay("callout", "Cut", 4, 8, corner="bottom-left"),
+    ]
+    assert "overlay 3 starts after the last kept moment" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
     "changes,match",
     [
         ({"schema_version": True}, "schema_version"),
-        ({"times": "source"}, "times must be"),
+        ({"times": "output"}, "times must be"),
         ({"unknown": 1}, "unknown fields: unknown"),
         ({"overlays": None}, "must be a list"),
     ],
@@ -178,7 +184,6 @@ def test_document_validation(overlay_project, changes, match):
         ({"type": "unknown"}, "type"),
         ({"text": " \n"}, "non-empty"),
         ({"subtitle": 3}, "subtitle"),
-        ({"start": 20}, "less than"),
         ({"duration": 0}, "positive"),
         ({"duration": -1}, "non-negative"),
         ({"duration": float("nan")}, "finite"),
@@ -192,7 +197,7 @@ def test_document_validation(overlay_project, changes, match):
 )
 def test_overlay_validation(overlay_project, fields, match):
     change_document(
-        overlay_project, overlays=[{"type": "title", "text": "NASA", "start": 0, **fields}]
+        overlay_project, overlays=[{"type": "title", "text": "NASA", "source_start": 0, **fields}]
     )
     with pytest.raises(ValidationError, match=match):
         load_overlays(Project.load(overlay_project))
@@ -211,13 +216,13 @@ def test_advisories_and_half_open_overlap(overlay_project):
             {
                 "type": "callout",
                 "text": "Too many words to read here",
-                "start": 0,
+                "source_start": 0,
                 "duration": 1,
                 "corner": "top-left",
             },
-            {"type": "callout", "text": "NASA", "start": 0.5, "corner": "top-left"},
-            {"type": "callout", "text": "NASA", "start": 4.5, "corner": "top-left"},
-            {"type": "callout", "text": "NASA", "start": 0},
+            {"type": "callout", "text": "NASA", "source_start": 0.5, "corner": "top-left"},
+            {"type": "callout", "text": "NASA", "source_start": 4.5, "corner": "top-left"},
+            {"type": "callout", "text": "NASA", "source_start": 0},
         ],
     )
     project = Project.load(overlay_project)
@@ -241,12 +246,11 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project):
     write_project_config(overlay_project, media_info=VIDEO, trim_timeline=timeline)
     change_document(
         overlay_project,
-        trim_id=timeline.id,
         overlays=[
-            {"type": "title", "text": "Start", "start": 0, "duration": 2},
-            {"type": "title", "text": "Word", "start": 2, "duration": 2},
-            {"type": "title", "text": "Muted", "start": 5, "duration": 3},
-            {"type": "title", "text": "End", "start": 15, "duration": 3},
+            {"type": "title", "text": "Start", "source_start": 10, "duration": 2},
+            {"type": "title", "text": "Word", "source_start": 14, "duration": 2},
+            {"type": "title", "text": "Muted", "source_start": 20, "duration": 3},
+            {"type": "title", "text": "End", "source_start": 40, "duration": 3},
         ],
     )
     write_transcript(
@@ -269,11 +273,3 @@ def test_speech_warning_projects_audible_word_and_line_starts(overlay_project):
     assert "title overlay 3" not in warnings
     # Source 43 projects to 18, exactly the excluded title endpoint.
     assert "title overlay 4" not in warnings
-
-
-@pytest.mark.parametrize("contents", ['{"trim_id":"stale"}', "not json"])
-def test_trim_warns_without_failing(basic_project, media_commands, capsys, contents):
-    root = basic_project.root
-    (root / "overlays.json").write_text(contents)
-    trimmer.run_trim_plan(plan_with_timeline(root, TrimSegment(0, 20)))
-    assert "overlays.json" in capsys.readouterr().err

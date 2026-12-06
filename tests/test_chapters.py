@@ -6,9 +6,8 @@ from pathlib import Path
 
 import pytest
 
-import vided.render as render
 from helpers import basic_project_at, write_sections
-from vided import chapters, cli
+from vided import chapters, cli, render
 from vided.documents import write_json
 from vided.encoding import OutputOptions
 from vided.errors import MissingFileError
@@ -21,8 +20,8 @@ def _write_sections(project: Path) -> None:
     write_sections(
         project,
         [
-            {"title": "Intro = setup; #1 \\ path", "start": 0},
-            {"title": "Ending", "start": 3.17},
+            {"title": "Intro = setup; #1 \\ path", "source_start": 0},
+            {"title": "Ending", "source_start": 3.17},
         ],
     )
 
@@ -54,7 +53,7 @@ def test_format_chapters_escapes_metadata_characters(character):
 
 def test_missing_sections_fail_before_any_rendering(chapter_project, media_commands):
     (chapter_project / "sections.json").unlink()
-    with pytest.raises(MissingFileError, match="sections.json not found"):
+    with pytest.raises(MissingFileError, match=r"sections\.json not found"):
         render.render_project(Project.load(chapter_project), chapters=True)
     assert not media_commands
     assert not (chapter_project / "output").exists()

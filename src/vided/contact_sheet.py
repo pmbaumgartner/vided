@@ -103,7 +103,7 @@ def render_contact_sheet(
     return output
 
 
-def compose_contact_sheet(
+def compose_contact_sheet(  # noqa: PLR0913 - keyword-only
     frame_paths: list[Path],
     *,
     timestamps: list[float],
@@ -171,7 +171,11 @@ def compose_contact_sheet(
                 image_size=display_image.size,
             )
         _draw_timestamp_chip(
-            sheet, (image_x, image_y), image.size, _format_seconds(timestamp), font
+            sheet,
+            image_origin=(image_x, image_y),
+            image_size=image.size,
+            label=_format_seconds(timestamp),
+            font=font,
         )
 
     image_format = IMAGE_FORMATS[output.suffix.lower()]
@@ -298,11 +302,12 @@ def _load_images(paths: list[Path]) -> list[Image.Image]:
 
 def _timestamp_font_size(tile_width: int, tile_height: int) -> int:
     short_edge = max(1, min(tile_width, tile_height))
-    return max(12, min(34, int(round(short_edge * 0.052))))
+    return max(12, min(34, round(short_edge * 0.052)))
 
 
 def _draw_timestamp_chip(
     sheet: Image.Image,
+    *,
     image_origin: tuple[int, int],
     image_size: tuple[int, int],
     label: str,
@@ -318,7 +323,7 @@ def _draw_timestamp_chip(
 def _format_seconds(seconds: float) -> str:
     seconds = max(0.0, seconds)
     whole = int(seconds)
-    tenths = int(round((seconds - whole) * 10))
+    tenths = round((seconds - whole) * 10)
     if tenths == 10:
         whole += 1
         tenths = 0

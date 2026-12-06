@@ -192,7 +192,7 @@ class MediaTarget:
     compression_samples_dir: Path
 
 
-def media_target(
+def media_target(  # noqa: PLR0913 - keyword-only
     paths: ProjectPaths,
     output: Path,
     *,

@@ -29,7 +29,7 @@ from .speed_indicator import plan_speed_badge
 RenderSource = Literal["trimmed", "original"]
 
 
-def render_project(
+def render_project(  # noqa: PLR0913 - keyword-only
     project: Project,
     *,
     output: Path | None = None,
@@ -104,7 +104,7 @@ def render_project(
     )
 
 
-def _render_media(
+def _render_media(  # noqa: PLR0913 - keyword-only
     project: Project,
     source: RenderSource,
     *,
@@ -133,7 +133,7 @@ def _render_media(
     badge = None
     if timeline is not None:
         indicator = project.config.trim.speed_indicator
-        badge = plan_speed_badge(indicator, timeline, media_info, p.work_dir)
+        badge = plan_speed_badge(indicator, timeline, media_info=media_info, work_dir=p.work_dir)
     images = render_overlays(project, overlays, dry_run=dry_run)
     if badge is not None and not dry_run:
         badge.write()

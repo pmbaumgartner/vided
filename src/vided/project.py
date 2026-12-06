@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-import shutil
 from typing import Any, Literal
 
 from .config import FrameSettings, ProjectConfig, parse_project_config

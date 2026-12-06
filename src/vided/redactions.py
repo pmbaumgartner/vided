@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
-import re
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from .documents import (
@@ -154,7 +154,7 @@ def parse_redactions(data: Any, media_info: MediaInfo, *, name: str = FILE) -> R
 
     Errors start with `name`, the document they describe.
     """
-    document = validate_envelope(data, name, "source", {"defaults", "redactions"})
+    document = validate_envelope(data, name, fields={"defaults", "redactions"})
     raw_defaults = check_fields(document.get("defaults", {}), _DEFAULTS_FIELDS, f"{name} defaults")
     raw_items = document.get("redactions", [])
     if not isinstance(raw_items, list):
@@ -165,7 +165,7 @@ def parse_redactions(data: Any, media_info: MediaInfo, *, name: str = FILE) -> R
         style=_parse_style(raw_defaults.get("style", {}), f"{name} defaults.style"),
     )
     items = tuple(
-        _parse_item(raw, f"{name} redaction", index, media_info)
+        _parse_item(raw, f"{name} redaction", index=index, media_info=media_info)
         for index, raw in enumerate(raw_items, 1)
     )
     ids = [item.id for item in items]
@@ -289,7 +289,7 @@ def _on_output(
         yield item, interval, ResolvedRedaction(item.id, start, end, item.rect, style)
 
 
-def _parse_item(raw: Any, prefix: str, index: int, media_info: MediaInfo) -> Redaction:
+def _parse_item(raw: Any, prefix: str, *, index: int, media_info: MediaInfo) -> Redaction:
     if not isinstance(raw, dict):
         raise ValidationError(f"{prefix} {index} must be an object")
     rid = raw.get("id")

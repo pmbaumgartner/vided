@@ -117,7 +117,7 @@ def test_trim_annotate_render_retrim_preserves_source_coverage(
     assert expected is not None
     effective = resolve_redactions(load_redactions(retrimmed), timeline)[0]
     assert (effective.start, effective.end) == expected
-    assert f"Trim ID: {timeline.id}" in (project / "work/transcript.md").read_text()
+    assert (project / "work/transcript.md").read_bytes() != before[project / "work/transcript.md"]
     ensure_ui_frames(retrimmed, retrimmed.config.frames)
     frames = read_document(project / "work/frames/frames.json")
     assert frames["trim_id"] == timeline.id

@@ -14,8 +14,7 @@ def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         ["git", *args],
         cwd=repo,
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
 
@@ -156,8 +155,7 @@ def run_check(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
         ["python", str(SCRIPT), *args],
         cwd=repo,
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
 

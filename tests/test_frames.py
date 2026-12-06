@@ -93,10 +93,12 @@ def test_retrim_ui_and_contact_sheet_pixels_agree_around_cut(tmp_path, served_ui
                 frames_served = json.load(response)["frames"]
             pixels = {}
             for frame in frames_served:
-                with urlopen(f"{url}/{frame['image']}") as response:
-                    with Image.open(BytesIO(response.read())) as image:
-                        assert image.size == (64, 64)
-                        pixels[frame["time"]] = image.convert("RGB").getpixel((32, 32))
+                with (
+                    urlopen(f"{url}/{frame['image']}") as response,
+                    Image.open(BytesIO(response.read())) as image,
+                ):
+                    assert image.size == (64, 64)
+                    pixels[frame["time"]] = image.convert("RGB").getpixel((32, 32))
             return pixels
 
     before = ui_pixels()

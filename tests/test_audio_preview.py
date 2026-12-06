@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-import vided.audio_preview as audio_preview
 from helpers import write_trim_timeline
+from vided import audio_preview
 from vided.audio_presets import get_audio_preset
 from vided.errors import ValidationError
 from vided.project import Project

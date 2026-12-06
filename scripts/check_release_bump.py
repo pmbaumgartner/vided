@@ -59,8 +59,7 @@ def git(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["git", *args],
         check=False,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        capture_output=True,
         text=True,
     )
 
@@ -218,7 +217,7 @@ def format_staged_files(files: list[str]) -> str:
     return "\n".join(lines)
 
 
-def require_release_bump_for_files(
+def require_release_bump_for_files(  # noqa: PLR0913 - keyword-only
     *,
     files: list[str],
     current_pyproject: str,

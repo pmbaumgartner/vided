@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-from bisect import bisect_right
-from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
+from bisect import bisect_right
+from dataclasses import asdict, dataclass, field
 from typing import Literal
 
 from .errors import ValidationError
@@ -97,7 +97,7 @@ class TrimTimeline:
 
     @property
     def id(self) -> str:
-        """The `trim_id` that output-time documents name to say which trim they match."""
+        """Identifies this trim, so the redaction editor and frame cache can detect a re-trim."""
         normalized = [asdict(segment) for segment in self.segments]
         canonical = json.dumps(normalized, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(canonical.encode()).hexdigest()[:12]
@@ -105,6 +105,17 @@ class TrimTimeline:
     @property
     def output_duration(self) -> float:
         return self.spans[-1].output_end
+
+    def point_to_output(self, source_time: float) -> float:
+        """The output time showing `source_time`, or the next kept moment if the trim removed it.
+
+        Source times after the last kept moment map to the output duration.
+        """
+        _validate_point(source_time)
+        for span in self.spans:
+            if source_time < span.source_end:
+                return span.to_output(max(source_time, span.source_start))
+        return self.output_duration
 
     def containing_source_span(self, source_time: float) -> TimelineSpan | None:
         _validate_point(source_time)

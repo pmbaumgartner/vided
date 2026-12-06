@@ -1,33 +1,24 @@
-"""Validated output-timeline sections, shared by display and media consumers."""
+"""Source-time sections, projected onto the current trim for display and media consumers."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Any, Literal
 
-from .documents import (
-    check_fields,
-    read_document,
-    seconds_field,
-    validate_envelope,
-    validate_trim_id,
-)
-from .errors import ValidationError
+from .documents import check_fields, read_document, seconds_field, validate_envelope
+from .errors import ValidationError, warn
 from .project import Project
 from .transcribe import lines_to_output, load_transcript
 from .trim_timeline import TrimTimeline
 
 FILE = "sections.json"
 SectionFormat = Literal["text", "youtube"]
-STALE_SECTIONS = (
-    f"{FILE} trim_id does not match the current trim. "
-    'Review the sections against work/transcript.md, then set trim_id to "{trim_id}".'
-)
 
 
 @dataclass(frozen=True)
 class Section:
-    """One outline entry; start and end are output times."""
+    """One outline entry, placed on the current trim: start and end are output times."""
 
     title: str
     start: float
@@ -39,8 +30,12 @@ class Section:
 
 
 def parse_sections(data: Any, timeline: TrimTimeline) -> list[Section]:
-    """Validate a sections document for `timeline`; each section ends where the next begins."""
-    document = validate_envelope(data, FILE, "output", {"sections"})
+    """Validate a sections document and place it on `timeline`.
+
+    Each section ends where the next begins. A start the trim removed moves to the next kept
+    moment, and a section the trim removes entirely is left out with a warning.
+    """
+    document = validate_envelope(data, FILE, fields={"sections"})
     raw = document.get("sections")
     if not isinstance(raw, list) or not raw:
         raise ValidationError(f"{FILE} sections must be a non-empty list")
@@ -48,25 +43,26 @@ def parse_sections(data: Any, timeline: TrimTimeline) -> list[Section]:
     starts: list[float] = []
     for index, raw_item in enumerate(raw, 1):
         context = f"{FILE} section {index}"
-        item = check_fields(raw_item, {"title", "start"}, context)
+        item = check_fields(raw_item, {"title", "source_start"}, context)
         title = item.get("title")
         if not isinstance(title, str) or not title.strip() or title.splitlines() != [title]:
             raise ValidationError(f"{context} title must be non-empty with no line breaks")
         titles.append(title)
-        starts.append(seconds_field(item.get("start"), f"{context} start"))
-    duration = timeline.output_duration
+        starts.append(seconds_field(item.get("source_start"), f"{context} source_start"))
     if starts[0] != 0:
-        raise ValidationError(f"{FILE} first section start must be 0")
-    for index, start in enumerate(starts):
-        if index and start <= starts[index - 1]:
-            raise ValidationError(f"{FILE} section starts must strictly increase")
-        if start >= duration:
-            raise ValidationError(f"{FILE} section starts must be less than the trimmed duration")
-    validate_trim_id(document, timeline, STALE_SECTIONS)
-    return [
-        Section(title, start, end)
-        for title, start, end in zip(titles, starts, [*starts[1:], duration], strict=True)
-    ]
+        raise ValidationError(f"{FILE} first section source_start must be 0")
+    if any(start <= previous for previous, start in pairwise(starts)):
+        raise ValidationError(f"{FILE} section source_start values must strictly increase")
+    output = [timeline.point_to_output(start) for start in starts]
+    sections = []
+    for index, (title, start, end) in enumerate(
+        zip(titles, output, [*output[1:], timeline.output_duration], strict=True), 1
+    ):
+        if end > start:
+            sections.append(Section(title, start, end))
+        else:
+            warn(f"{FILE} section {index} ({title}) is entirely removed by the trim; skipping it")
+    return sections
 
 
 def load_sections(project: Project) -> list[Section]:

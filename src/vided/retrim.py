@@ -1,12 +1,9 @@
-"""Follow a published retrim through the annotations tied to the output timeline."""
+"""Follow a published retrim: point out restored footage and re-project the transcript."""
 
 from __future__ import annotations
 
-from .documents import warn_stale_document
 from .errors import VidedError, warn
-from .overlays import STALE_OVERLAYS
 from .project import Project
-from .sections import STALE_SECTIONS
 from .transcribe import refresh_transcript_markdown
 from .trim_timeline import TrimTimeline
 
@@ -28,7 +25,7 @@ def restored_seconds(previous: TrimTimeline, current: TrimTimeline) -> float:
 
 
 def refresh_after_trim(project: Project, previous: TrimTimeline | None) -> None:
-    """Point out restored footage, warn about stale sidecars, and re-project the transcript.
+    """Point out restored footage and re-project the transcript.
 
     The trim is already published, so refresh failures only warn.
     """
@@ -40,8 +37,6 @@ def refresh_after_trim(project: Project, previous: TrimTimeline | None) -> None:
             f"redactions. Review it with {project.hint('ui')}"
         )
     try:
-        warn_stale_document(project.paths.sections_json, timeline, STALE_SECTIONS)
-        warn_stale_document(project.paths.overlays_json, timeline, STALE_OVERLAYS)
         refresh_transcript_markdown(project)
     except (VidedError, OSError) as exc:
         warn(f"media published, but derived metadata refresh failed: {exc}")

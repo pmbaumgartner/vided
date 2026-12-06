@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import builtins
+from itertools import pairwise
 from types import SimpleNamespace
 from typing import Any
 
@@ -37,7 +38,7 @@ def test_chunks_merge_pause_and_hard_split() -> None:
     probabilities[500] = 0.1  # 16 seconds: second half of a 20-second window
     chunks = t.plan_chunks([SourceRange(0, 45)], probabilities, max_chunk_seconds=20)
     assert (chunks[0].source_start, chunks[0].source_end) == (0, 16)
-    assert all(a.source_end == b.source_start for a, b in zip(chunks, chunks[1:]))
+    assert all(a.source_end == b.source_start for a, b in pairwise(chunks))
     assert chunks[-1].source_end == 45
     assert all(c.source_end - c.source_start <= 20 for c in chunks)
     # Speech padding can overlap adjacent ranges: do not transcribe audio twice.
@@ -126,17 +127,16 @@ def test_markdown_preserves_projected_content_pause_cut_and_mute() -> None:
         (TrimSegment(0, 2), TrimSegment(4, 6, speed=2, mute_audio=True), TrimSegment(7, 10))
     )
     markdown = t.transcript_markdown(t.Transcript(segments, 10), timeline=timeline)
-    assert "Times: output" in markdown
-    assert "Duration: 6.0 s" in markdown
-    assert f"Trim ID: {timeline.id}" in markdown
+    assert "and output (the current trim)" in markdown
+    assert "Duration: 6.0 s (trimmed)" in markdown
     assert "Left-out words: 2" in markdown
-    assert "[00:00:01.0] Hello." in markdown
-    assert "[00:00:04.0] Again!" in markdown
+    assert "[source 00:00:01.0 | output 00:00:01.0] Hello." in markdown
+    assert "[source 00:00:08.0 | output 00:00:04.0] Again!" in markdown
     assert "Cut." not in markdown and "Muted." not in markdown
     assert "source gap: 7 s between word starts" in markdown
     identity = t.transcript_markdown(t.Transcript(segments, 10), timeline=None)
-    assert "Times: source" in identity
-    assert "Trim ID: none" in identity
+    assert "output" not in identity
+    assert "[source 00:00:08.0] Again!" in identity
     assert "Left-out words: 0" in identity
 
 
@@ -175,8 +175,8 @@ def test_word_first_projection_cut_mute_boundaries_and_speed():
     markdown = t.transcript_markdown(
         t.Transcript(segments, 11), timeline=_timeline(timeline["segments"])
     )
-    assert "[00:00:00.0] Keep this" in markdown
-    assert "[00:00:02.0] Resume now." in markdown
+    assert "[source 00:00:02.0 | output 00:00:00.0] Keep this" in markdown
+    assert "[source 00:00:06.0 | output 00:00:02.0] Resume now." in markdown
     assert "Left-out words: 4" in markdown
     assert "stale full sentence" not in markdown
     assert [word.source_start for word in words] == [1, 2, 3, 4, 5, 6, 7, 10]
@@ -236,7 +236,9 @@ def test_cut_middle_word_splits_sentence_without_claiming_output_pause():
             ]
         ),
     )
-    assert markdown.endswith("[00:00:01.0] One\n[00:00:02.0] three.\n")
+    assert markdown.endswith(
+        "[source 00:00:01.0 | output 00:00:01.0] One\n[source 00:00:03.0 | output 00:00:02.0] three.\n"
+    )
     assert "Left-out words: 1" in markdown
 
 

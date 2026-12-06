@@ -109,7 +109,7 @@ def run_command(
     if dry_run:
         if output != "none":
             raise ValueError("dry_run is only supported when output='none'")
-        print(f"[dry-run] {printable}")
+        print(f"[dry-run] {printable}")  # noqa: T201 - dry-run output is the command line
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     ensure_tool(argv[0])

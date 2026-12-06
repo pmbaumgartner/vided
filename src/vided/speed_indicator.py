@@ -17,8 +17,8 @@ def _shows_badge(segment: TrimSegment, settings: SpeedIndicatorSettings) -> bool
     return segment.speed > 1.0 and segment.source_duration / segment.speed >= settings.min_duration
 
 
-def _scaled(short_edge: int, ratio: float, minimum: int, maximum: int) -> int:
-    return max(minimum, min(maximum, int(round(short_edge * ratio))))
+def _scaled(short_edge: int, ratio: float, *, minimum: int, maximum: int) -> int:
+    return max(minimum, min(maximum, round(short_edge * ratio)))
 
 
 @dataclass(frozen=True)
@@ -34,14 +34,14 @@ class SpeedBadge:
     @property
     def position(self) -> str:
         """Overlay coordinates inset from the configured corner, scaled to the frame."""
-        inset = _scaled(self.short_edge, 0.035, 8, 48)
+        inset = _scaled(self.short_edge, 0.035, minimum=8, maximum=48)
         corner = self.settings.corner
         x = str(inset) if corner.endswith("left") else f"main_w-overlay_w-{inset}"
         y = str(inset) if corner.startswith("top") else f"main_h-overlay_h-{inset}"
         return f"x={x}:y={y}"
 
     def write(self) -> None:
-        font = bundled_font(_scaled(self.short_edge, 0.04, 14, 52), bold=True)
+        font = bundled_font(_scaled(self.short_edge, 0.04, minimum=14, maximum=52), bold=True)
         image = render_text_badge(
             f"{_ICON} {self.label}", font, style=BADGE_STYLES[self.settings.theme]
         )
@@ -52,10 +52,11 @@ class SpeedBadge:
 def plan_speed_badge(
     settings: SpeedIndicatorSettings,
     timeline: TrimTimeline,
+    *,
     media_info: MediaInfo,
     work_dir: Path,
 ) -> SpeedBadge | None:
-    """A badge for segments sped up long enough to show it, labelled with their top speed."""
+    """A badge for segments sped up long enough to show it, labeled with their top speed."""
     if not settings.enabled:
         return None
     speeds = [segment.speed for segment in timeline.segments if _shows_badge(segment, settings)]

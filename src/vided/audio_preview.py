@@ -15,7 +15,7 @@ from .trim_timeline import TimelineSpan
 DEFAULT_PREVIEW_DURATION = 15.0
 
 
-def render_audio_preview(
+def render_audio_preview(  # noqa: PLR0913 - keyword-only
     project: Project,
     *,
     audio_preset: AudioPresetName,

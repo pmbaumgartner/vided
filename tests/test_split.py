@@ -42,8 +42,8 @@ def split_project(tmp_path):
     write_sections(
         tmp_path,
         [
-            {"title": "Intro", "start": 0},
-            {"title": "Intro", "start": 10.125},
+            {"title": "Intro", "source_start": 0},
+            {"title": "Intro", "source_start": 10.125},
         ],
     )
     final = tmp_path / "output" / "final.mp4"
@@ -143,16 +143,6 @@ def test_split_checks_all_outputs_before_writing(split_project, commands):
     assert output.read_bytes() == b"new video"
 
 
-def test_split_rejects_stale_sections_before_writing(split_project, commands, capsys):
-    path = split_project / "sections.json"
-    document = read_document(path)
-    document["trim_id"] = "stale"
-    write_json(path, document)
-    assert cli.main(["split", str(split_project)]) == 1
-    assert "Review the sections" in capsys.readouterr().err
-    assert commands == []
-
-
 @pytest.mark.e2e
 @pytest.mark.parametrize("custom_final", [False, True])
 def test_split_fixture_durations(prepared_e2e_project, custom_final):
@@ -172,9 +162,9 @@ def test_split_fixture_durations(prepared_e2e_project, custom_final):
     write_sections(
         project,
         [
-            {"title": "Introduction", "start": 0},
-            {"title": "Middle", "start": 3.17},
-            {"title": "Ending", "start": 9.61},
+            {"title": "Introduction", "source_start": 0},
+            {"title": "Middle", "source_start": 3.17},
+            {"title": "Ending", "source_start": 9.61},
         ],
     )
     assert cli.main(split_args) == 0
@@ -196,7 +186,7 @@ def test_split_replaces_owned_set_preserving_unrelated(split_project, commands, 
     (directory / "extras").mkdir()
     (directory / "extras" / "notes.txt").write_text("nested notes")
     (directory / "link").symlink_to("extras", target_is_directory=True)
-    write_sections(split_project, [{"title": "Replacement", "start": 0}])
+    write_sections(split_project, [{"title": "Replacement", "source_start": 0}])
     new_outputs = split.split_project(Project.load(split_project), overwrite=overwrite)
     assert sorted(p.name for p in directory.glob("*.mp4")) == ["01-replacement.mp4", "manual.mp4"]
     assert (directory / "manual.mp4").read_bytes() == b"manual video"

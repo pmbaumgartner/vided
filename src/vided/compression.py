@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import contextlib
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Literal
 
 from .config import EncodeSettings
 from .errors import ValidationError
@@ -85,7 +87,7 @@ def compression_hint(priority: CompressionPriority) -> str:
     return "Try --compression-priority size or a lower --max-fps."
 
 
-def choose_smart_compression(
+def choose_smart_compression(  # noqa: PLR0913 - keyword-only
     reference: Path,
     media_info: MediaInfo,
     settings: EncodeSettings,
@@ -179,7 +181,7 @@ def smart_compression_candidates(
 ) -> list[CompressionCandidate]:
     audio_bitrate = smart_audio_bitrate(media_info, settings)
 
-    def candidate(name: str, codec: str, crf: int, preset: str) -> CompressionCandidate:
+    def candidate(name: str, *, codec: str, crf: int, preset: str) -> CompressionCandidate:
         return CompressionCandidate(
             f"smart-{name}",
             EncodeSettings(
@@ -193,13 +195,13 @@ def smart_compression_candidates(
             ),
         )
 
-    h264_small = candidate("h264-small", "libx264", 26, "slow")
+    h264_small = candidate("h264-small", codec="libx264", crf=26, preset="slow")
     if priority == "compatibility":
-        return [candidate("h264-balanced", "libx264", 23, "slow"), h264_small]
+        return [candidate("h264-balanced", codec="libx264", crf=23, preset="slow"), h264_small]
     return [
         h264_small,
-        candidate("hevc-balanced", "libx265", 28, "medium"),
-        candidate("hevc-small", "libx265", 30, "medium"),
+        candidate("hevc-balanced", codec="libx265", crf=28, preset="medium"),
+        candidate("hevc-small", codec="libx265", crf=30, preset="medium"),
     ]
 
 
@@ -263,10 +265,8 @@ def sample_candidate(
             sample_duration += window.duration
     finally:
         for output in written:
-            try:
+            with contextlib.suppress(OSError):
                 output.unlink()
-            except OSError:
-                pass
 
     return SizeEstimate(sample_duration, full_duration, sample_size)
 

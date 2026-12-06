@@ -1,15 +1,15 @@
 from __future__ import annotations
 
+import wave
 from collections.abc import Sequence
 from importlib import resources
-import wave
 from pathlib import Path
 from typing import Any, Protocol
 
 from .config import VadSettings
+from .documents import read_document, write_json
 from .errors import ValidationError, command_hint
 from .ffmpeg import MediaInfo, ffmpeg_base_args, run_command
-from .documents import read_document, write_json
 from .project import ProjectPaths
 from .time_ranges import SourceRange, merge_close_ranges, sort_and_clamp_ranges, union_ranges
 

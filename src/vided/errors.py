@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 import shlex
 import sys
+from pathlib import Path
 
 
 class VidedError(Exception):
@@ -16,7 +16,7 @@ class ValidationError(VidedError, ValueError):
 
 
 class StaleDocumentError(ValidationError):
-    """Raised when an output-time document was written against a different trim."""
+    """Raised when a redaction editor view was made for a different trim."""
 
 
 class ExternalToolError(VidedError, RuntimeError):
@@ -47,4 +47,4 @@ def command_hint(command: str, project: Path, *options: str) -> str:
 
 def warn(message: str) -> None:
     """Advisory output; every vided warning goes to stderr with this prefix."""
-    print(f"warning: {message}", file=sys.stderr)
+    print(f"warning: {message}", file=sys.stderr)  # noqa: T201 - the one warning sink

@@ -59,9 +59,9 @@ def test_callout_corner_and_transparency(corner):
 @pytest.mark.parametrize("kind", ["title", "callout"])
 def test_unfittable_text_identifies_overlay(kind):
     overlay = Overlay(kind, "Impossible" * 100, 0, 3)
-    with pytest.raises(ValidationError, match="overlay.*Impossible.*does not fit"):
+    with pytest.raises(ValidationError, match=r"overlay.*Impossible.*does not fit"):
         render_overlay(overlay, 640, 360)
-    with pytest.raises(ValidationError, match="overlay.*subtitle.*does not fit"):
+    with pytest.raises(ValidationError, match=r"overlay.*subtitle.*does not fit"):
         fit_overlay(
             Overlay(kind, "Short", 0, 3, subtitle="subtitle" * 100),
             640,
@@ -94,6 +94,6 @@ def test_long_title_wraps_and_shrinks():
     layout = fit_overlay(overlay, 640, 360)
     main = layout.blocks[0]
     assert 1 < len(main.text.splitlines()) <= 3
-    assert 12 <= main.font.size
+    assert main.font.size >= 12
     assert layout.width <= 640 - 2 * layout.inset
     assert layout.height <= 360 - 2 * layout.inset

@@ -65,8 +65,8 @@ def render_text_badge(
         font=font,
         stroke_width=stroke_width,
     )
-    text_width = int(math.ceil(right - left))
-    text_height = int(math.ceil(bottom - top))
+    text_width = math.ceil(right - left)
+    text_height = math.ceil(bottom - top)
     width = text_width + padding_x * 2
     height = text_height + padding_y * 2
 
@@ -239,7 +239,9 @@ def _lift(width: int, height: int) -> Image.Image:
     return mask.resize((width, height), Image.Resampling.BICUBIC)
 
 
-def _draw_overlay(overlay: Overlay, width: int, height: int, layout: OverlayLayout) -> Image.Image:
+def _draw_overlay(
+    overlay: Overlay, width: int, height: int, *, layout: OverlayLayout
+) -> Image.Image:
     style = OVERLAY_STYLES[overlay.theme]
     title = overlay.type == "title"
     size = (width, height)
@@ -292,4 +294,4 @@ def _draw_overlay(overlay: Overlay, width: int, height: int, layout: OverlayLayo
 
 def render_overlay(overlay: Overlay, width: int, height: int) -> Image.Image:
     """A full-frame RGBA image: an opaque or dim title card, or a corner callout panel."""
-    return _draw_overlay(overlay, width, height, fit_overlay(overlay, width, height))
+    return _draw_overlay(overlay, width, height, layout=fit_overlay(overlay, width, height))

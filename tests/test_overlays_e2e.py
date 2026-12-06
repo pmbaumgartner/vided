@@ -93,8 +93,8 @@ def test_overlay_pixels_and_duration(
         )
     project = tmp_path / "project"
     created = Project.create(media, project, copy_input=False)
-    # Two non-contiguous source ranges ensure overlay times refer to output,
-    # not the original media. Keep real rendering fast and deterministic.
+    # Two non-contiguous source ranges ensure the overlay's source time is projected
+    # onto the output. Keep real rendering fast and deterministic.
     plan = replace(
         plan_trim(created), timeline=TrimTimeline((TrimSegment(2, 4), TrimSegment(6, 8)))
     )
@@ -129,9 +129,8 @@ def test_overlay_pixels_and_duration(
         project / "overlays.json",
         {
             "schema_version": 1,
-            "times": "output",
-            "trim_id": plan.timeline.id,
-            "overlays": [{"type": kind, "text": "NASA", "start": 1, "duration": 2}],
+            "times": "source",
+            "overlays": [{"type": kind, "text": "NASA", "source_start": 3, "duration": 2}],
         },
     )
     rendered = render_project(
@@ -182,7 +181,9 @@ def test_section_titles_pixels_and_duration(
     baseline = render_project(
         Project.load(project), output=project / "output/baseline.mp4", source=source
     ).path
-    write_sections(project, [{"title": "NASA", "start": 0}, {"title": "Universe", "start": 5}])
+    write_sections(
+        project, [{"title": "NASA", "source_start": 0}, {"title": "Universe", "source_start": 7}]
+    )
     rendered = render_project(
         Project.load(project),
         output=project / "output/sections.mp4",

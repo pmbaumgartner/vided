@@ -136,8 +136,7 @@ def write_sections(project: Path, sections: Sequence[Mapping[str, Any]]) -> None
         project / "sections.json",
         {
             "schema_version": 1,
-            "times": "output",
-            "trim_id": Project.load(project).require_timeline().id,
+            "times": "source",
             "sections": list(sections),
         },
     )

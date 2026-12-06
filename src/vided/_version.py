@@ -1,8 +1,8 @@
 from __future__ import annotations
 
+import tomllib
 from importlib import metadata
 from pathlib import Path
-import tomllib
 
 PACKAGE_NAME = "vided"
 UNKNOWN_VERSION = "0+unknown"

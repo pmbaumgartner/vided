@@ -70,6 +70,9 @@ jobs:
       - name: Lint
         run: uv run ruff check src tests
 
+      - name: Spelling
+        run: uv run typos
+
       - name: Format check
         run: uv run ruff format --check src tests
 

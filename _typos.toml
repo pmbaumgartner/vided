@@ -1,0 +1,9 @@
+[default]
+locale = "en-us"
+
+[default.extend-words]
+aout = "aout"  # ffmpeg audio output pad label
+hel = "hel"    # a split ASR token in tests
+
+[default.extend-identifiers]
+PNGs = "PNGs"

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 import io
 import re
 import sys
+from collections.abc import Sequence
 from contextlib import redirect_stdout
 from dataclasses import dataclass, fields, is_dataclass, replace
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -722,7 +722,7 @@ def doctor() -> int:
         import onnx_asr  # noqa: F401
 
         print(f"OK: onnx_asr {version('onnx-asr')} (optional)")
-    except Exception:
+    except (ImportError, PackageNotFoundError):
         print("onnx_asr: not installed (optional)")
     return 0 if ok else 1
 

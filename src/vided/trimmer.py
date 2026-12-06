@@ -53,7 +53,14 @@ def plan_trim(
     if not math.isfinite(media_info.duration) or media_info.duration <= 0:
         raise ValidationError("source duration must be finite and greater than zero")
     timeline = TrimTimeline(
-        tuple(_trim_segments(project, settings, media_info, allow_vad_detection))
+        tuple(
+            _trim_segments(
+                project,
+                settings,
+                media_info=media_info,
+                allow_vad_detection=allow_vad_detection,
+            )
+        )
     )
     return TrimPlan(
         project=project,
@@ -62,7 +69,10 @@ def plan_trim(
         timeline=timeline,
         encoding=project.config.encoding,
         speed_badge=plan_speed_badge(
-            settings.speed_indicator, timeline, media_info, project.paths.work_dir
+            settings.speed_indicator,
+            timeline,
+            media_info=media_info,
+            work_dir=project.paths.work_dir,
         ),
     )
 
@@ -70,6 +80,7 @@ def plan_trim(
 def _trim_segments(
     project: Project,
     settings: TrimSettings,
+    *,
     media_info: MediaInfo,
     allow_vad_detection: bool,
 ) -> list[TrimSegment]:

@@ -1,4 +1,4 @@
-"""Validated, non-time-shifting overlays on the trimmed output timeline."""
+"""Source-time titles and callouts, placed on the trimmed output without shifting it."""
 
 from __future__ import annotations
 
@@ -11,14 +11,8 @@ from typing import Any, Literal, cast, get_args
 from PIL import Image
 
 from .config import Corner, Theme
-from .documents import (
-    check_fields,
-    read_document,
-    seconds_field,
-    validate_envelope,
-    validate_trim_id,
-)
-from .errors import ValidationError, already_exists
+from .documents import check_fields, read_document, seconds_field, validate_envelope
+from .errors import ValidationError, already_exists, warn
 from .ffmpeg import ffmpeg_base_args, ffmpeg_decimal, run_command
 from .project import Project
 from .sections import Section
@@ -27,10 +21,6 @@ from .transcribe import lines_to_output, load_transcript
 from .trim_timeline import TrimTimeline
 
 FILE = "overlays.json"
-STALE_OVERLAYS = (
-    f"{FILE} trim_id does not match the current trim. "
-    'Review the overlays against work/transcript.md, then set trim_id to "{trim_id}".'
-)
 
 OverlayType = Literal["title", "callout"]
 Background = Literal["solid", "dim"]
@@ -40,7 +30,7 @@ FADE_SECONDS = 0.25
 
 @dataclass(frozen=True)
 class Overlay:
-    """One title or callout; start and end are output times."""
+    """One title or callout, placed on the current trim: start and end are output times."""
 
     type: OverlayType
     text: str
@@ -60,14 +50,14 @@ class Overlay:
 OverlayImage = tuple[Overlay, Path]
 
 
-def _choice(item: dict[str, Any], name: str, choices: Any, default: str, prefix: str) -> str:
+def _choice(item: dict[str, Any], name: str, *, choices: Any, default: str, prefix: str) -> str:
     value = item.get(name, default)
     if value not in get_args(choices):
         raise ValidationError(f"{prefix} {name} must be one of: {', '.join(get_args(choices))}")
     return value
 
 
-def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
+def _parse_overlay(item: Any, index: int, timeline: TrimTimeline) -> Overlay | None:
     prefix = f"{FILE} overlay {index}"
     if not isinstance(item, dict):
         raise ValidationError(f"{prefix} must be an object")
@@ -75,7 +65,7 @@ def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
     if kind not in get_args(OverlayType):
         raise ValidationError(f"{prefix} type must be one of: {', '.join(get_args(OverlayType))}")
     title = kind == "title"
-    allowed = {"type", "text", "subtitle", "start", "duration", "theme"}
+    allowed = {"type", "text", "subtitle", "source_start", "duration", "theme"}
     check_fields(item, allowed | {"background" if title else "corner"}, f"{prefix} ({kind})")
     text = item.get("text")
     if not isinstance(text, str) or not text.strip():
@@ -83,27 +73,33 @@ def _parse_overlay(item: Any, index: int, duration: float) -> Overlay:
     subtitle = item.get("subtitle")
     if "subtitle" in item and not isinstance(subtitle, str):
         raise ValidationError(f"{prefix} subtitle must be text")
-    start, length = (
-        seconds_field(item.get(name, DEFAULT_DURATION[kind]), f"{prefix} {name}")
-        for name in ("start", "duration")
-    )
-    if start >= duration:
-        raise ValidationError(f"{prefix} start must be less than the trimmed duration")
+    source_start = seconds_field(item.get("source_start"), f"{prefix} source_start")
+    length = seconds_field(item.get("duration", DEFAULT_DURATION[kind]), f"{prefix} duration")
     if length <= 0:
         raise ValidationError(f"{prefix} duration must be positive")
+    duration = timeline.output_duration
+    start = timeline.point_to_output(source_start)
+    if start >= duration:
+        warn(f"{prefix} starts after the last kept moment of the trim; skipping it")
+        return None
     return Overlay(
         type=cast(OverlayType, kind),
         text=text,
         start=start,
         end=min(start + length, duration),
         subtitle=subtitle,
-        theme=cast(Theme, _choice(item, "theme", Theme, "dark", prefix)),
-        background=cast(Background, _choice(item, "background", Background, "solid", prefix))
+        theme=cast(Theme, _choice(item, "theme", choices=Theme, default="dark", prefix=prefix)),
+        background=cast(
+            Background,
+            _choice(item, "background", choices=Background, default="solid", prefix=prefix),
+        )
         if title
         else None,
         corner=None
         if title
-        else cast(Corner, _choice(item, "corner", Corner, "bottom-left", prefix)),
+        else cast(
+            Corner, _choice(item, "corner", choices=Corner, default="bottom-left", prefix=prefix)
+        ),
     )
 
 
@@ -122,15 +118,17 @@ def section_overlays(sections: Sequence[Section]) -> list[Overlay]:
 
 
 def parse_overlays(data: Any, timeline: TrimTimeline) -> list[Overlay]:
-    """Validate an overlays document for `timeline`; overlays end by the trimmed duration."""
-    document = validate_envelope(data, FILE, "output", {"overlays"})
+    """Validate an overlays document and place it on `timeline`.
+
+    `source_start` is shown at its output time, or the next kept moment if the trim removed it;
+    `duration` is output seconds, ending by the trimmed duration.
+    """
+    document = validate_envelope(data, FILE, fields={"overlays"})
     raw = document.get("overlays")
     if not isinstance(raw, list):
         raise ValidationError(f"{FILE} overlays must be a list")
-    validate_trim_id(document, timeline, STALE_OVERLAYS)
-    return [
-        _parse_overlay(item, index, timeline.output_duration) for index, item in enumerate(raw, 1)
-    ]
+    parsed = [_parse_overlay(item, index, timeline) for index, item in enumerate(raw, 1)]
+    return [overlay for overlay in parsed if overlay is not None]
 
 
 def load_overlays(project: Project, *, sections: Sequence[Section] = ()) -> list[Overlay]:
@@ -231,7 +229,9 @@ def composite_overlays(
             layer = png.convert("RGBA")
         opacity = fade_in * fade_out
         if opacity < 1:
-            layer.putalpha(layer.getchannel("A").point(lambda value: round(value * opacity)))
+            layer.putalpha(
+                layer.getchannel("A").point(lambda value, opacity=opacity: round(value * opacity))
+            )
         if layer.size != result.size:
             layer = layer.resize(result.size, Image.Resampling.LANCZOS)
         result = Image.alpha_composite(result, layer)

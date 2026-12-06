@@ -174,9 +174,9 @@ Redactions are stored in source-video time, so they follow the same moments
 after a re-trim. If a re-trim restores footage that was previously cut, Vided
 warns you to review it in `vided ui`: that footage may need new redactions.
 
-Transcripts, sections, and overlays use output time. After a re-trim, transcript
-Markdown is refreshed automatically, but `sections.json` and `overlays.json` must
-be reviewed and their `trim_id` updated (see below).
+Sections and overlays are stored in source time too, so they also follow their
+moments; a section or overlay whose footage the re-trim removes is skipped with a
+warning. `work/transcript.md` is refreshed automatically.
 
 ## Transcripts, Chapters, and Titles (optional)
 
@@ -186,8 +186,9 @@ be reviewed and their `trim_id` updated (see below).
 uvx --from 'vided[transcribe]' vided transcribe my-video
 ```
 
-This writes `work/transcript.md` (output times, for reading) and
-`work/transcript.json` (source times). The first run downloads
+This writes `work/transcript.md` (for reading; each line shows its source time
+and its time in the trimmed video) and `work/transcript.json` (every word, in
+source time). The first run downloads
 [NVIDIA parakeet-tdt-0.6b-v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)
 (CC BY 4.0, 25 European languages); later runs work offline. Audio stays local and
 no LLM is called. Times are approximate (±0.2s). Use `--profile low-memory` on
@@ -201,19 +202,17 @@ on-screen topic banners. Create `my-video/sections.json` from the transcript:
 ```json
 {
   "schema_version": 1,
-  "times": "output",
-  "trim_id": "0123456789ab",
+  "times": "source",
   "sections": [
-    {"title": "Introduction", "start": 0},
-    {"title": "Demo", "start": 125.4}
+    {"title": "Introduction", "source_start": 0},
+    {"title": "Demo", "source_start": 125.4}
   ]
 }
 ```
 
-Copy `trim_id` from the `Trim ID:` line in `work/transcript.md`; if
-it doesn't match the current trim, `vided sections` reports the expected value. The
-first section starts at `0`, starts increase, and each section ends where the
-next begins. Starts are output times (see [Times](#times)).
+Copy starts from the `source` times in `work/transcript.md`. The first section
+starts at `0`, starts increase, and each section ends where the next begins. A
+start in removed footage moves to the next kept moment.
 
 ```bash
 uvx vided sections my-video                   # validate, print a table and warnings
@@ -237,11 +236,10 @@ Use `--section-titles` for topics rather than repeating them as overlays. Create
 ```json
 {
   "schema_version": 1,
-  "times": "output",
-  "trim_id": "0123456789ab",
+  "times": "source",
   "overlays": [
-    {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "start": 0, "duration": 3, "background": "dim"},
-    {"type": "callout", "text": "Light-years", "start": 12, "corner": "bottom-left"}
+    {"type": "title", "text": "Exploring the Universe", "subtitle": "NASA · 1976", "source_start": 0, "duration": 3, "background": "dim"},
+    {"type": "callout", "text": "Light-years", "source_start": 12, "corner": "bottom-left"}
   ]
 }
 ```
@@ -249,9 +247,9 @@ Use `--section-titles` for topics rather than repeating them as overlays. Create
 | Field | Values |
 | --- | --- |
 | `type` | `title` or `callout` (required) |
-| `text`, `start` | required; `start` in output time |
+| `text`, `source_start` | required |
 | `subtitle` | optional text |
-| `duration` | default 3s for titles, 4s for callouts |
+| `duration` | seconds of the final video; default 3s for titles, 4s for callouts |
 | `theme` | `dark` (default) or `light` |
 | `background` | titles only: `solid` (default) or `dim` |
 | `corner` | callouts only: `bottom-left` (default) or any other corner |
@@ -267,7 +265,7 @@ uvx vided overlays my-video --section-titles --preview --overwrite
 
 `--preview` writes one still per overlay to `output/overlay-previews/`. Add
 `--section-titles` to include section banners exactly as `render --section-titles`
-will show them; an opening title at `0` replaces the first banner.
+will show them; an opening title at the start of the video replaces the first banner.
 
 ## Audio Presets
 
@@ -295,11 +293,11 @@ uvx vided render my-video --audio-preset voice-safe --overwrite
 my-video/
   project.json             # probed video info, settings, and the current trim
   redactions.json          # blur rectangles, in source time and pixels
-  sections.json            # optional outline, in output time
-  overlays.json            # optional titles and callouts, in output time
+  sections.json            # optional outline, in source time
+  overlays.json            # optional titles and callouts, in source time
   input/original.mp4
   work/trimmed.mp4
-  work/transcript.md       # optional, output time
+  work/transcript.md       # optional, source and output times
   work/transcript.json     # optional, source time
   output/final.mp4
   output/contact-sheet-trimmed.jpg
@@ -325,9 +323,9 @@ pixels. Optional `style` is `{"type": "blur", "strength": "medium"}` (default;
 Every time, in flags and in project files, is seconds (`12.5`), a duration with a
 unit (`250ms`, `1.5s`), or `HH:MM:SS.sss`.
 
-A plain `start` is output time: a time in the trimmed video. Source times, in the
-original recording, are always named `source_start` and `source_end`. Files in
-output time say `"times": "output"` and name the trim they match with `trim_id`.
+Project files use source times, in the original recording, named `source_start`
+and `source_end`, and say `"times": "source"`. They stay valid when you re-trim.
+Flags such as `--sample-start` use output time: a time in the trimmed video.
 
 Trim, render, and split validate each new file before replacing the previous
 one, so a failed run keeps the last good output.

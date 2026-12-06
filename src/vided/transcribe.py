@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-from importlib.metadata import version
 import math
-from pathlib import Path
 import sys
 import time
+from dataclasses import asdict, dataclass
+from importlib.metadata import version
+from itertools import pairwise
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from .config import VadSettings
@@ -163,7 +164,7 @@ def recognize_chunks(
                 "Transcription requires the optional extra. Install/run with "
                 "uvx --from 'vided[transcribe]' vided transcribe PROJECT"
             ) from exc
-        print(
+        print(  # noqa: T201 - progress goes to stderr
             "Downloading model on first use (large download; cached for offline use).",
             file=sys.stderr,
         )
@@ -172,7 +173,7 @@ def recognize_chunks(
         ).with_timestamps()
     lines: list[TranscriptLine] = []
     for i, chunk in enumerate(chunks, 1):
-        print(f"chunk {i}/{len(chunks)}", file=sys.stderr)
+        print(f"chunk {i}/{len(chunks)}", file=sys.stderr)  # noqa: T201 - progress goes to stderr
         waveform = samples[
             round(chunk.source_start * VAD_SAMPLE_RATE) : round(chunk.source_end * VAD_SAMPLE_RATE)
         ]
@@ -209,13 +210,17 @@ class OutputLine:
         return self.words[0].output_start
 
     @property
+    def source_start(self) -> float:
+        return self.words[0].source_start
+
+    @property
     def text(self) -> str:
         return " ".join(word.text for word in self.words)
 
 
 def parse_transcript(data: Any) -> Transcript:
     """Validate transcript.json, the authoritative source words; never derived Markdown."""
-    document = validate_envelope(data, FILE, "source", _TRANSCRIPT_FIELDS)
+    document = validate_envelope(data, FILE, fields=_TRANSCRIPT_FIELDS)
     duration = seconds_field(document.get("source_duration"), f"{FILE} source_duration")
     raw_lines = document.get("lines")
     if not isinstance(raw_lines, list):
@@ -292,8 +297,7 @@ def lines_to_output(lines: list[TranscriptLine], timeline: TrimTimeline | None) 
             ):
                 between = timeline.spans[previous_span.index : span.index + 1]
                 interrupted = any(s.mute_audio for s in between) or any(
-                    left.source_end < right.source_start
-                    for left, right in zip(between, between[1:])
+                    left.source_end < right.source_start for left, right in pairwise(between)
                 )
             start = span.to_output(word.source_start) if span is not None else word.source_start
             if line is None or interrupted:
@@ -316,15 +320,16 @@ def transcript_markdown(transcript: Transcript, *, timeline: TrimTimeline | None
             gap = line.words[0].source_start - previous.words[-1].source_start
             if gap >= 3:
                 lines.append(f"(source gap: {gap:g} s between word starts)")
-        lines.append(f"[{_timestamp(line.output_start)}] {line.text}")
+        output = f" | output {_timestamp(line.output_start)}" if timeline is not None else ""
+        lines.append(f"[source {_timestamp(line.source_start)}{output}] {line.text}")
         previous = line
     duration = timeline.output_duration if timeline else transcript.source_duration
     header = [
         "# Transcript",
         "",
-        f"Times: {'output (trimmed)' if timeline is not None else 'source (no trim)'}",
-        f"Duration: {duration:.1f} s",
-        f"Trim ID: {timeline.id if timeline is not None else 'none'}",
+        "Times: source (the original recording; use these in project files)"
+        + (", and output (the current trim)" if timeline is not None else ""),
+        f"Duration: {duration:.1f} s{' (trimmed)' if timeline is not None else ''}",
         f"Model: {MODEL_NAME} (int8)",
         "Times are approximate (±0.2 s).",
         f"Left-out words: {omitted}",

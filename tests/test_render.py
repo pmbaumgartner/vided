@@ -5,9 +5,8 @@ from pathlib import Path
 
 import pytest
 
-import vided.encoding as encoding
-import vided.render as render
 from helpers import basic_project_at, filtergraph_from, write_sections, write_trim_timeline
+from vided import encoding, render
 from vided.compression import CompressionCandidate, CompressionDecision
 from vided.config import EncodeSettings
 from vided.documents import read_document, write_json
@@ -95,7 +94,7 @@ def test_no_effects_render_accepts_chapters_before_publication(
 ):
     project = trimmed_project.root
     write_trim_timeline(project, [TrimSegment(0, 10)])
-    write_sections(project, [{"title": "Intro", "start": 0}])
+    write_sections(project, [{"title": "Intro", "source_start": 0}])
     output = trimmed_project.paths.output_dir / "final.mp4"
     output.parent.mkdir()
     output.write_bytes(b"accepted")
@@ -511,11 +510,10 @@ def _write_render_overlays(project: Path) -> None:
         project / "overlays.json",
         {
             "schema_version": 1,
-            "times": "output",
-            "trim_id": Project.load(project).require_timeline().id,
+            "times": "source",
             "overlays": [
-                {"type": "title", "text": "Title", "start": 0, "duration": 2},
-                {"type": "callout", "text": "Name", "start": 2, "duration": 2},
+                {"type": "title", "text": "Title", "source_start": 0, "duration": 2},
+                {"type": "callout", "text": "Name", "source_start": 2, "duration": 2},
             ],
         },
     )
@@ -542,7 +540,7 @@ def test_completed_render_publishes_only_after_validation(
 ):
     project = trimmed_project.root
     write_trim_timeline(project, [TrimSegment(0, 10)])
-    write_sections(project, [{"title": "One", "start": 0}])
+    write_sections(project, [{"title": "One", "source_start": 0}])
     # The encode is 128 bytes: larger than a 10-byte source, smaller than a 1000-byte one.
     trimmed_project.paths.trimmed.write_bytes(b"t" * (10 if failure == "size" else 1000))
     output = project / "output" / "final.mp4"
